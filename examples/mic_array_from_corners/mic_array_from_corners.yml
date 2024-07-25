@@ -1,3 +1,4 @@
+# Setup for a planar microphone array recording
 simulation:
   source-file-name: "cyl_boundary_layer.h5"
   startstep: 1 # default is 1
