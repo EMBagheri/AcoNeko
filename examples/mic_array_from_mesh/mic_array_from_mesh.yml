@@ -1,0 +1,30 @@
+simulation:
+  source-file-name: "cyl_boundary_layer.h5"
+  startstep: 1 # default is 1
+  endStep: null # default is the last timestep in "Input.h5"
+  stride: 1 # default is 1
+  min_corner: null # default is the min coord of the domain
+  max_corner: null # default is the max coord of the domain
+
+parameters:
+  sound-speed: 10000.0 # dimensional or nondimensional
+  length-scale: 1.0 # reference lengthscale, default is 1
+  velocity-scale: 1.0 # reference velocity, default is 1
+  density-scale: 1.0
+
+time-interpolation: no
+
+filter-source:
+  enable: no
+  cutoff-frequency: 1200.0
+
+microphone:
+  type: "mic-array"
+  method: "from-existing-mesh"
+  from-existing-mesh:
+    existing-mesh: "existingMesh.h5"
+    output-name: "microphone-array_fromMesh.h5"
+    num-MPI-ranks: 4
+
+display:
+  show_progress: true
