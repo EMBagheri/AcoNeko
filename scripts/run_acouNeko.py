@@ -1,8 +1,6 @@
 #!/usr/bin/env python
 import sys
-import os
 import subprocess
-import threading
 import re
 import h5py
 import numpy as np
@@ -50,10 +48,10 @@ def main(config_file):
     
     if mic_type == 'point':
         point_config = mic_config['point']
-        reciever_coords = point_config['reciever-coord']
+        receiver_coords = np.array(point_config['receiver-coords'])
         curle_processor = curle(
             h5_filename=source_file if not filter_source['enable'] else processed_source_file,
-            reciever_coords=reciever_coords,
+            receiver_coords=receiver_coords,
             c=config.get_acoustic_parameters()['sound-speed'],
             l_ref=config.get_acoustic_parameters()['length-scale'],
             u_ref=config.get_acoustic_parameters()['velocity-scale'],
@@ -64,8 +62,8 @@ def main(config_file):
             end=sim_params['endStep'],
             stride=sim_params['stride']
         )
-        time_signals = curle_processor.process_time_steps()
-        np.savez(point_config['output-name'], time_signals)
+        time_vector, aco_pressure = curle_processor.process_time_steps()
+        np.savez(point_config['output-name'], time_vector=time_vector, aco_pressure=aco_pressure)
         curle_processor.plot_pressure_vs_time()
 
     elif mic_type == 'mic-array':
