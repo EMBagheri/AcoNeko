@@ -65,6 +65,7 @@ class PSDApp:
         self.context_menu.add_command(label="Edit Linewidth", command=self.edit_linewidth)
         self.context_menu.add_command(label="Edit X Scale", command=self.edit_x_scale)
         self.context_menu.add_command(label="Edit Y Scale", command=self.edit_y_scale)
+        self.context_menu.add_command(label="Edit Column Number", command=self.edit_column_number)
     
     def load_file(self, filetype):
         file_path = filedialog.askopenfilename(filetypes=[(filetype.upper() + " files", f"*.{filetype}")])
@@ -180,6 +181,15 @@ class PSDApp:
         else:
             messagebox.showerror("Error", "No file selected")
     
+    def edit_column_number(self):
+        selected_index = self.file_listbox.curselection()
+        if selected_index:
+            new_col = simpledialog.askinteger("Input", "Enter new column index (1-based index):", minvalue=1)
+            if new_col is not None:
+                self.datasets[selected_index[0]]["col"] = new_col - 1
+        else:
+            messagebox.showerror("Error", "No file selected")
+    
     def apply_settings(self):
         if not self.datasets:
             messagebox.showerror("Error", "No files loaded")
@@ -209,11 +219,12 @@ class PSDApp:
                 p = data.get('p')
             elif filetype == "npz":
                 data = np.load(file_path)
-                keys = data.files
-                time_signals = data[keys[0]]
-                df = pd.DataFrame(time_signals, columns=['t', 'p'])
-                t = df['t'].values
-                p = df['p'].values
+                # Extract time_vector and aco_pressure
+                if 'time_vector' not in data or 'aco_pressure' not in data:
+                    messagebox.showerror("Error", "Expected keys 'time_vector' and 'aco_pressure' not found in .npz file")
+                    continue
+                t = data['time_vector']
+                p = data['aco_pressure'].T
             elif filetype == "wav":
                 fs, p = wavfile.read(file_path)
                 t = np.arange(len(p)) / fs
@@ -230,7 +241,8 @@ class PSDApp:
             
             t = t.flatten() * t_scale
             if p.ndim > 1:
-                p = p[:, col] * p_scale
+                p = p[:,col] * p_scale
+                #print(f"p.shape is {p.shape}")
             else:
                 p = p.flatten() * p_scale
             
