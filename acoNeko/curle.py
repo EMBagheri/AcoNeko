@@ -8,14 +8,14 @@ import ast
 class curle:
     """
     A class to process acoustic signals from HDF5 datasets and compute the pressure signal
-    at a specified reciever location using Curle's acoustic analogy.
+    at a specified receiver location using Curle's acoustic analogy.
 
     Parameters
     ----------
     h5_filename : str
         The name of the HDF5 file containing the data.
-    reciever_coords : list
-        Coordinates of the reciever [x_rec, y_rec, z_rec].
+    receiver_coords : list
+        Coordinates of the receiver [x_rec, y_rec, z_rec].
     c : float
         Speed of sound.
     l_ref : float
@@ -36,9 +36,9 @@ class curle:
         Stride for timesteps (default is 1).
     """
 
-    def __init__(self, h5_filename, reciever_coords, c, l_ref, u_ref, rho_ref, min_corner, max_corner, start=1, end=None, stride=1):
+    def __init__(self, h5_filename, receiver_coords, c, l_ref, u_ref, rho_ref, min_corner, max_corner, start=1, end=None, stride=1):
         self.h5_filename = h5_filename
-        self.reciever_coords = reciever_coords
+        self.receiver_coords = receiver_coords
         self.c = c
         self.l_ref = l_ref
         self.u_ref = u_ref
@@ -70,19 +70,19 @@ class curle:
 
     def compute_distance_and_angle(self):
         """
-        Computes the distance and angle between the reciever and each point in the source domain.
+        Computes the distance and angle between the receiver and each point in the source domain.
         """
 
         n_vec = np.array([self.nx, self.ny, self.nz])
         self.n_mag = np.linalg.norm(n_vec, axis=0)
 
-        num_recievers = len(self.reciever_coords)
+        num_receivers = len(self.receiver_coords)
         num_source_points = len(self.x)
 
-        self.r_mag = np.zeros((num_recievers, num_source_points))
-        self.cos_theta = np.zeros((num_recievers, num_source_points))
+        self.r_mag = np.zeros((num_receivers, num_source_points))
+        self.cos_theta = np.zeros((num_receivers, num_source_points))
 
-        for rec_idx, rec_coord in enumerate(self.reciever_coords):
+        for rec_idx, rec_coord in enumerate(self.receiver_coords):
             r_vec = np.array([rec_coord[0] - self.x, rec_coord[1] - self.y, rec_coord[2] - self.z])
             r_mag = np.linalg.norm(r_vec,  axis=0)
             #cos_theta = np.dot(r_vec, n_vec) / (r_mag * self.n_mag)
@@ -140,12 +140,12 @@ class curle:
         """
         Finds the advanced time index for each radiation time.
         It iterates over the radiation_time and finds the index of
-        reciever time (tstar) it falls right after.
+        receiver time (tstar) it falls right after.
 
         Parameters
         ----------
         tstar : numpy.ndarray
-            Array of reciever times.
+            Array of receiver times.
         radiation_time : numpy.ndarray
             Array of radiation times.
 
@@ -157,9 +157,9 @@ class curle:
         #Initialize all with an invalid index
         invalid_index = - len(self.tau) - 1
         advancedTime_index = np.full(radiation_time.shape, invalid_index)
-        num_rec = self.reciever_coords.shape[0]  # Get the number of rows and columns
+        num_rec = self.receiver_coords.shape[0]  # Get the number of rows and columns
 
-        #Iterate over the radiation_time and find the index of reciever time it falls right after
+        #Iterate over the radiation_time and find the index of receiver time it falls right after
         for rec_idx in range(radiation_time.shape[0]):
             this_radation_time = radiation_time[rec_idx,:]
             for i, rt in enumerate(this_radation_time):
@@ -177,7 +177,7 @@ class curle:
         Parameters
         ----------
         tstar : numpy.ndarray
-            Array of reciever times.
+            Array of receiver times.
         radiation_time : numpy.ndarray
             Array of radiation times.
         advancedTime_index : numpy.ndarray
@@ -199,7 +199,7 @@ class curle:
 
     def create_tstar(self):
         """
-        Creates the array of reciever times (tstar) based on the time attributes in the HDF5 file.
+        Creates the array of receiver times (tstar) based on the time attributes in the HDF5 file.
         """
         with h5py.File(self.h5_filename, 'r') as file:
             for timestep in range(self.start, self.end + 1, self.stride):
@@ -217,7 +217,7 @@ class curle:
 
     def process_time_steps(self):
         """
-        Processes time steps to compute the acoustic pressure signal at the reciever location.
+        Processes time steps to compute the acoustic pressure signal at the receiver location.
         """
         self.read_static_datasets()
         self.compute_distance_and_angle()
@@ -230,10 +230,10 @@ class curle:
         self.create_tstar()
         self.create_mask()
 
-        #storing the (time,aco_pressure) signal at the reciever
-        num_recievers = len(self.reciever_coords)
+        #storing the (time,aco_pressure) signal at the receiver
+        num_receivers = len(self.receiver_coords)
         num_timesteps = len(self.tstar)
-        self.p_aco = np.zeros((num_recievers,num_timesteps))
+        self.p_aco = np.zeros((num_receivers,num_timesteps))
 
         radiation_time = self.tau[0] + self.r_mag[:,self.mask_domain] / self.c
 
@@ -259,18 +259,18 @@ class curle:
                     current_timestep_indices_list = advancedTime_index + count
                     next_timestep_indices_list = current_timestep_indices_list + 1
 
-                    for rec_idx in range(num_recievers):
+                    for rec_idx in range(num_receivers):
                         # only interpolate if the index is in bounds
                         valid_current_bool = (current_timestep_indices_list[rec_idx,:] >= 0) & (current_timestep_indices_list[rec_idx,:] < num_timesteps)
                         valid_next_bool = (next_timestep_indices_list[rec_idx,:]  >= 0) & (next_timestep_indices_list[rec_idx,:] < num_timesteps)
                         current_timestep_indices = current_timestep_indices_list[rec_idx,valid_current_bool]
                         next_timestep_indices = next_timestep_indices_list[rec_idx,valid_next_bool]
 
-                        # add the linearly intepolated contributions at correct reciever timesteps
+                        # add the linearly intepolated contributions at correct receiver timesteps
                         current_timestep_contrib = current_combined_contribution[rec_idx,valid_current_bool]
                         next_timestep_contrib = next_combined_contribution[rec_idx,valid_next_bool]
 
-                        # add the linearly intepolated contributions at correct reciever timesteps
+                        # add the linearly intepolated contributions at correct receiver timesteps
                         np.add.at(self.p_aco[rec_idx,:], current_timestep_indices, current_timestep_contrib)
                         np.add.at(self.p_aco[rec_idx,:], next_timestep_indices, next_timestep_contrib)
 
