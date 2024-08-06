@@ -4,8 +4,8 @@ simulation:
   startstep: 1 # default is 1
   endStep: null # default is the last timestep in "Input.h5"
   stride: 1 # default is 1
-  min_corner: null # default is the min coord of the domain
-  max_corner: null # default is the max coord of the domain
+  min_corner: [1,-1000,-1000] # default is the min coord of the domain
+  max_corner: [3, 1000, 1000] # default is the max coord of the domain
 
 parameters:
   sound-speed: 10000.0 # dimensional or nondimensional
@@ -23,7 +23,7 @@ filter-source:
 microphone:
   type: "point" # or "mic-array"
   point:
-    reciever-coord: [3, 2, 30]
+    receiver-coords: [[3, 2, 30],[3, 2, 30],[31, 21, 3]]
     output-name: "point-microphone.npz"
     
 display:
