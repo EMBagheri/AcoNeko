@@ -39,7 +39,7 @@ class sim_config:
 
         if 'max_corner' not in self.config['simulation'] or self.config['simulation']['max_corner'] is None:
             self.config['simulation']['max_corner'] = [np.inf, np.inf, np.inf]
-    
+
     def set_stride(self):
         if 'stride' not in self.config['simulation']:
             self.config['simulation']['stride'] = 1
@@ -57,18 +57,13 @@ class sim_config:
         return self.config['filter-source']
 
     def get_microphone_setup(self):
-        return self.config['microphone']
+        mic_setup = self.config['microphone']
+        mic_type = mic_setup['type']
+        if mic_type == 'point':
+            receiver_coords = np.array(mic_setup['point']['receiver-coords'])
+            mic_setup['point']['receiver-coords'] = receiver_coords
+            # print(f"receiver_coords is {receiver_coords}")
+        return mic_setup
 
     def get_display_options(self):
         return self.config['display']
-
-
-# # Example usage
-# if __name__ == "__main__":
-#     config = sim_config('config.yml')
-#     print(config.get_simulation_parameters())
-#     print(config.get_acoustic_parameters())
-#     print(config.get_time_interpolation())
-#     print(config.get_filter_source())
-#     print(config.get_microphone_setup())
-#     print(config.get_display_options())
