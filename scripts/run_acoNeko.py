@@ -11,8 +11,16 @@ from acoNeko.create_XDMF_sourceFile import generate_xdmf as generate_xdmf_source
 from acoNeko.create_XDMF_micArray import generate_xdmf as generate_xdmf_micarray
 from acoNeko.curle import curle
 from acoNeko.create_micPlane import generate_plane_grid_with_topology, save_to_hdf5
+import os
+import argparse
 
-def main(config_file):
+def main():
+    parser = argparse.ArgumentParser(description='Run acoNeko with a configuration file.')
+    parser.add_argument('config_file', type=str, help='Path to the configuration file')
+    args = parser.parse_args()
+
+    config_file = args.config_file
+
     # Load the configuration
     config = sim_config(config_file)
 
@@ -86,10 +94,11 @@ def main(config_file):
         num_mpi_ranks = mic_array_config['num-MPI-ranks']
         with h5py.File(grid_filename, 'r') as f:
             total_points = f['/static/points'].shape[0]
+        
         cmd = [
             "mpirun",
             "-np", str(num_mpi_ranks),
-            "python", "record_micArray.py",
+            "record_micArray",
             grid_filename,
             source_file if not filter_source['enable'] else processed_source_file,
             mic_array_config['output-name'],
@@ -104,7 +113,7 @@ def main(config_file):
             str(sim_params['max_corner']),
             str(config.get_display_options()['show_progress']).lower()  # Ensure 'true' or 'false' as string
         ]
-	
+    
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True) as process:
             total_timesteps_to_process = (sim_params['endStep']-sim_params['startstep']+1)//sim_params['stride']
     
@@ -118,7 +127,7 @@ def main(config_file):
                     progress_bar.n = processed_count
                     progress_bar.refresh()
                 else:
-                    # Print other output
+                    # Print other outputs
                     print(stdout_line, end='')
 
             for stderr_line in process.stderr:
@@ -130,19 +139,8 @@ def main(config_file):
         if process.returncode != 0:
             raise subprocess.CalledProcessError(process.returncode, cmd)
 
-
     else:
         raise ValueError(f"Unknown microphone type: {mic_type}")
 
-
-def read_stream(stream, print_prefix):
-    for line in iter(stream.readline, ''):
-        print(f"{print_prefix}{line}", end='')
-
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("Usage: python run_acouNeko.py <config_file>")
-        sys.exit(1)
-
-    config_file = sys.argv[1]
-    main(config_file)
+    main()
