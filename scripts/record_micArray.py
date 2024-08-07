@@ -5,12 +5,11 @@ import h5py
 import os
 import sys
 from acoNeko.curle import curle
-
+import argparse
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 size = comm.Get_size()
-
 
 def generate_xdmf(hdf5_file_path):
     """
@@ -21,7 +20,7 @@ def generate_xdmf(hdf5_file_path):
     xdmf_file_path = os.path.splitext(hdf5_file_path)[0] + '.xdmf'
     hdf_file_name = os.path.basename(hdf5_file_path)
     with h5py.File(hdf5_file_path, 'r') as hdf, open(xdmf_file_path, 'w') as xdmf:
-        # print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
+        print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
         num_points = hdf['/static/points'].shape[0]  
         topology_shape = hdf['static/topology'].shape
         topology_size = topology_shape[0]
@@ -61,7 +60,7 @@ def generate_xdmf(hdf5_file_path):
 
             # Attributes for timestep data
             for data in ['p_acou']:
-                xdmf.write(f'        <Attribute Name="p_aco" AttributeType="Scalar" Center="Node">\n')
+                xdmf.write(f'        <Attribute Name="p_acou" AttributeType="Scalar" Center="Node">\n')
                 xdmf.write(f'          <DataItem Dimensions="{num_points}" DataType="Float" Format="HDF" Precision="4">{hdf_file_name}:/{timestep_group}/p_acou</DataItem>\n')
                 xdmf.write('        </Attribute>\n')
 
@@ -70,60 +69,6 @@ def generate_xdmf(hdf5_file_path):
         xdmf.write('    </Grid>\n')
         xdmf.write('  </Domain>\n')
         xdmf.write('</Xdmf>\n')
-
-# deprecated
-# def generate_xdmf(hdf5_file_path):
-#     """
-#     Generates an XDMF file from an HDF5 file for visualization in Paraview.
-
-#     Parameters
-#     ----------
-#     hdf5_file_path : str
-#         Path to the HDF5 file.
-#     """
-#     xdmf_file_path = os.path.splitext(hdf5_file_path)[0] + '.xdmf'
-#     hdf_file_name = os.path.basename(hdf5_file_path)
-#     with h5py.File(hdf5_file_path, 'r') as hdf, open(xdmf_file_path, 'w') as xdmf:
-#         num_points = hdf['static/points'].shape[0]
-#         topology_shape = hdf['static/topology'].shape
-#         topology_size = topology_shape[0]
-#         topology_elements = topology_shape[1]
-
-#         xdmf.write('<?xml version="1.0" ?>\n')
-#         xdmf.write('<Xdmf Version="3.0">\n')
-#         xdmf.write('  <Domain>\n')
-#         xdmf.write('    <Grid CollectionType="Temporal" GridType="Collection" Name="Collection">\n')
-
-#         timestep_numbers = set()
-#         for key in hdf.keys():
-#             if key.startswith('timestep_'):
-#                 timestep_number = int(key.split('_')[-1])
-#                 timestep_numbers.add(timestep_number)
-
-#         sorted_timesteps = sorted(timestep_numbers)
-
-#         for timestep in sorted_timesteps:
-#             timestep_group = f'timestep_{timestep}'
-#             group = hdf[timestep_group]
-#             time_value = group.attrs['time']
-
-#             xdmf.write('      <Grid CollectionType="None" GridType="Collection" Name="Collection">\n')
-#             xdmf.write(f'        <Grid Name="points">\n')
-#             xdmf.write(f'          <Time Value="{time_value}"/>\n')
-#             xdmf.write('            <Geometry Type="XYZ">\n')
-#             xdmf.write(f'             <DataItem Dimensions="{num_points} 3" DataType="Float" Format="HDF" Precision="4">{hdf_file_name}:/static/points</DataItem>\n')
-#             xdmf.write('            </Geometry>\n')
-#             xdmf.write(f'           <Topology Type="Quadrilateral" Dimensions="{topology_size}">\n')
-#             xdmf.write(f'             <DataItem Dimensions="{topology_size} {topology_elements}" DataType="Int" Format="HDF" Precision="8">{hdf_file_name}:/static/topology</DataItem>\n')
-#             xdmf.write('            </Topology>\n')
-#             xdmf.write(f'           <Attribute Name="acouPressure" AttributeType="Scalar" Center="Node">\n')
-#             xdmf.write(f'             <DataItem Dimensions="{num_points}" DataType="Float" Format="HDF" Precision="4">{hdf_file_name}:/{timestep_group}/p_acou</DataItem>\n')
-#             xdmf.write('            </Attribute>\n')
-#             xdmf.write('          </Grid>\n')
-#             xdmf.write('        </Grid>\n')
-#         xdmf.write('     </Grid>\n')
-#         xdmf.write('  </Domain>\n')
-#         xdmf.write('</Xdmf>\n')
 
 def calculate_local_indices(num_points, rank, size):
     """
@@ -189,9 +134,6 @@ def ensure_hdf5_structure(output_h5_filename, grid_filename):
                             f.create_dataset("static/topology", data=topology)
     comm.barrier()
 
-import numpy as np
-import h5py
-
 def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start, end, stride, c, l_ref, u_ref, rho_ref, min_corner, max_corner, show_progress=True):
     ensure_hdf5_structure(output_h5_filename, grid_filename)
 
@@ -247,30 +189,28 @@ def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start,
 
         generate_xdmf(output_h5_filename)
 
+def main():
+    parser = argparse.ArgumentParser(description='Run acoNeko micArray recording with MPI.')
+    parser.add_argument('grid_filename', type=str, help='Path to the grid HDF5 file')
+    parser.add_argument('input_h5_filename', type=str, help='Path to the input HDF5 file')
+    parser.add_argument('output_h5_filename', type=str, help='Path to the output HDF5 file')
+    parser.add_argument('start', type=int, help='Start timestep')
+    parser.add_argument('end', type=int, help='End timestep')
+    parser.add_argument('stride', type=int, help='Stride between timesteps')
+    parser.add_argument('c', type=float, help='Speed of sound')
+    parser.add_argument('l_ref', type=float, help='Reference length scale')
+    parser.add_argument('u_ref', type=float, help='Reference velocity scale')
+    parser.add_argument('rho_ref', type=float, help='Reference density scale')
+    parser.add_argument('min_corner', type=str, help='Minimum corner coordinates')
+    parser.add_argument('max_corner', type=str, help='Maximum corner coordinates')
+    parser.add_argument('show_progress', type=str, help='Show progress (true/false)')
+    args = parser.parse_args()
 
+    min_corner = eval(args.min_corner.replace('inf', 'float("inf")').replace('-inf', 'float("-inf")'))
+    max_corner = eval(args.max_corner.replace('inf', 'float("inf")').replace('-inf', 'float("-inf")'))
+    show_progress = args.show_progress.lower() == 'true'
+
+    record_micArray(args.grid_filename, args.input_h5_filename, args.output_h5_filename, args.start, args.end, args.stride, args.c, args.l_ref, args.u_ref, args.rho_ref, min_corner, max_corner, show_progress)
 
 if __name__ == "__main__":
-    if len(sys.argv) < 13:
-        print("Usage: mpirun -np <num_processes> python record_micArray.py <grid_file.h5> <input_h5_filename> <output_h5_filename> <start> <end> <stride> <c> <l_ref> <u_ref> <min_corner> <max_corner> <show_progress>")
-        sys.exit(1)
-
-    grid_filename = sys.argv[1]
-    input_h5_filename = sys.argv[2]
-    output_h5_filename = sys.argv[3]
-    start = int(sys.argv[4])
-    end = int(sys.argv[5])
-    stride = int(sys.argv[6])
-    c = float(sys.argv[7])
-    l_ref = float(sys.argv[8])
-    u_ref = float(sys.argv[9])
-    rho_ref = float(sys.argv[10])
-
-    min_corner = sys.argv[11].replace('inf', 'float("inf")').replace('-inf', 'float("-inf")')
-    max_corner = sys.argv[12].replace('inf', 'float("inf")').replace('-inf', 'float("-inf")')
-
-    min_corner = eval(min_corner)
-    max_corner = eval(max_corner)
-
-    show_progress = sys.argv[13].lower() == 'true'
-
-    record_micArray(grid_filename, input_h5_filename, output_h5_filename, start, end, stride, c, l_ref, u_ref, rho_ref, min_corner, max_corner, show_progress)
+    main()
