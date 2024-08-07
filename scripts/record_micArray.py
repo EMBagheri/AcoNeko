@@ -165,11 +165,12 @@ def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start,
     time_vector, signals = curle_processor.process_time_steps()
 
     signals_array = np.array(signals)
-    signals_array -= np.mean(signals_array)
+    signals_array -= np.mean(signals_array, axis=1, keepdims=True)
+
 
     acouField = {}
     for i, grid_point in enumerate(local_grid_data):
-        acouField[start_idx + i] = signals_array[i]  # global indexing
+        acouField[start_idx + i] = signals_array[i,:]  # global indexing
     comm.barrier()
 
     gathered_acouFields = comm.gather(acouField, root=0)
