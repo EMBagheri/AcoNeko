@@ -14,7 +14,7 @@ __all__ = [
     'generate_xdmf_micarray',
     'generate_xdmf_source',
     'HDF5Filter',
-    'record_micArray.py',
+    'record_micArray',
     'sim_config',
 ]
 

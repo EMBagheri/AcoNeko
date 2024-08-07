@@ -62,8 +62,8 @@ def generate_xdmf(hdf5_file_path):
                 xdmf.write('        </Topology>\n')
                 
                 # Attributes
-                xdmf.write(f'        <Attribute Name="acouPressure" AttributeType="Scalar" Center="Node">\n')
-                xdmf.write(f'          <DataItem Dimensions="{num_points}" DataType="Float" Format="HDF" Precision="4">{hdf_file_name}:/{timestep_group}/acouPressure</DataItem>\n')
+                xdmf.write(f'        <Attribute Name="p_acou" AttributeType="Scalar" Center="Node">\n')
+                xdmf.write(f'          <DataItem Dimensions="{num_points}" DataType="Float" Format="HDF" Precision="4">{hdf_file_name}:/{timestep_group}/p_acou</DataItem>\n')
                 xdmf.write('        </Attribute>\n')
 
                 xdmf.write('      </Grid>\n')
@@ -88,20 +88,3 @@ def generate_xdmf(hdf5_file_path):
         xdmf.write('  </Domain>\n')
         xdmf.write('</Xdmf>\n')
 
-# if __name__ == "__main__":
-#     # Ensure the correct number of arguments are provided
-#     if len(sys.argv) != 2:
-#         print("Usage: python genXDMF.py data.h5")
-#         sys.exit(1)
-
-#     # Get the HDF5 file path from the arguments
-#     hdf5_file_path = sys.argv[1]
-    
-#     # Check if the provided file path exists
-#     if not os.path.isfile(hdf5_file_path):
-#         print(f"File {hdf5_file_path} not found.")
-#         sys.exit(1)
-
-#     # Generate the XDMF file
-#     generate_xdmf(hdf5_file_path)
-#     print(f"XDMF file generated: {os.path.splitext(hdf5_file_path)[0] + '.xdmf'}")

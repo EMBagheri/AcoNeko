@@ -11,7 +11,7 @@ def generate_xdmf(hdf5_file_path):
     xdmf_file_path = os.path.splitext(hdf5_file_path)[0] + '.xdmf'
     hdf_file_name = os.path.basename(hdf5_file_path)
     with h5py.File(hdf5_file_path, 'r') as hdf, open(xdmf_file_path, 'w') as xdmf:
-        print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
+        #print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
         num_points = hdf['/static/points'].shape[0]  
         topology_size = hdf['/static/topology'].size
 
