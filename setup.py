@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name='acoNeko',
-    version='0.1.0',
+    version='0.1.1',
     packages=find_packages(),
     install_requires=[
         'h5py',
@@ -15,7 +15,12 @@ setup(
     ],
     entry_points={
         'console_scripts': [
-            'run_acouNeko=acoNeko.run_acouNeko:main',
+            'run_acoNeko=scripts.run_acoNeko:main',
+            'spec_plot=scripts.spec_plot:main',
+            'record_micArray=scripts.record_micArray:main',
+            'inspect_hdf5=tests.test_hdf5:main',
+            'sourceFile_2_xdmf=scripts.sourceFile_2_xdmf:main',
+            'micArray_2_xdmf=scripts.micArray_2_xdmf:main',
         ],
     },
     author='Eman Bagheri',

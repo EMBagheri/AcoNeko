@@ -242,7 +242,6 @@ class PSDApp:
             t = t.flatten() * t_scale
             if p.ndim > 1:
                 p = p[:,col] * p_scale
-                #print(f"p.shape is {p.shape}")
             else:
                 p = p.flatten() * p_scale
             
@@ -311,8 +310,11 @@ class PSDApp:
         }
         
         return f, psd, spsd, info
-
-if __name__ == "__main__":
+    
+def main():
     root = tk.Tk()
     app = PSDApp(root)
     root.mainloop()
+
+if __name__ == "__main__":
+    main()
