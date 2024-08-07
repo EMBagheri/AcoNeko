@@ -273,6 +273,8 @@ class curle:
                         # add the linearly intepolated contributions at correct receiver timesteps
                         np.add.at(self.p_aco[rec_idx,:], current_timestep_indices, current_timestep_contrib)
                         np.add.at(self.p_aco[rec_idx,:], next_timestep_indices, next_timestep_contrib)
+                        print(f"finished processing the receiver at {self.receiver_coords[rec_idx,:]} for timestep {timestep}")
+
 
 
         # dimensionalize the time and the acoustic pressure

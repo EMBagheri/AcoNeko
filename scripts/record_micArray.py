@@ -21,7 +21,7 @@ def generate_xdmf(hdf5_file_path):
     xdmf_file_path = os.path.splitext(hdf5_file_path)[0] + '.xdmf'
     hdf_file_name = os.path.basename(hdf5_file_path)
     with h5py.File(hdf5_file_path, 'r') as hdf, open(xdmf_file_path, 'w') as xdmf:
-        print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
+        # print(f"xdmf_file_path is {xdmf_file_path} and hdf_file_name is {hdf_file_name}")
         num_points = hdf['/static/points'].shape[0]  
         topology_shape = hdf['static/topology'].shape
         topology_size = topology_shape[0]
@@ -189,6 +189,9 @@ def ensure_hdf5_structure(output_h5_filename, grid_filename):
                             f.create_dataset("static/topology", data=topology)
     comm.barrier()
 
+import numpy as np
+import h5py
+
 def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start, end, stride, c, l_ref, u_ref, rho_ref, min_corner, max_corner, show_progress=True):
     ensure_hdf5_structure(output_h5_filename, grid_filename)
 
@@ -196,52 +199,54 @@ def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start,
         grid_data = grid_file['static/points'][:]
 
     num_points = len(grid_data)
-
     start_idx, end_idx = calculate_local_indices(num_points, rank, size)
     local_grid_data = grid_data[start_idx:end_idx]
     print(f"Rank {rank}: Processing {len(local_grid_data)} grid points from index {start_idx} to {end_idx}.")
 
+    # Convert list of grid points to a NumPy array
+    receiver_coords = np.array(local_grid_data)
+    # Create a single instance of curle with all receivers
+    curle_processor = curle(
+        input_h5_filename,
+        receiver_coords,
+        c,
+        l_ref,
+        u_ref,
+        rho_ref,
+        min_corner,
+        max_corner,
+        start,
+        end,
+        stride
+    )
+
+    time_vector, signals = curle_processor.process_time_steps()
+
+    signals_array = np.array(signals)
+    signals_array -= np.mean(signals_array)
+
     acouField = {}
-    time_vector = None
-
-
     for i, grid_point in enumerate(local_grid_data):
-        x_obs, y_obs, z_obs = grid_point
-        curle_processor = curle(input_h5_filename, [x_obs, y_obs, z_obs], c, l_ref, u_ref, rho_ref, min_corner, max_corner, start, end, stride)
-        time_signals = curle_processor.process_time_steps()
-
-        if time_vector is None:
-            time_vector, signals = zip(*time_signals)
-        else:
-            _, signals = zip(*time_signals)
-
-        signals_array = np.array(signals)
-        signals_array -= np.mean(signals_array)
-        acouField[start_idx + i] = signals_array  # Ensure global indexing
-        print(f"Rank {rank} processed grid point {start_idx + i}")
-            
+        acouField[start_idx + i] = signals_array[i]  # global indexing
     comm.barrier()
 
-    # print(f"before gathered_acouFields")
     gathered_acouFields = comm.gather(acouField, root=0)
 
     if rank == 0:
         merged_acouField = {key: value for d in gathered_acouFields for key, value in d.items()}
-
-        #print(f"Merged acouField keys: {sorted(merged_acouField.keys())}")
 
         with h5py.File(output_h5_filename, "a") as f:
             for t, timestep in enumerate(time_vector):
                 group_name = f"timestep_{t+1}"
                 if group_name not in f:
                     group = f.create_group(group_name)
-                    #print(f"Processing timestep {t}")
                     data = [merged_acouField[gp][t] for gp in range(num_points)]
                     group.create_dataset("p_acou", data=data)
                     group.attrs['time'] = timestep
                     group.attrs['DT'] = timestep - time_vector[t - 1] if t > 0 else 0.0
 
         generate_xdmf(output_h5_filename)
+
 
 
 if __name__ == "__main__":

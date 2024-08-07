@@ -106,11 +106,13 @@ def main(config_file):
         ]
 	
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True) as process:
-            progress_bar = tqdm(total=total_points, desc="Total Computation Progress")
+            total_timesteps_to_process = (sim_params['endStep']-sim_params['startstep']+1)//sim_params['stride']
+    
+            progress_bar = tqdm(total=total_points*total_timesteps_to_process, desc="Total Computation Progress")
             processed_count = 0
 
             for stdout_line in process.stdout:
-                if re.search(r"processed grid point", stdout_line):
+                if re.search(r"finished processing the receiver", stdout_line):
                     processed_count += 1
                     # Update the progress bar
                     progress_bar.n = processed_count
