@@ -62,7 +62,7 @@ class sim_config:
         if mic_type == 'point':
             receiver_coords = np.array(mic_setup['point']['receiver-coords'])
             mic_setup['point']['receiver-coords'] = receiver_coords
-            # print(f"receiver_coords is {receiver_coords}")
+
         return mic_setup
 
     def get_display_options(self):
