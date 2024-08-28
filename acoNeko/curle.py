@@ -72,7 +72,6 @@ class curle:
         """
         Computes the distance and angle between the receiver and each point in the source domain.
         """
-
         n_vec = np.array([self.nx, self.ny, self.nz])
         self.n_mag = np.linalg.norm(n_vec, axis=0)
 
@@ -85,11 +84,45 @@ class curle:
         for rec_idx, rec_coord in enumerate(self.receiver_coords):
             r_vec = np.array([rec_coord[0] - self.x, rec_coord[1] - self.y, rec_coord[2] - self.z])
             r_mag = np.linalg.norm(r_vec,  axis=0)
-            #cos_theta = np.dot(r_vec, n_vec) / (r_mag * self.n_mag)
             cos_theta = np.einsum('ij,ij->j', r_vec, n_vec) / (r_mag * self.n_mag)
             self.r_mag[rec_idx,:] = r_mag
             self.cos_theta[rec_idx,:] = cos_theta
 
+    def compute_distance_and_angle_(self):
+        """
+        Computes the distance and angle between the receiver and each point in the source domain.
+        """
+
+        n_vec = np.array([self.nx, self.ny, self.nz])
+        self.n_mag = np.linalg.norm(n_vec, axis=0)
+
+        num_receivers = len(self.receiver_coords)
+        num_source_points = len(self.x)
+
+
+        self.r_mag = np.zeros((num_receivers, num_source_points), dtype=np.float64, order='C')
+        self.cos_theta = np.zeros((num_receivers, num_source_points), dtype=np.float64, order='C')
+
+
+        for rec_idx, rec_coord in enumerate(self.receiver_coords):
+            # Compute the receiver vector and ensure it's contiguous
+            r_vec = np.ascontiguousarray(np.array([
+                rec_coord[0] - self.x,
+                rec_coord[1] - self.y,
+                rec_coord[2] - self.z
+            ], dtype=np.float64))
+
+            # Compute magnitude and cos(theta), and ensure they're contiguous
+            r_mag = np.ascontiguousarray(np.linalg.norm(r_vec, axis=0))
+            cos_theta = np.ascontiguousarray(np.einsum('ij,ij->j', r_vec, n_vec) / (r_mag * self.n_mag))
+
+            # Assign values to the slices
+            self.r_mag[rec_idx, :] = r_mag
+            self.cos_theta[rec_idx, :] = cos_theta
+
+        # Ensure the final arrays are C-contiguous
+        self.r_mag = np.ascontiguousarray(self.r_mag)
+        self.cos_theta = np.ascontiguousarray(self.cos_theta)
 
 
     def create_mask(self):
@@ -106,35 +139,18 @@ class curle:
             print("Fatal error: The specified min_corner and max_corner yield an empty source domain")
             sys.exit(1)
 
-    def calculate_surface_term(self, p, p_dot):
+    def calculate_surface_term(self, p, p_dot, rec_index):
         """
         Calculates the surface terms required for Curle's analogy.
-
-        Parameters
-        ----------
-        p : numpy.ndarray
-            Pressure values at the surface.
-        p_dot : numpy.ndarray
-            Time derivative of the pressure values at the surface.
-
-        Returns
-        -------
-        term1 : numpy.ndarray
-            The first surface term.
-        term2 : numpy.ndarray
-            The second surface term.
         """
-        term1 = (p_dot[self.mask_domain] * self.cos_theta[:,self.mask_domain] / (self.c * self.r_mag[:,self.mask_domain])) * self.ds[self.mask_domain]
-        term2 = (p[self.mask_domain] * self.cos_theta[:,self.mask_domain] / (self.r_mag[:,self.mask_domain]**2)) * self.ds[self.mask_domain]
+        c_inv = 1 / self.c
+    
+        curle_surface_term = (p_dot * c_inv + p / self.r_mag[rec_index,:]) * self.cos_theta[rec_index,:]
+        curle_surface_term /= self.r_mag[rec_index,:]  
+        curle_surface_term *= self.ds  
+    
+        return curle_surface_term
 
-        # combined_terms = (
-        # (p_dot[self.mask_domain] * self.cos_theta[self.mask_domain] /
-        # (self.c * self.r_mag[self.mask_domain])) * self.ds[self.mask_domain] +
-        # (p[self.mask_domain] * self.cos_theta[self.mask_domain] /
-        # (self.r_mag[self.mask_domain]**2)) * self.ds[self.mask_domain]
-        # )
-
-        return term1, term2
 
     def find_advanced_time_index(self, tstar, radiation_time):
         """
@@ -188,7 +204,7 @@ class curle:
         numpy.ndarray
             Array of interpolation weights.
         """
-        weights = np.zeros_like(radiation_time)
+        weights = np.zeros_like(radiation_time, order='C')
         for rec_idx in range(radiation_time.shape[0]):
             for i, index in enumerate(advancedTime_index[rec_idx,:]):
                 if 0 <= index < len(tstar) - 1:
@@ -215,6 +231,16 @@ class curle:
 
         self.tstar = np.array(self.tau)
 
+
+    def apply_mask(self):
+        
+        self.ds = self.ds[self.mask_domain] 
+        self.cos_theta = self.cos_theta[:, self.mask_domain]
+        self.r_mag = self.r_mag[:, self.mask_domain]
+        
+        self.r_mag = np.ascontiguousarray(self.r_mag)
+        self.cos_theta = np.ascontiguousarray(self.cos_theta)
+
     def process_time_steps(self):
         """
         Processes time steps to compute the acoustic pressure signal at the receiver location.
@@ -229,53 +255,55 @@ class curle:
 
         self.create_tstar()
         self.create_mask()
+        self.apply_mask()
 
         #storing the (time,aco_pressure) signal at the receiver
         num_receivers = len(self.receiver_coords)
         num_timesteps = len(self.tstar)
         self.p_aco = np.zeros((num_receivers,num_timesteps))
 
-        radiation_time = self.tau[0] + self.r_mag[:,self.mask_domain] / self.c
+        radiation_time = self.tau[0] + self.r_mag/ self.c
 
         #for equidistant timesteps, advancedTime_index and weights remain the same
         advancedTime_index = self.find_advanced_time_index(self.tstar, radiation_time)
         weights = self.get_interpolation_weights(self.tstar, radiation_time, advancedTime_index)
-
+        
         with h5py.File(self.h5_filename, 'r') as file:
             for count, timestep in enumerate(range(self.start, self.end + 1, self.stride)):
                 key = f'timestep_{timestep}'
                 if key in file:
+                    
                     pressure_dataset = file[key]['p'][:]
                     pressure_derivative_dataset = file[key]['p_dot'][:]
-
-
-                    term1, term2 = self.calculate_surface_term(pressure_dataset, pressure_derivative_dataset)
-
-                    # computing the linear interpolation contributions
-                    current_combined_contribution = weights  * (term1 + term2)
-                    next_combined_contribution = (1-weights) * (term1 + term2)
-
-                    # compute where the computations need to be inserted
-                    current_timestep_indices_list = advancedTime_index + count
-                    next_timestep_indices_list = current_timestep_indices_list + 1
-
+                    masked_p = pressure_dataset[self.mask_domain]
+                    masked_p_dot = pressure_derivative_dataset[self.mask_domain]
                     for rec_idx in range(num_receivers):
+
+                        surface_term = self.calculate_surface_term(masked_p, masked_p_dot, rec_idx)
+
+                        # computing the linear interpolation contributions
+                        weight = weights[rec_idx,:]
+                        current_combined_contribution = weight  * (surface_term)
+                        next_combined_contribution = (1-weight) * (surface_term)
+
+                        # compute where the computations need to be inserted
+                        current_timestep_indices_list = advancedTime_index[rec_idx,:] + count
+                        next_timestep_indices_list = current_timestep_indices_list + 1
+
                         # only interpolate if the index is in bounds
-                        valid_current_bool = (current_timestep_indices_list[rec_idx,:] >= 0) & (current_timestep_indices_list[rec_idx,:] < num_timesteps)
-                        valid_next_bool = (next_timestep_indices_list[rec_idx,:]  >= 0) & (next_timestep_indices_list[rec_idx,:] < num_timesteps)
-                        current_timestep_indices = current_timestep_indices_list[rec_idx,valid_current_bool]
-                        next_timestep_indices = next_timestep_indices_list[rec_idx,valid_next_bool]
+                        valid_current_bool = (current_timestep_indices_list >= 0) & (current_timestep_indices_list < num_timesteps)
+                        valid_next_bool = (next_timestep_indices_list  >= 0) & (next_timestep_indices_list < num_timesteps)
+                        current_timestep_indices = current_timestep_indices_list[valid_current_bool]
+                        next_timestep_indices = next_timestep_indices_list[valid_next_bool]
 
                         # add the linearly intepolated contributions at correct receiver timesteps
-                        current_timestep_contrib = current_combined_contribution[rec_idx,valid_current_bool]
-                        next_timestep_contrib = next_combined_contribution[rec_idx,valid_next_bool]
+                        current_timestep_contrib = current_combined_contribution[valid_current_bool]
+                        next_timestep_contrib = next_combined_contribution[valid_next_bool]
 
                         # add the linearly intepolated contributions at correct receiver timesteps
                         np.add.at(self.p_aco[rec_idx,:], current_timestep_indices, current_timestep_contrib)
                         np.add.at(self.p_aco[rec_idx,:], next_timestep_indices, next_timestep_contrib)
                         print(f"finished processing the receiver at {self.receiver_coords[rec_idx,:]} for timestep {timestep}")
-
-
 
         # dimensionalize the time and the acoustic pressure
         self.tstar *= (self.l_ref/self.u_ref)
@@ -296,4 +324,3 @@ class curle:
         plt.legend()
         plt.grid(True)
         plt.show()
-
