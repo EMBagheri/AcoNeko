@@ -12,6 +12,7 @@ setup(
         'scipy',
         'matplotlib',
         'mpi4py',
+        'pandas'
     ],
     entry_points={
         'console_scripts': [
