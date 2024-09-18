@@ -17,6 +17,7 @@ setup(
         'console_scripts': [
             'run_acoNeko=scripts.run_acoNeko:main',
             'spec_plot=scripts.spec_plot:main',
+            'csv_plotter=scripts.csv_plotter:main',
             'record_micArray=scripts.record_micArray:main',
             'inspect_hdf5=tests.test_hdf5:main',
             'sourceFile_2_xdmf=scripts.sourceFile_2_xdmf:main',
