@@ -22,6 +22,8 @@ class CSVFrame(tk.Frame):
         self.line_width = tk.DoubleVar(value=1.0)
         self.marker_type = tk.StringVar(value='None')  # Default to no marker
         self.marker_size = tk.DoubleVar(value=5.0)
+        self.line_style = tk.StringVar(value='-')  # Default to solid line
+
 
         # Display the file name at the top
         tk.Label(self, text=f"CSV File: {file_path}", font=('Arial', 10, 'bold')).grid(row=0, column=0, columnspan=4, pady=(5, 10))
@@ -58,6 +60,13 @@ class CSVFrame(tk.Frame):
         tk.Label(self, text="Marker Size:").grid(row=5, column=0)
         tk.Entry(self, textvariable=self.marker_size).grid(row=5, column=1)
 
+        # Line style
+        tk.Label(self, text="Line Style:").grid(row=5, column=2)
+        self.line_style = tk.StringVar(value='-')  # Default to solid line
+        self.line_style_menu = tk.OptionMenu(self, self.line_style, '-', '--', '-.', ':', 'None')
+        self.line_style_menu.grid(row=5, column=3)
+
+
         # Add "Remove" button to allow the user to remove the CSV frame
         tk.Button(self, text="Remove", command=self.remove_csv_file).grid(row=6, column=0, columnspan=4, pady=10)
 
@@ -72,7 +81,7 @@ class CSVFrame(tk.Frame):
         self.destroy()  # Remove the widget
         self.parent.csv_frames.remove(self)  # Remove the reference from the parent list
         messagebox.showinfo("File Removed", f"CSV file {self.file_path} removed.")
-
+ 
     def get_state(self):
         """Return the current state of this CSVFrame as a dictionary."""
         return {
@@ -85,8 +94,10 @@ class CSVFrame(tk.Frame):
             'line_color': self.line_color.get(),
             'line_width': self.line_width.get(),
             'marker_type': self.marker_type.get(),
-            'marker_size': self.marker_size.get()
+            'marker_size': self.marker_size.get(),
+            'line_style': self.line_style.get()  
         }
+
 
     def set_state(self, state):
         """Restore the state of this CSVFrame from a dictionary."""
@@ -97,8 +108,9 @@ class CSVFrame(tk.Frame):
         self.legend.set(state['legend'])
         self.line_color.set(state['line_color'])
         self.line_width.set(state['line_width'])
-        self.marker_type.set(state['marker_type'])
-        self.marker_size.set(state['marker_size'])
+        self.marker_type.set(state.get('marker_type', 'None'))  # Restore marker type
+        self.marker_size.set(state.get('marker_size', 5.0))     # Restore marker size
+        self.line_style.set(state.get('line_style', '-'))        # Restore line style
 
 
 class PlotApp:
@@ -138,6 +150,11 @@ class PlotApp:
         self.height_resolution = tk.StringVar(value="")  # Height resolution
         self.axis_thickness = tk.DoubleVar(value=1.0)  # Thickness for axes lines
         self.tick_thickness = tk.DoubleVar(value=1.0)  # Thickness for tick marks
+        self.marker_type = tk.StringVar(value='None')  # Default to no marker
+        self.marker_size = tk.DoubleVar(value=5.0)
+        self.line_style = tk.StringVar(value='-')  # Default to solid line
+        
+
 
         self.dpi = 100  # Set a default DPI value
 
@@ -297,12 +314,18 @@ class PlotApp:
             marker_type = None if csv_frame.marker_type.get() == 'None' else csv_frame.marker_type.get()
             marker_size = csv_frame.marker_size.get()
 
+            # Apply line style when plotting
+            line_style = csv_frame.line_style.get()
+    
+
+#
             df = csv_frame.csv_data
 
             if x_col in df.columns and y_col in df.columns:
                 x_data = df[x_col] * x_scale
                 y_data = df[y_col] * y_scale
-                self.ax.plot(x_data, y_data, label=legend, color=line_color, linewidth=line_width, marker=marker_type, markersize=marker_size)
+                self.ax.plot(x_data, y_data, label=legend, color=line_color, linewidth=line_width, 
+                linestyle=line_style, marker=marker_type, markersize=marker_size)           
             else:
                 messagebox.showerror("Error", f"Columns {x_col} and {y_col} not found in CSV.")
 
@@ -432,6 +455,9 @@ class PlotApp:
             'axis_thickness': self.axis_thickness.get(),
             'tick_thickness': self.tick_thickness.get(),
             'tick_length': self.tick_length.get(),
+            'line_style': self.line_style.get(),
+            'marker_type': self.marker_type.get(),
+            'marker_size': self.marker_size.get(),
             'dpi': self.dpi
         }
         
@@ -480,6 +506,9 @@ class PlotApp:
             self.axis_thickness.set(state['axis_thickness'])
             self.tick_thickness.set(state['tick_thickness'])
             self.tick_length.set(state.get('tick_length', 5.0))  # Default to 5.0 if not in the state
+            self.line_style.set(state.get('line_style', '-'))  # Default to solid line if not in the state
+            self.marker_type.set(state.get('marker_type', 'None'))  # Default to 'None' if not in the state
+            self.marker_size.set(state.get('marker_size', 5.0))     # Default to 5.0 if not in the state
             self.dpi = state.get('dpi', 100)  # Default to 100 DPI if not in the state
 
             messagebox.showinfo("State Loaded", f"State loaded from {file_path}")
