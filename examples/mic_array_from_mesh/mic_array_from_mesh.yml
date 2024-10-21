@@ -13,15 +13,16 @@ parameters:
   velocity-scale: 1.0 # reference velocity, default is 1
   density-scale: 1.0
 
-time-interpolation: no
+time-interpolation: false
 
 filter-source:
-  enable: no
+  enable: false
   cutoff-frequency: 1200.0
 
 microphone:
   type: "mic-array"
   method: "from-existing-mesh"
+  parallel-IO : false
   from-existing-mesh:
     existing-mesh: "existingMesh.h5"
     output-name: "microphone-array_fromMesh.h5"
@@ -29,3 +30,4 @@ microphone:
 
 display:
   show_progress: true
+  refresh_interval: 1

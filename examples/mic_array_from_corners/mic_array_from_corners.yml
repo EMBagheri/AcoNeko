@@ -13,16 +13,17 @@ parameters:
   velocity-scale: 1.0 # reference velocity, default is 1
   density-scale: 1.0
 
-time-interpolation: no
+time-interpolation: false
 
 filter-source:
-  enable: no
+  enable: false
   cutoff-frequency: 1200.0
 
     
 microphone:
   type: "mic-array"
   method: "from-corners"
+  parallel-IO : true
   from-corners:
     corner-1: [-10, -10, 0]
     corner-2: [10, 10, 0]
@@ -33,3 +34,5 @@ microphone:
 
 display:
   show_progress: true
+  refresh_interval: 1
+

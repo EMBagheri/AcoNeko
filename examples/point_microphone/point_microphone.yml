@@ -13,10 +13,10 @@ parameters:
   velocity-scale: 1.0 # reference velocity, default is 1
   density-scale: 1.0
 
-time-interpolation: yes
+time-interpolation: true
 
 filter-source:
-  enable: no
+  enable: false
   cutoff-frequency: 1200.0
 
 
