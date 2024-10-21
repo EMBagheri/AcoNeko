@@ -65,7 +65,7 @@ def save_to_hdf5(filename, points, topology):
         grp = f.create_group("static")
         grp.create_dataset("points", data=points)
         grp.create_dataset("topology", data=topology)
-    print(f"MicArray mesh saved to {filename}")
+    print(f"MicArray mesh from corners saved to {filename}")
 
 def parse_corner(corner_str):
     """
