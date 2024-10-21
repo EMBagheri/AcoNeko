@@ -62,8 +62,13 @@ class sim_config:
         if mic_type == 'point':
             receiver_coords = np.array(mic_setup['point']['receiver-coords'])
             mic_setup['point']['receiver-coords'] = receiver_coords
+        
+        if 'parallel-IO' not in self.config['microphone']:
+           self.config['microphone']['parallel-IO'] = 'no'
 
         return mic_setup
 
     def get_display_options(self):
+        if 'refresh_interval' not in self.config['display']:
+           self.config['display']['refresh_interval'] = 15 
         return self.config['display']

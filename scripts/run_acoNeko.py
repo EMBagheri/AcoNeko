@@ -4,7 +4,6 @@ import subprocess
 import re
 import h5py
 import numpy as np
-from tqdm import tqdm
 from acoNeko.sim_config import sim_config
 from acoNeko.filterAndInterpolate import HDF5Filter
 from acoNeko.create_XDMF_sourceFile import generate_xdmf as generate_xdmf_source
@@ -36,6 +35,7 @@ def main():
     if filter_source['enable'] or time_interpolation:
         if not all(key in filter_source for key in ['cutoff-frequency']):
             raise ValueError("filter-source requires 'cutoff-frequency' to be specified")
+        print(f"Performing temporal resampling")
         hdf5_filter = HDF5Filter(
             h5_filename=source_file,
             start=sim_params['startstep'],
@@ -53,6 +53,7 @@ def main():
     # Check the microphone type
     mic_config = config.get_microphone_setup()
     mic_type = mic_config['type']
+    parallel_IO = mic_config['parallel-IO']
     
     if mic_type == 'point':
         point_config = mic_config['point']
@@ -92,10 +93,9 @@ def main():
             raise ValueError("mic-array requires either 'from-corners' or 'from-existing-mesh'")
 
         num_mpi_ranks = mic_array_config['num-MPI-ranks']
-        with h5py.File(grid_filename, 'r') as f:
-            total_points = f['/static/points'].shape[0]
-        
+                    
         cmd = [
+            "stdbuf", "-oL", "-eL",
             "mpirun",
             "-np", str(num_mpi_ranks),
             "record_micArray",
@@ -111,30 +111,20 @@ def main():
             str(config.get_acoustic_parameters()['density-scale']),
             str(sim_params['min_corner']),
             str(sim_params['max_corner']),
-            str(config.get_display_options()['show_progress']).lower()  # Ensure 'true' or 'false' as string
+            str(config.get_display_options()['show_progress']).lower(),
+            str(config.get_display_options()['refresh_interval']),
+            str(parallel_IO).lower()
         ]
-    
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True) as process:
-            total_timesteps_to_process = (sim_params['endStep']-sim_params['startstep']+1)//sim_params['stride']
-    
-            progress_bar = tqdm(total=total_points*total_timesteps_to_process, desc="Total Computation Progress")
-            processed_count = 0
 
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, universal_newlines=True) as process:
+            
             for stdout_line in process.stdout:
-                if re.search(r"finished processing the receiver", stdout_line):
-                    processed_count += 1
-                    # Update the progress bar
-                    progress_bar.n = processed_count
-                    progress_bar.refresh()
-                else:
-                    # Print other outputs
-                    print(stdout_line, end='')
+                print(stdout_line, end='')
+                sys.stdout.flush()  # Ensure immediate flush of each line
 
             for stderr_line in process.stderr:
                 print(stderr_line, end='')
-
-            process.wait()  # Wait for the process to complete
-            progress_bar.close()
+                sys.stdout.flush()
 
         if process.returncode != 0:
             raise subprocess.CalledProcessError(process.returncode, cmd)
