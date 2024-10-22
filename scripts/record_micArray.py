@@ -70,13 +70,12 @@ def record_micArray(grid_filename, input_h5_filename, output_h5_filename, start,
         monitor_thread = threading.Thread(target=progress_monitor)
         monitor_thread.start()
 
-    time_vector, signals = curle_processor.process_time_steps(batch_size=3)
+    time_vector, signals_array = curle_processor.process_time_steps(batch_size=3)
 
     if rank == 0 and show_progress:
         monitor_thread.join()
         print(f"Preparing to write the results. Parallel write is set to {parallel_IO}")
 
-    signals_array = np.array(signals)
     signals_array -= np.mean(signals_array, axis=1, keepdims=True)
 
     if parallel_IO:
