@@ -94,8 +94,7 @@ def _write_hdf5_parallel(output_h5_filename, signals_array, time_vector, num_poi
     """
     Writes the HDF5 file using parallel I/O.
     """
-    comm.Barrier()
-
+  
     # Open the HDF5 file in parallel mode
     with h5py.File(output_h5_filename, "a", driver='mpio', comm=comm) as f:
         # Ensure the timestep groups are created collectively
@@ -120,8 +119,6 @@ def _write_hdf5_parallel(output_h5_filename, signals_array, time_vector, num_poi
 
             dset[start_idx:end_idx] = signals_array[:, t]
 
-    comm.Barrier()
-
 def _write_hdf5_gather(output_h5_filename, signals_array, time_vector, num_points, start_idx, end_idx):
     """
     Writes the HDF5 file by gathering data on the root process.
@@ -129,8 +126,6 @@ def _write_hdf5_gather(output_h5_filename, signals_array, time_vector, num_point
     acouField = {}
     for i in range(len(signals_array)):
         acouField[start_idx + i] = signals_array[i, :] 
-
-    comm.barrier()
 
     gathered_acouFields = comm.gather(acouField, root=0)
 
@@ -147,8 +142,6 @@ def _write_hdf5_gather(output_h5_filename, signals_array, time_vector, num_point
                     group.create_dataset("p_acou", data=data)
                     group.attrs['time'] = timestep
                     group.attrs['DT'] = timestep - time_vector[t - 1] if t > 0 else 0.0
-
-    comm.barrier()
 
 def ensure_hdf5_structure(output_h5_filename, grid_filename, parallel_IO):
     """
