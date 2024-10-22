@@ -6,7 +6,7 @@ acoNeko is a Python package for aeroacoustics simulations with Neko. The package
 
 To install acoNeko, use pip:
 
-``` pip install . ```
+``` pip install -e . ```
 
 This installs all required dependencies, including h5py without MPI support. If `parallel-IO` in the config file is enabled, HDF5 needs to be built with MPI support. By default, `parallel-IO` is disabled.
 
