@@ -6,7 +6,8 @@ class sim_config:
     def __init__(self, config_file):
         self.config_file = config_file
         self.load_config()
-        self.set_defaults()
+        if 'simulation' in self.config:
+            self.set_defaults()
 
     def load_config(self):
         with open(self.config_file, 'r') as file:
@@ -72,3 +73,7 @@ class sim_config:
         if 'refresh_interval' not in self.config['display']:
            self.config['display']['refresh_interval'] = 15 
         return self.config['display']
+
+    def get_concatenate_source_config(self):
+        return self.config.get('concatenate-source', None)
+

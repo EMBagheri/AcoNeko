@@ -16,6 +16,7 @@ setup(
     entry_points={
         'console_scripts': [
             'run_acoNeko=scripts.run_acoNeko:main',
+            'concatenate_sources=scripts.concatenate_sources:main',
             'spec_plot=scripts.spec_plot:main',
             'csv_plotter=scripts.csv_plotter:main',
             'record_micArray=scripts.record_micArray:main',
