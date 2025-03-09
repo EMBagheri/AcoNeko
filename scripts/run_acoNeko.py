@@ -72,7 +72,7 @@ def main():
             stride=sim_params['stride']
         )
         time_vector, aco_pressure = curle_processor.process_time_steps()
-        np.savez(point_config['output-name'], time_vector=time_vector, aco_pressure=aco_pressure)
+        np.savez(point_config['output-name'], time_vector=time_vector, aco_pressure=aco_pressure, configFile=point_config)
         curle_processor.plot_pressure_vs_time()
 
     elif mic_type == 'mic-array':
