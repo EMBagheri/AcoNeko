@@ -316,24 +316,35 @@ class PlotApp:
 
             # Apply line style when plotting
             line_style = csv_frame.line_style.get()
-    
+           # Apply general figure settings
 
-#
-            df = csv_frame.csv_data
 
-            if x_col in df.columns and y_col in df.columns:
-                x_data = df[x_col] * x_scale
-                y_data = df[y_col] * y_scale
-                self.ax.plot(x_data, y_data, label=legend, color=line_color, linewidth=line_width, 
-                linestyle=line_style, marker=marker_type, markersize=marker_size)           
-            else:
-                messagebox.showerror("Error", f"Columns {x_col} and {y_col} not found in CSV.")
+        df = csv_frame.csv_data
 
-        # Apply general figure settings
-        self.apply_general_settings()
+        if x_col in df.columns and y_col in df.columns:
+            # Retrieve and scale the data
+            x_data = df[x_col] * x_scale
+            y_data = df[y_col] * y_scale
 
-        self.ax.legend()
-        self.canvas.draw()
+            # If the result is a DataFrame, extract the first column
+            if isinstance(x_data, pd.DataFrame):
+                x_data = x_data.iloc[:, 0]
+            if isinstance(y_data, pd.DataFrame):
+                y_data = y_data.iloc[:, 0]
+
+            # Convert to NumPy arrays to prevent multi-dimensional indexing issues
+            x_data = x_data.to_numpy() if hasattr(x_data, 'to_numpy') else x_data
+            y_data = y_data.to_numpy() if hasattr(y_data, 'to_numpy') else y_data
+
+            self.ax.plot(x_data, y_data, label=legend, color=line_color, linewidth=line_width,
+                         linestyle=line_style, marker=marker_type, markersize=marker_size)
+        else:
+            messagebox.showerror("Error", f"Columns {x_col} and {y_col} not found in CSV.")
+
+            self.apply_general_settings()
+
+            self.ax.legend()
+            self.canvas.draw()
 
     def apply_general_settings(self):
         # Apply axis limits, labels, title, scales, and font settings
