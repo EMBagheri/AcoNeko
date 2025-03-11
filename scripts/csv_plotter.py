@@ -1,18 +1,40 @@
 import tkinter as tk
 from tkinter import filedialog, colorchooser, messagebox, simpledialog
 import matplotlib.pyplot as plt
-import pandas as pd
 import json
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib import rcParams
+import csv
+
+def load_csv_data(file_path):
+    """
+    Loads CSV data from file_path using the csv module.
+    Returns a tuple: (data, headers)
+      - data is a dict mapping each header to a list of values (as strings or numbers)
+      - headers is a list of header names.
+    """
+    with open(file_path, newline='') as csvfile:
+        reader = csv.reader(csvfile)
+        headers = next(reader)
+        data = {header: [] for header in headers}
+        for row in reader:
+            for header, value in zip(headers, row):
+                # Attempt to convert numeric values
+                try:
+                    data[header].append(float(value))
+                except ValueError:
+                    data[header].append(value)
+    return data, headers
 
 class CSVFrame(tk.Frame):
-    def __init__(self, master, csv_data, file_path, parent, *args, **kwargs):
+    def __init__(self, master, csv_data, headers, file_path, parent, *args, **kwargs):
         super().__init__(master, *args, **kwargs)
-        self.csv_data = csv_data
+        self.csv_data = csv_data  # a dict mapping header -> list of values
+        self.headers = headers    # list of header names
         self.file_path = file_path
-        self.parent = parent  # Reference to the parent PlotApp to remove CSV
-        self.column_options = self.csv_data.columns.tolist()
+        self.parent = parent      # Reference to the parent PlotApp
+
+        self.column_options = headers
         self.x_column = tk.StringVar(value=self.column_options[0])
         self.y_column = tk.StringVar(value=self.column_options[1] if len(self.column_options) > 1 else self.column_options[0])
         self.x_scale_factor = tk.DoubleVar(value=1.0)
@@ -20,10 +42,9 @@ class CSVFrame(tk.Frame):
         self.legend = tk.StringVar(value="CSV Plot")
         self.line_color = tk.StringVar(value="#000000")  # Default to black
         self.line_width = tk.DoubleVar(value=1.0)
-        self.marker_type = tk.StringVar(value='None')  # Default to no marker
+        self.marker_type = tk.StringVar(value='None')      # Default to no marker
         self.marker_size = tk.DoubleVar(value=5.0)
-        self.line_style = tk.StringVar(value='-')  # Default to solid line
-
+        self.line_style = tk.StringVar(value='-')           # Default to solid line
 
         # Display the file name at the top
         tk.Label(self, text=f"CSV File: {file_path}", font=('Arial', 10, 'bold')).grid(row=0, column=0, columnspan=4, pady=(5, 10))
@@ -60,16 +81,12 @@ class CSVFrame(tk.Frame):
         tk.Label(self, text="Marker Size:").grid(row=5, column=0)
         tk.Entry(self, textvariable=self.marker_size).grid(row=5, column=1)
 
-        # Line style
         tk.Label(self, text="Line Style:").grid(row=5, column=2)
-        self.line_style = tk.StringVar(value='-')  # Default to solid line
         self.line_style_menu = tk.OptionMenu(self, self.line_style, '-', '--', '-.', ':', 'None')
         self.line_style_menu.grid(row=5, column=3)
 
-
         # Add "Remove" button to allow the user to remove the CSV frame
         tk.Button(self, text="Remove", command=self.remove_csv_file).grid(row=6, column=0, columnspan=4, pady=10)
-
 
     def choose_color(self):
         color = colorchooser.askcolor(title="Choose Line Color")[1]
@@ -78,10 +95,10 @@ class CSVFrame(tk.Frame):
 
     def remove_csv_file(self):
         """Remove this CSV frame from the parent PlotApp."""
-        self.destroy()  # Remove the widget
-        self.parent.csv_frames.remove(self)  # Remove the reference from the parent list
+        self.destroy()
+        self.parent.csv_frames.remove(self)
         messagebox.showinfo("File Removed", f"CSV file {self.file_path} removed.")
- 
+
     def get_state(self):
         """Return the current state of this CSVFrame as a dictionary."""
         return {
@@ -98,7 +115,6 @@ class CSVFrame(tk.Frame):
             'line_style': self.line_style.get()  
         }
 
-
     def set_state(self, state):
         """Restore the state of this CSVFrame from a dictionary."""
         self.x_column.set(state['x_column'])
@@ -108,18 +124,17 @@ class CSVFrame(tk.Frame):
         self.legend.set(state['legend'])
         self.line_color.set(state['line_color'])
         self.line_width.set(state['line_width'])
-        self.marker_type.set(state.get('marker_type', 'None'))  # Restore marker type
-        self.marker_size.set(state.get('marker_size', 5.0))     # Restore marker size
-        self.line_style.set(state.get('line_style', '-'))        # Restore line style
-
+        self.marker_type.set(state.get('marker_type', 'None'))
+        self.marker_size.set(state.get('marker_size', 5.0))
+        self.line_style.set(state.get('line_style', '-'))
 
 class PlotApp:
     def __init__(self, root):
         self.root = root
         self.root.title("CSV Plot GUI")
-        self.csv_frames = []  # Store CSV frames
+        self.csv_frames = []
 
-        # Create two frames: One for the settings and one for the figure display
+        # Create two frames: one for settings and one for the figure display
         self.settings_frame = tk.Frame(self.root)
         self.settings_frame.pack(side=tk.LEFT, fill=tk.BOTH, padx=10, pady=10, expand=True)
 
@@ -131,11 +146,10 @@ class PlotApp:
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.figure_frame)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
-        # Add a scrollable frame for settings (CSV files and general settings)
         self.create_scrollable_settings()
 
         # General figure settings
-        self.x_limits = tk.StringVar(value="")  # Axis limits
+        self.x_limits = tk.StringVar(value="")
         self.y_limits = tk.StringVar(value="")
         self.x_label = tk.StringVar(value="")
         self.y_label = tk.StringVar(value="")
@@ -143,45 +157,36 @@ class PlotApp:
         self.x_scale_option = tk.StringVar(value="linear")
         self.y_scale_option = tk.StringVar(value="linear")
         self.font_option = tk.StringVar(value="sans-serif")
-        self.font_size = tk.StringVar(value="12")  # Default font size
-        self.bold = tk.BooleanVar()  # Bold option
-        self.text_color = tk.StringVar(value="#000000")  # Default color for text and axes
-        self.width_resolution = tk.StringVar(value="")  # Width resolution
-        self.height_resolution = tk.StringVar(value="")  # Height resolution
-        self.axis_thickness = tk.DoubleVar(value=1.0)  # Thickness for axes lines
-        self.tick_thickness = tk.DoubleVar(value=1.0)  # Thickness for tick marks
-        self.marker_type = tk.StringVar(value='None')  # Default to no marker
+        self.font_size = tk.StringVar(value="12")
+        self.bold = tk.BooleanVar()
+        self.text_color = tk.StringVar(value="#000000")
+        self.width_resolution = tk.StringVar(value="")
+        self.height_resolution = tk.StringVar(value="")
+        self.axis_thickness = tk.DoubleVar(value=1.0)
+        self.tick_thickness = tk.DoubleVar(value=1.0)
+        self.marker_type = tk.StringVar(value='None')
         self.marker_size = tk.DoubleVar(value=5.0)
-        self.line_style = tk.StringVar(value='-')  # Default to solid line
-        
-
-
-        self.dpi = 100  # Set a default DPI value
+        self.line_style = tk.StringVar(value='-')
+        self.dpi = 100
 
         self.create_widgets()
 
     def create_scrollable_settings(self):
-        # Create a canvas to hold the settings
         self.settings_canvas = tk.Canvas(self.settings_frame)
         self.settings_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        # Create vertical and horizontal scrollbars
         self.v_scrollbar = tk.Scrollbar(self.settings_frame, orient="vertical", command=self.settings_canvas.yview)
         self.v_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         self.h_scrollbar = tk.Scrollbar(self.settings_frame, orient="horizontal", command=self.settings_canvas.xview)
         self.h_scrollbar.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Configure the canvas to work with both scrollbars
         self.settings_canvas.configure(yscrollcommand=self.v_scrollbar.set, xscrollcommand=self.h_scrollbar.set)
         self.settings_canvas.bind('<Configure>', lambda e: self.settings_canvas.configure(scrollregion=self.settings_canvas.bbox("all")))
 
-        # Create another frame inside the canvas for placing settings
         self.scrollable_frame = tk.Frame(self.settings_canvas)
         self.scrollable_frame.bind('<Enter>', self._bound_to_mousewheel)
         self.scrollable_frame.bind('<Leave>', self._unbound_to_mousewheel)
-
-        # Add the scrollable frame inside the canvas
         self.settings_canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
 
     def _bound_to_mousewheel(self, event):
@@ -199,11 +204,9 @@ class PlotApp:
         self.settings_canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def create_widgets(self):
-        # Frame for general figure settings
         figure_frame = tk.Frame(self.scrollable_frame)
         figure_frame.pack(pady=10, padx=10, fill=tk.X)
 
-        # General figure settings inputs
         tk.Label(figure_frame, text="X Limits (comma separated):").grid(row=0, column=0)
         tk.Entry(figure_frame, textvariable=self.x_limits).grid(row=0, column=1)
 
@@ -219,7 +222,6 @@ class PlotApp:
         tk.Label(figure_frame, text="Figure Title:").grid(row=2, column=0)
         tk.Entry(figure_frame, textvariable=self.fig_title).grid(row=2, column=1)
 
-        # Dropdown for X and Y axis scale (linear/log)
         tk.Label(figure_frame, text="X-axis Scale:").grid(row=3, column=0)
         self.x_scale_menu = tk.OptionMenu(figure_frame, self.x_scale_option, "linear", "log")
         self.x_scale_menu.grid(row=3, column=1)
@@ -228,55 +230,44 @@ class PlotApp:
         self.y_scale_menu = tk.OptionMenu(figure_frame, self.y_scale_option, "linear", "log")
         self.y_scale_menu.grid(row=3, column=3)
 
-        # Dropdown for font option
         tk.Label(figure_frame, text="Font:").grid(row=4, column=0)
         self.font_menu = tk.OptionMenu(figure_frame, self.font_option, "Times New Roman", "Arial", "sans-serif", "serif", "monospace", "fantasy", "cursive")
         self.font_menu.grid(row=4, column=1)
 
-        # Font size input
         tk.Label(figure_frame, text="Font Size:").grid(row=4, column=2)
         tk.Entry(figure_frame, textvariable=self.font_size).grid(row=4, column=3)
 
-        # Bold checkbox
         self.bold_check = tk.Checkbutton(figure_frame, text="Bold", variable=self.bold)
         self.bold_check.grid(row=5, column=1)
 
-        # Color picker for text and axes
         tk.Label(figure_frame, text="Axes/Text Color:").grid(row=5, column=2)
         tk.Button(figure_frame, text="Choose Color", command=self.choose_text_color).grid(row=5, column=3)
 
-        # Width and height resolution inputs
         tk.Label(figure_frame, text="Width Resolution (pixels):").grid(row=6, column=0)
         tk.Entry(figure_frame, textvariable=self.width_resolution).grid(row=6, column=1)
 
         tk.Label(figure_frame, text="Height Resolution (pixels):").grid(row=6, column=2)
         tk.Entry(figure_frame, textvariable=self.height_resolution).grid(row=6, column=3)
 
-        # Axes and tick thickness inputs
         tk.Label(figure_frame, text="Axes Line Thickness:").grid(row=7, column=0)
         tk.Entry(figure_frame, textvariable=self.axis_thickness).grid(row=7, column=1)
 
         tk.Label(figure_frame, text="Tick Line Thickness:").grid(row=7, column=2)
         tk.Entry(figure_frame, textvariable=self.tick_thickness).grid(row=7, column=3)
 
-        # Tick lengths inputs
         tk.Label(figure_frame, text="Tick Line Length:").grid(row=8, column=0)
-        self.tick_length = tk.DoubleVar(value=5.0)  # Default tick length
+        self.tick_length = tk.DoubleVar(value=5.0)
         tk.Entry(figure_frame, textvariable=self.tick_length).grid(row=8, column=1)
 
-
-        # Frame for buttons and loaded CSV files
         button_frame = tk.Frame(self.scrollable_frame)
         button_frame.pack(pady=10, fill=tk.X)
 
-        # Buttons to load/save files and save the figure
         tk.Button(button_frame, text="Load CSV File", command=self.load_csv_file).grid(row=0, column=0)
         tk.Button(button_frame, text="Plot CSV Data", command=self.plot_csv_data).grid(row=0, column=1)
         tk.Button(button_frame, text="Save Figure", command=self.save_figure).grid(row=0, column=2)
         tk.Button(button_frame, text="Save State", command=self.save_state).grid(row=0, column=3)
         tk.Button(button_frame, text="Load State", command=self.load_state).grid(row=0, column=4)
 
-        # Frame for CSV files
         self.csv_file_frame = tk.Frame(self.scrollable_frame)
         self.csv_file_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
@@ -288,11 +279,10 @@ class PlotApp:
     def load_csv_file(self):
         file_path = filedialog.askopenfilename(filetypes=[("CSV files", "*.csv")])
         if file_path:
-            df = pd.read_csv(file_path)
-            csv_frame = CSVFrame(self.csv_file_frame, df, file_path, self)
+            csv_data, headers = load_csv_data(file_path)
+            csv_frame = CSVFrame(self.csv_file_frame, csv_data, headers, file_path, self)
             csv_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
             self.csv_frames.append(csv_frame)
-
             messagebox.showinfo("File Loaded", f"Loaded {file_path}")
 
     def plot_csv_data(self):
@@ -302,7 +292,6 @@ class PlotApp:
 
         self.ax.clear()
 
-        # Plot each loaded CSV file with its respective X and Y columns and customization settings
         for csv_frame in self.csv_frames:
             x_col = csv_frame.x_column.get()
             y_col = csv_frame.y_column.get()
@@ -313,41 +302,27 @@ class PlotApp:
             line_width = csv_frame.line_width.get()
             marker_type = None if csv_frame.marker_type.get() == 'None' else csv_frame.marker_type.get()
             marker_size = csv_frame.marker_size.get()
-
-            # Apply line style when plotting
             line_style = csv_frame.line_style.get()
-           # Apply general figure settings
 
+            if x_col in csv_frame.csv_data and y_col in csv_frame.csv_data:
+                try:
+                    x_data = [float(val) * x_scale for val in csv_frame.csv_data[x_col]]
+                    y_data = [float(val) * y_scale for val in csv_frame.csv_data[y_col]]
+                except ValueError:
+                    messagebox.showerror("Error", f"Non-numeric data found in columns {x_col} or {y_col}.")
+                    continue
 
-        df = csv_frame.csv_data
+                self.ax.plot(x_data, y_data, label=legend, color=line_color,
+                             linewidth=line_width, linestyle=line_style,
+                             marker=marker_type, markersize=marker_size)
+            else:
+                messagebox.showerror("Error", f"Columns {x_col} and {y_col} not found in CSV.")
 
-        if x_col in df.columns and y_col in df.columns:
-            # Retrieve and scale the data
-            x_data = df[x_col] * x_scale
-            y_data = df[y_col] * y_scale
-
-            # If the result is a DataFrame, extract the first column
-            if isinstance(x_data, pd.DataFrame):
-                x_data = x_data.iloc[:, 0]
-            if isinstance(y_data, pd.DataFrame):
-                y_data = y_data.iloc[:, 0]
-
-            # Convert to NumPy arrays to prevent multi-dimensional indexing issues
-            x_data = x_data.to_numpy() if hasattr(x_data, 'to_numpy') else x_data
-            y_data = y_data.to_numpy() if hasattr(y_data, 'to_numpy') else y_data
-
-            self.ax.plot(x_data, y_data, label=legend, color=line_color, linewidth=line_width,
-                         linestyle=line_style, marker=marker_type, markersize=marker_size)
-        else:
-            messagebox.showerror("Error", f"Columns {x_col} and {y_col} not found in CSV.")
-
-            self.apply_general_settings()
-
-            self.ax.legend()
-            self.canvas.draw()
+        self.apply_general_settings()
+        self.ax.legend()
+        self.canvas.draw()
 
     def apply_general_settings(self):
-        # Apply axis limits, labels, title, scales, and font settings
         x_lim = self.x_limits.get().split(',')
         y_lim = self.y_limits.get().split(',')
 
@@ -367,89 +342,65 @@ class PlotApp:
         font_weight = 'bold' if self.bold.get() else 'normal'
         font_family = self.font_option.get()
 
-        # Set labels and title with the specified font size, weight, and color
         self.ax.set_xlabel(self.x_label.get(), fontsize=font_size, fontweight=font_weight, family=font_family, color=self.text_color.get())
         self.ax.set_ylabel(self.y_label.get(), fontsize=font_size, fontweight=font_weight, family=font_family, color=self.text_color.get())
         self.ax.set_title(self.fig_title.get(), fontsize=font_size, fontweight=font_weight, family=font_family, color=self.text_color.get())
 
-        # Apply axis scales
         self.ax.set_xscale(self.x_scale_option.get())
         self.ax.set_yscale(self.y_scale_option.get())
 
-         # Apply font settings to axis numbers and legend
         rcParams['font.family'] = self.font_option.get()
         rcParams['font.size'] = font_size
         rcParams['font.weight'] = font_weight
-        
 
-        # Apply font settings and color to axis numbers
         for label in (self.ax.get_xticklabels() + self.ax.get_yticklabels()):
             label.set_fontsize(font_size)
             label.set_fontweight(font_weight)
             label.set_family(font_family)
             label.set_color(self.text_color.get())
 
-        # Set axes line thickness and color for all sides
         for spine in self.ax.spines.values():
             spine.set_linewidth(self.axis_thickness.get())
             spine.set_color(self.text_color.get())
 
-        # Set tick line length and thickness
         self.ax.xaxis.set_tick_params(width=self.tick_thickness.get(), length=self.tick_length.get(), colors=self.text_color.get())
         self.ax.yaxis.set_tick_params(width=self.tick_thickness.get(), length=self.tick_length.get(), colors=self.text_color.get())
 
-        # Apply legend font size, weight, and color
-        legend = self.ax.legend()
-        if legend:
-            for text in legend.get_texts():
+        legend_obj = self.ax.legend()
+        if legend_obj:
+            for text in legend_obj.get_texts():
                 text.set_fontsize(font_size)
                 text.set_fontweight(font_weight)
                 text.set_family(font_family)
                 text.set_color(self.text_color.get())
 
-
     def save_figure(self):
-        # File dialog for saving the figure with various formats
-        file_path = filedialog.asksaveasfilename(filetypes=[("PNG", "*.png"), 
-                                                            ("SVG", "*.svg"), 
-                                                            ("EPS", "*.eps")])
-
+        file_path = filedialog.asksaveasfilename(filetypes=[("PNG", "*.png"), ("SVG", "*.svg"), ("EPS", "*.eps")])
         if file_path:
-            # Detect if an extension was manually provided
             if not (file_path.endswith('.png') or file_path.endswith('.svg') or file_path.endswith('.eps')):
-                # Extract the selected filetype from the dropdown
                 selected_filetype = self.root.tk.splitlist(filedialog.askfiletype())
-                
-                # Append the correct extension based on the selection
                 if selected_filetype == '*.png':
                     file_path += '.png'
                 elif selected_filetype == '*.svg':
                     file_path += '.svg'
                 elif selected_filetype == '*.eps':
                     file_path += '.eps'
-                
 
-            # Ask for width and height before saving
             width_pixels = simpledialog.askstring("Resolution", "Enter the width and height in pixels (e.g., 1920x1080):")
             if width_pixels:
                 try:
                     width, height = map(int, width_pixels.split('x'))
-                    dpi = self.dpi  # Keep the same DPI for consistency
+                    dpi = self.dpi
                     width_inches = width / dpi
                     height_inches = height / dpi
                     self.fig.set_size_inches(width_inches, height_inches)
-
-                    # Save the figure in the specified format and remove extra whitespace
                     self.fig.savefig(file_path, dpi=dpi, format=file_path.split('.')[-1], bbox_inches='tight')
-
                     messagebox.showinfo("File Saved", f"Figure saved as {file_path}")
                 except ValueError:
                     messagebox.showerror("Error", "Invalid resolution. Please enter in the format widthxheight (e.g., 1920x1080).")
                     return
 
-
     def save_state(self):
-        """Save the current plot settings and CSV file configurations to a JSON file."""
         state = {
             'csv_frames': [csv_frame.get_state() for csv_frame in self.csv_frames],
             'x_limits': self.x_limits.get(),
@@ -479,30 +430,25 @@ class PlotApp:
             messagebox.showinfo("State Saved", f"State saved as {file_path}")
 
     def load_state(self):
-        """Load plot settings and CSV file configurations from a JSON file."""
         file_path = filedialog.askopenfilename(filetypes=[("JSON files", "*.json")])
         if file_path:
             with open(file_path, 'r') as f:
                 state = json.load(f)
             
-            # Clear the current CSV frames
             for frame in self.csv_frames:
                 frame.destroy()
             self.csv_frames.clear()
 
-            # Restore CSV file frames with the option to choose new CSV files
             for csv_state in state['csv_frames']:
-                # Ask user if they want to load a new CSV file
-                file_path = filedialog.askopenfilename(title=f"Choose a new CSV file for {csv_state['legend']}", filetypes=[("CSV files", "*.csv")])
-                if not file_path:
-                    file_path = csv_state['file_path']  # Use the original file if no new file is selected
-                df = pd.read_csv(file_path)
-                csv_frame = CSVFrame(self.csv_file_frame, df, file_path, self)
+                file_path_new = filedialog.askopenfilename(title=f"Choose a new CSV file for {csv_state['legend']}", filetypes=[("CSV files", "*.csv")])
+                if not file_path_new:
+                    file_path_new = csv_state['file_path']
+                csv_data, headers = load_csv_data(file_path_new)
+                csv_frame = CSVFrame(self.csv_file_frame, csv_data, headers, file_path_new, self)
                 csv_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
                 csv_frame.set_state(csv_state)
                 self.csv_frames.append(csv_frame)
 
-            # Restore general figure settings
             self.x_limits.set(state['x_limits'])
             self.y_limits.set(state['y_limits'])
             self.x_label.set(state['x_label'])
@@ -516,15 +462,14 @@ class PlotApp:
             self.text_color.set(state['text_color'])
             self.axis_thickness.set(state['axis_thickness'])
             self.tick_thickness.set(state['tick_thickness'])
-            self.tick_length.set(state.get('tick_length', 5.0))  # Default to 5.0 if not in the state
-            self.line_style.set(state.get('line_style', '-'))  # Default to solid line if not in the state
-            self.marker_type.set(state.get('marker_type', 'None'))  # Default to 'None' if not in the state
-            self.marker_size.set(state.get('marker_size', 5.0))     # Default to 5.0 if not in the state
-            self.dpi = state.get('dpi', 100)  # Default to 100 DPI if not in the state
+            self.tick_length.set(state.get('tick_length', 5.0))
+            self.line_style.set(state.get('line_style', '-'))
+            self.marker_type.set(state.get('marker_type', 'None'))
+            self.marker_size.set(state.get('marker_size', 5.0))
+            self.dpi = state.get('dpi', 100)
 
             messagebox.showinfo("State Loaded", f"State loaded from {file_path}")
-            self.plot_csv_data()  # Re-plot with the restored settings
-
+            self.plot_csv_data()
 
 def main():
     root = tk.Tk()
@@ -533,3 +478,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
