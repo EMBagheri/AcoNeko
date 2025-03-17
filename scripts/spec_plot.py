@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from scipy.io import loadmat, wavfile
 from scipy.signal import get_window
 import os
-import pandas as pd
+import json
 
 class PSDApp:
     def __init__(self, root):
@@ -20,29 +20,63 @@ class PSDApp:
         self.window_type = tk.StringVar(value="hann")
         self.datasets = []
         
+        # Font size variables for plot items
+        self.font_axis_label = tk.DoubleVar(value=12.0)
+        self.font_axis_numbers = tk.DoubleVar(value=10.0)
+        self.font_legend = tk.DoubleVar(value=10.0)
+        
+        # Bold checkboxes for each text element
+        self.font_axis_label_bold = tk.BooleanVar(value=False)
+        self.font_axis_numbers_bold = tk.BooleanVar(value=False)
+        self.font_legend_bold = tk.BooleanVar(value=False)
+        
+        # Customizable axis labels (defaults as before)
+        self.x_axis_label_text = tk.StringVar(value="Frequency (Hz)")
+        self.y_axis_label_text = tk.StringVar(value="SPL (dB)")
+        
         self.create_widgets()
         
     def create_widgets(self):
         frame = tk.Frame(self.root)
         frame.pack(pady=10)
         
-        tk.Label(frame, text="Frequency Resolution (Hz)").grid(row=0, column=0)
-        tk.Entry(frame, textvariable=self.freq_res).grid(row=0, column=1)
+        tk.Label(frame, text="Frequency Resolution (Hz)").grid(row=0, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.freq_res, width=10).grid(row=0, column=1)
         
-        tk.Label(frame, text="Limit Frequency Min").grid(row=1, column=0)
-        tk.Entry(frame, textvariable=self.freq_min).grid(row=1, column=1)
+        tk.Label(frame, text="Limit Frequency Min").grid(row=1, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.freq_min, width=10).grid(row=1, column=1)
         
-        tk.Label(frame, text="Limit Frequency Max").grid(row=2, column=0)
-        tk.Entry(frame, textvariable=self.freq_max).grid(row=2, column=1)
+        tk.Label(frame, text="Limit Frequency Max").grid(row=2, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.freq_max, width=10).grid(row=2, column=1)
         
-        tk.Label(frame, text="Limits PSD Min").grid(row=3, column=0)
-        tk.Entry(frame, textvariable=self.psd_min).grid(row=3, column=1)
+        tk.Label(frame, text="Limits PSD Min").grid(row=3, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.psd_min, width=10).grid(row=3, column=1)
         
-        tk.Label(frame, text="Limits PSD Max").grid(row=4, column=0)
-        tk.Entry(frame, textvariable=self.psd_max).grid(row=4, column=1)
+        tk.Label(frame, text="Limits PSD Max").grid(row=4, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.psd_max, width=10).grid(row=4, column=1)
 
-        tk.Label(frame, text="Window Type").grid(row=5, column=0)
+        tk.Label(frame, text="Window Type").grid(row=5, column=0, sticky="e")
         tk.OptionMenu(frame, self.window_type, "hann", "hamming", "blackman", "bartlett", "nuttall", "blackmanharris").grid(row=5, column=1)
+        
+        # Font size options along with bold checkbuttons
+        tk.Label(frame, text="Axis Label Font Size").grid(row=6, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_axis_label, width=10).grid(row=6, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_label_bold).grid(row=6, column=2)
+        
+        tk.Label(frame, text="Axis Numbers Font Size").grid(row=7, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_axis_numbers, width=10).grid(row=7, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_numbers_bold).grid(row=7, column=2)
+        
+        tk.Label(frame, text="Legend Font Size").grid(row=8, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_legend, width=10).grid(row=8, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_legend_bold).grid(row=8, column=2)
+        
+        # New axis label text entries
+        tk.Label(frame, text="X Axis Label").grid(row=9, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.x_axis_label_text, width=15).grid(row=9, column=1)
+        
+        tk.Label(frame, text="Y Axis Label").grid(row=10, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.y_axis_label_text, width=15).grid(row=10, column=1)
         
         btn_frame = tk.Frame(self.root)
         btn_frame.pack(pady=10)
@@ -52,6 +86,8 @@ class PSDApp:
         tk.Button(btn_frame, text="Add WAV File", command=lambda: self.load_file("wav")).pack(side=tk.LEFT, padx=5)
         tk.Button(btn_frame, text="Remove Selected File", command=self.remove_file).pack(side=tk.LEFT, padx=5)
         tk.Button(btn_frame, text="Apply", command=self.apply_settings).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Save State", command=self.save_state).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Load State", command=self.load_state).pack(side=tk.LEFT, padx=5)
         
         self.file_listbox = tk.Listbox(self.root, selectmode=tk.SINGLE)
         self.file_listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -219,7 +255,6 @@ class PSDApp:
                 p = data.get('p')
             elif filetype == "npz":
                 data = np.load(file_path)
-                # Extract time_vector and aco_pressure
                 if 'time_vector' not in data or 'aco_pressure' not in data:
                     messagebox.showerror("Error", "Expected keys 'time_vector' and 'aco_pressure' not found in .npz file")
                     continue
@@ -228,10 +263,7 @@ class PSDApp:
             elif filetype == "wav":
                 fs, p = wavfile.read(file_path)
                 t = np.arange(len(p)) / fs
-                #peak normalization
-                #p = p / np.max(np.abs(p))
-                #rms normalization
-                p = p / np.sqrt(np.mean(p**2))/1000
+                p = p / np.sqrt(np.mean(p**2)) / 1000  # RMS normalization
             else:
                 continue
             
@@ -253,13 +285,30 @@ class PSDApp:
             win_len = int(1 / self.freq_res.get() / dt)
             f, psd, spsd, info = self.compsd(t, p, window=win_len, olap=0.5)
             
-            plt.semilogx(f, 10 * np.log10(psd / (2e-5) ** 2), color=color, label=legend, marker=marker, linestyle=linestyle, linewidth=linewidth)
+            plt.semilogx(f, 10 * np.log10(psd / (2e-5) ** 2), color=color, label=legend,
+                         marker=marker, linestyle=linestyle, linewidth=linewidth)
 
         plt.xlim(self.freq_min.get(), self.freq_max.get())
         plt.ylim(self.psd_min.get(), self.psd_max.get())
-        plt.xlabel("Frequency (Hz)")
-        plt.ylabel("SPL (dB)")
-        plt.legend()
+        
+        # Use custom axis labels and apply font sizes and bold settings
+        plt.xlabel(self.x_axis_label_text.get(), 
+                   fontsize=self.font_axis_label.get(),
+                   fontweight='bold' if self.font_axis_label_bold.get() else 'normal')
+        plt.ylabel(self.y_axis_label_text.get(), 
+                   fontsize=self.font_axis_label.get(),
+                   fontweight='bold' if self.font_axis_label_bold.get() else 'normal')
+        
+        leg = plt.legend(fontsize=self.font_legend.get())
+        for text in leg.get_texts():
+            text.set_fontweight('bold' if self.font_legend_bold.get() else 'normal')
+        
+        # Set tick label font sizes and boldness
+        ax = plt.gca()
+        for label in ax.get_xticklabels() + ax.get_yticklabels():
+            label.set_fontsize(self.font_axis_numbers.get())
+            label.set_fontweight('bold' if self.font_axis_numbers_bold.get() else 'normal')
+        
         plt.grid(True)
         plt.show()
 
@@ -310,7 +359,63 @@ class PSDApp:
         }
         
         return f, psd, spsd, info
-    
+
+    def save_state(self):
+        """Save the current state of the plot settings to a JSON file."""
+        state = {
+            "freq_res": self.freq_res.get(),
+            "freq_min": self.freq_min.get(),
+            "freq_max": self.freq_max.get(),
+            "psd_min": self.psd_min.get(),
+            "psd_max": self.psd_max.get(),
+            "window_type": self.window_type.get(),
+            "font_axis_label": self.font_axis_label.get(),
+            "font_axis_label_bold": self.font_axis_label_bold.get(),
+            "font_axis_numbers": self.font_axis_numbers.get(),
+            "font_axis_numbers_bold": self.font_axis_numbers_bold.get(),
+            "font_legend": self.font_legend.get(),
+            "font_legend_bold": self.font_legend_bold.get(),
+            "x_axis_label_text": self.x_axis_label_text.get(),
+            "y_axis_label_text": self.y_axis_label_text.get(),
+            "datasets": self.datasets
+        }
+        file_path = filedialog.asksaveasfilename(defaultextension=".json",
+                                                 filetypes=[("JSON files", "*.json")])
+        if file_path:
+            try:
+                with open(file_path, "w") as f:
+                    json.dump(state, f, indent=4)
+                messagebox.showinfo("State Saved", f"State saved to {file_path}")
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not save state: {e}")
+
+    def load_state(self):
+        """Load the plot state from a JSON file and update the GUI accordingly."""
+        file_path = filedialog.askopenfilename(filetypes=[("JSON files", "*.json")])
+        if file_path:
+            try:
+                with open(file_path, "r") as f:
+                    state = json.load(f)
+                self.freq_res.set(state.get("freq_res", 10.0))
+                self.freq_min.set(state.get("freq_min", 1.0))
+                self.freq_max.set(state.get("freq_max", 10000.0))
+                self.psd_min.set(state.get("psd_min", -100.0))
+                self.psd_max.set(state.get("psd_max", 100.0))
+                self.window_type.set(state.get("window_type", "hann"))
+                self.font_axis_label.set(state.get("font_axis_label", 12.0))
+                self.font_axis_label_bold.set(state.get("font_axis_label_bold", False))
+                self.font_axis_numbers.set(state.get("font_axis_numbers", 10.0))
+                self.font_axis_numbers_bold.set(state.get("font_axis_numbers_bold", False))
+                self.font_legend.set(state.get("font_legend", 10.0))
+                self.font_legend_bold.set(state.get("font_legend_bold", False))
+                self.x_axis_label_text.set(state.get("x_axis_label_text", "Frequency (Hz)"))
+                self.y_axis_label_text.set(state.get("y_axis_label_text", "SPL (dB)"))
+                self.datasets = state.get("datasets", [])
+                self.update_file_listbox()
+                messagebox.showinfo("State Loaded", f"State loaded from {file_path}")
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not load state: {e}")
+
 def main():
     root = tk.Tk()
     app = PSDApp(root)
@@ -318,3 +423,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
