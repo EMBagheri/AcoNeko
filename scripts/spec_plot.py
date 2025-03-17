@@ -263,7 +263,7 @@ class PSDApp:
             elif filetype == "wav":
                 fs, p = wavfile.read(file_path)
                 t = np.arange(len(p)) / fs
-                p = p / np.sqrt(np.mean(p**2)) / 1000  # RMS normalization
+                #p = p / np.sqrt(np.mean(p**2)) / 1000  # RMS normalization
             else:
                 continue
             
