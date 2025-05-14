@@ -323,9 +323,10 @@ class PlotApp:
                 messagebox.showerror("Error",f"Columns {x_col}/{y_col} missing"); continue
             try:
                 x_scale, y_scale = fr.x_scale_factor.get(), fr.y_scale_factor.get()
-                x_off,   y_off   = fr.x_offset.get(),      fr.y_offset.get()     # NEW
-                x_data = [(float(v)*x_scale)+x_off for v in fr.csv_data[x_col]]   # NEW
-                y_data = [(float(v)*y_scale)+y_off for v in fr.csv_data[y_col]]   # NEW
+                x_off,   y_off   = fr.x_offset.get(),      fr.y_offset.get()    
+                x_data = [ (float(v) + x_off) * x_scale for v in fr.csv_data[x_col] ]
+                y_data = [ (float(v) + y_off) * y_scale for v in fr.csv_data[y_col] ]
+
             except ValueError:
                 messagebox.showerror("Error", f"Non-numeric data in {x_col}/{y_col}"); continue
 
