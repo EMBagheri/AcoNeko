@@ -5,6 +5,8 @@ import json
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib import rcParams
 import csv
+import numpy as np
+
 
 def load_csv_data(file_path):
     """
@@ -26,21 +28,115 @@ def load_csv_data(file_path):
     return data, headers
 
 
+class CalculatorFrame(tk.Frame):
+    """A frame to define a new array via elementwise expression, with listbox and auto-apply update support."""
+    def __init__(self, master, csv_frame, name="", expression="", *args, **kwargs):
+        super().__init__(master, *args, **kwargs)
+        self.csv_frame = csv_frame
+        self.name_var = tk.StringVar(value=name)
+        self.expr_var = tk.StringVar(value=expression)
+        self.original_name = name
+
+        tk.Label(self, text="New Array Name:").grid(row=0, column=0)
+        tk.Entry(self, textvariable=self.name_var).grid(row=0, column=1)
+        tk.Label(self, text="Expression:").grid(row=1, column=0)
+        tk.Entry(self, textvariable=self.expr_var).grid(row=1, column=1)
+
+        tk.Label(self, text="Available Arrays:").grid(row=0, column=2, padx=(20,0))
+        self.listbox = tk.Listbox(self, height=6)
+        self._populate_listbox()
+        self.listbox.grid(row=1, column=2, rowspan=2, padx=(20,0))
+        self.listbox.bind('<KeyRelease>', self._on_key_press)
+        self.listbox.bind('<Double-Button-1>', self._on_double_click)
+
+        tk.Button(self, text="Apply", command=self.apply_calc).grid(row=3, column=0)
+        tk.Button(self, text="Remove", command=self.remove_calc).grid(row=3, column=1)
+
+    def _populate_listbox(self):
+        self.listbox.delete(0, tk.END)
+        for h in sorted(self.csv_frame.headers, key=lambda s: s.lower()):
+            self.listbox.insert(tk.END, h)
+
+    def _on_key_press(self, event):
+        key = event.char.upper()
+        if not key.isalpha(): return
+        for i, item in enumerate(self.listbox.get(0, tk.END)):
+            if item.upper().startswith(key):
+                self.listbox.selection_clear(0, tk.END)
+                self.listbox.selection_set(i)
+                self.listbox.see(i)
+                break
+
+    def _on_double_click(self, event):
+        sel = self.listbox.curselection()
+        if not sel: return
+        name = self.listbox.get(sel[0])
+        current = self.expr_var.get()
+        self.expr_var.set((current + ' ' + name).strip())
+
+    def get_state(self):
+        return {'name': self.name_var.get(), 'expression': self.expr_var.get()}
+
+    def apply_calc(self):
+        name = self.name_var.get().strip()
+        expr = self.expr_var.get().strip()
+        if not name or not expr:
+            messagebox.showerror("Error", "Please enter both name and expression.")
+            return
+        # Determine if this is update or new
+        is_update = (self.original_name and self.original_name == name)
+        if name in self.csv_frame.headers and not is_update:
+            messagebox.showerror("Error", f"Array '{name}' already exists.")
+            return
+        arrs = {}
+        for h in self.csv_frame.headers:
+            try:
+                arrs[h] = np.array(self.csv_frame.csv_data[h], dtype=float)
+            except Exception:
+                pass
+        try:
+            result = eval(expr, {"np": np}, arrs)
+            result = np.array(result, dtype=float)
+        except Exception as e:
+            messagebox.showerror("Error", f"Invalid expression:\n{e}")
+            return
+        res_list = result.tolist()
+        # Add or update array data
+        if is_update:
+            self.csv_frame.csv_data[name] = res_list
+        else:
+            self.csv_frame.csv_data[name] = res_list
+            self.csv_frame.headers.append(name)
+            self.original_name = name
+        # Resort and refresh
+        self.csv_frame.headers = sorted(self.csv_frame.headers, key=lambda s: s.lower())
+        self.csv_frame.x_combobox['values'] = self.csv_frame.headers
+        self.csv_frame.y_combobox['values'] = self.csv_frame.headers
+        self._populate_listbox()
+        messagebox.showinfo("Applied", f"Array '{name}' {'updated' if is_update else 'added'}." )
+
+    def remove_calc(self):
+        self.destroy()
+        if self in self.csv_frame.calculators:
+            self.csv_frame.calculators.remove(self)
+
+
 class CSVFrame(tk.Frame):
     """One panel per CSV file."""
-    def __init__(self, master, csv_data, headers, file_path, parent, *a, **kw):
-        super().__init__(master, *a, **kw)
+    def __init__(self, master, csv_data, headers, file_path, parent, *args, **kwargs):
+        super().__init__(master, *args, **kwargs)
         self.csv_data = csv_data
-        self.headers  = headers
+        self.headers = sorted(headers, key=lambda s: s.lower())
         self.file_path = file_path
         self.parent = parent
+        self.calculators = []
 
-        self.x_column = tk.StringVar(value=headers[0])
-        self.y_column = tk.StringVar(value=headers[1] if len(headers) > 1 else headers[0])
+        self.x_column = tk.StringVar(value=self.headers[0])
+        self.y_column = tk.StringVar(value=self.headers[1] if len(self.headers)>1 else self.headers[0])
         self.x_scale_factor = tk.DoubleVar(value=1.0)
         self.y_scale_factor = tk.DoubleVar(value=1.0)
-        self.x_offset = tk.DoubleVar(value=0.0)          # NEW
-        self.y_offset = tk.DoubleVar(value=0.0)          # NEW
+        self.x_offset = tk.DoubleVar(value=0.0)
+        self.y_offset = tk.DoubleVar(value=0.0)
         self.legend = tk.StringVar(value="CSV Plot")
         self.line_color = tk.StringVar(value="#000000")
         self.line_width = tk.DoubleVar(value=1.0)
@@ -49,103 +145,105 @@ class CSVFrame(tk.Frame):
         self.line_style = tk.StringVar(value='-')
 
         tk.Label(self, text=f"CSV File: {file_path}", font=('Arial',10,'bold')).grid(row=0,column=0,columnspan=4,pady=(5,10))
-
         tk.Label(self, text="X Column:").grid(row=1,column=0)
-        ttk.Combobox(self, textvariable=self.x_column, values=headers, state="readonly").grid(row=1,column=1)
+        self.x_combobox = ttk.Combobox(self, textvariable=self.x_column, values=self.headers, state="readonly")
+        self.x_combobox.grid(row=1,column=1)
+        self.x_combobox.bind('<KeyRelease>', lambda e: self._on_combo_key(e, self.x_combobox))
         tk.Label(self, text="Y Column:").grid(row=1,column=2)
-        ttk.Combobox(self, textvariable=self.y_column, values=headers, state="readonly").grid(row=1,column=3)
+        self.y_combobox = ttk.Combobox(self, textvariable=self.y_column, values=self.headers, state="readonly")
+        self.y_combobox.grid(row=1,column=3)
+        self.y_combobox.bind('<KeyRelease>', lambda e: self._on_combo_key(e, self.y_combobox))
 
         tk.Label(self,text="X Scale:").grid(row=2,column=0)
         tk.Entry(self,textvariable=self.x_scale_factor).grid(row=2,column=1)
         tk.Label(self,text="Y Scale:").grid(row=2,column=2)
         tk.Entry(self,textvariable=self.y_scale_factor).grid(row=2,column=3)
-
-        # --- NEW OFFSET ROW --------------------------------------------------
         tk.Label(self,text="X Offset:").grid(row=3,column=0)
         tk.Entry(self,textvariable=self.x_offset).grid(row=3,column=1)
         tk.Label(self,text="Y Offset:").grid(row=3,column=2)
         tk.Entry(self,textvariable=self.y_offset).grid(row=3,column=3)
-        # ---------------------------------------------------------------------
 
         tk.Label(self,text="Legend:").grid(row=4,column=0)
         tk.Entry(self,textvariable=self.legend).grid(row=4,column=1)
         tk.Label(self,text="Line Color:").grid(row=4,column=2)
         tk.Button(self,text="Choose Color",command=self.choose_color).grid(row=4,column=3)
-
         tk.Label(self,text="Line Width:").grid(row=5,column=0)
         tk.Entry(self,textvariable=self.line_width).grid(row=5,column=1)
         tk.Label(self,text="Marker Type:").grid(row=5,column=2)
         tk.OptionMenu(self, self.marker_type,'None','o','s','*','+','x','D','|').grid(row=5,column=3)
-
         tk.Label(self,text="Marker Size:").grid(row=6,column=0)
         tk.Entry(self,textvariable=self.marker_size).grid(row=6,column=1)
         tk.Label(self,text="Line Style:").grid(row=6,column=2)
         tk.OptionMenu(self,self.line_style,'-','--','-.',':','None').grid(row=6,column=3)
 
-        tk.Button(self,text="Remove",command=self.remove_csv_file).grid(row=7,column=0,columnspan=4,pady=10)
+        self.calc_container = tk.Frame(self)
+        self.calc_container.grid(row=0,column=4,rowspan=7,padx=10,pady=5)
+        tk.Button(self, text="Add Calculator", command=self.add_calculator).grid(row=7,column=4,pady=10)
+        tk.Button(self,text="Remove CSV",command=self.remove_csv_file).grid(row=8,column=0,columnspan=4,pady=10)
+
+    def add_calculator(self, name="", expression=""):
+        calc = CalculatorFrame(self.calc_container, self, name, expression)
+        calc.pack(fill=tk.X, padx=5, pady=5)
+        self.calculators.append(calc)
+        # auto-apply if expression present
+        if expression:
+            calc.apply_calc()
+        return calc
+
+    def _on_combo_key(self, event, combobox):
+        key = event.char.upper()
+        if not key.isalpha(): return
+        for v in combobox['values']:
+            if v.upper().startswith(key): combobox.set(v); break
 
     def choose_color(self):
         c = colorchooser.askcolor(title="Choose Line Color")[1]
         if c: self.line_color.set(c)
 
     def remove_csv_file(self):
-        self.destroy()
-        self.parent.csv_frames.remove(self)
+        self.destroy(); self.parent.csv_frames.remove(self)
         messagebox.showinfo("Removed", f"{self.file_path} removed")
 
-    # ---------- save / load state ----------
     def get_state(self):
-        return dict(
-            file_path=self.file_path,
-            x_column=self.x_column.get(), y_column=self.y_column.get(),
-            x_scale_factor=self.x_scale_factor.get(), y_scale_factor=self.y_scale_factor.get(),
-            x_offset=self.x_offset.get(), y_offset=self.y_offset.get(),          # NEW
-            legend=self.legend.get(), line_color=self.line_color.get(),
-            line_width=self.line_width.get(), marker_type=self.marker_type.get(),
-            marker_size=self.marker_size.get(), line_style=self.line_style.get()
-        )
+        return {
+            'file_path': self.file_path,
+            'x_column': self.x_column.get(), 'y_column': self.y_column.get(),
+            'x_scale_factor': self.x_scale_factor.get(), 'y_scale_factor': self.y_scale_factor.get(),
+            'x_offset': self.x_offset.get(), 'y_offset': self.y_offset.get(),
+            'legend': self.legend.get(), 'line_color': self.line_color.get(),
+            'line_width': self.line_width.get(), 'marker_type': self.marker_type.get(),
+            'marker_size': self.marker_size.get(), 'line_style': self.line_style.get(),
+            'calculators': [c.get_state() for c in self.calculators]
+        }
 
     def set_state(self, st):
         self.x_column.set(st['x_column']); self.y_column.set(st['y_column'])
         self.x_scale_factor.set(st['x_scale_factor']); self.y_scale_factor.set(st['y_scale_factor'])
-        self.x_offset.set(st.get('x_offset',0.0)); self.y_offset.set(st.get('y_offset',0.0))  # NEW
+        self.x_offset.set(st['x_offset']); self.y_offset.set(st['y_offset'])
         self.legend.set(st['legend']); self.line_color.set(st['line_color'])
         self.line_width.set(st['line_width']); self.marker_type.set(st['marker_type'])
         self.marker_size.set(st['marker_size']); self.line_style.set(st['line_style'])
+        for calc_st in st.get('calculators', []):
+            self.add_calculator(calc_st['name'], calc_st['expression'])
+
 
 class PlotApp:
     def __init__(self, root):
-        self.root = root
-        self.root.title("CSV Plot GUI")
-        self.csv_frames = []
-        self.plot_window = None  # reference to the separate plot window
-
-        # Settings frame in the main GUI
+        self.root = root; self.root.title("CSV Plot GUI")
+        self.csv_frames = []; self.plot_window = None
         self.settings_frame = tk.Frame(self.root)
         self.settings_frame.pack(side=tk.LEFT, fill=tk.BOTH, padx=10, pady=10, expand=True)
         self.create_scrollable_settings()
-
-        # General figure settings variables
-        self.x_limits = tk.StringVar(value="")
-        self.y_limits = tk.StringVar(value="")
-        self.x_label = tk.StringVar(value="")
-        self.y_label = tk.StringVar(value="")
-        self.fig_title = tk.StringVar(value="")
-        self.x_scale_option = tk.StringVar(value="linear")
-        self.y_scale_option = tk.StringVar(value="linear")
-        self.font_option = tk.StringVar(value="sans-serif")
-        self.font_size = tk.StringVar(value="12")
-        self.bold = tk.BooleanVar()
-        self.text_color = tk.StringVar(value="#000000")
-        self.width_resolution = tk.StringVar(value="")
-        self.height_resolution = tk.StringVar(value="")
-        self.axis_thickness = tk.DoubleVar(value=1.0)
-        self.tick_thickness = tk.DoubleVar(value=1.0)
-        self.marker_type = tk.StringVar(value='None')
-        self.marker_size = tk.DoubleVar(value=5.0)
-        self.line_style = tk.StringVar(value='-')
-        self.dpi = 100
-
+        self.x_limits = tk.StringVar(value=""); self.y_limits = tk.StringVar(value="")
+        self.x_label = tk.StringVar(value=""); self.y_label = tk.StringVar(value="")
+        self.fig_title = tk.StringVar(value=""); self.x_scale_option = tk.StringVar(value="linear")
+        self.y_scale_option = tk.StringVar(value="linear"); self.font_option = tk.StringVar(value="sans-serif")
+        self.font_size = tk.StringVar(value="12"); self.bold = tk.BooleanVar()
+        self.text_color = tk.StringVar(value="#000000"); self.width_resolution = tk.StringVar(value="")
+        self.height_resolution = tk.StringVar(value=""); self.axis_thickness = tk.DoubleVar(value=1.0)
+        self.tick_thickness = tk.DoubleVar(value=1.0); self.marker_type = tk.StringVar(value='None')
+        self.marker_size = tk.DoubleVar(value=5.0); self.line_style = tk.StringVar(value='-')
+        self.dpi = 100; self.create_widgets()
         self.create_widgets()
 
     def create_scrollable_settings(self):
