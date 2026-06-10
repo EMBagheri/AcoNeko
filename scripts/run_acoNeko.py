@@ -28,6 +28,20 @@ def main():
     source_file = sim_params['source-file-name']
     processed_source_file = 'processed_' + source_file
 
+    rotating_frame = config.get_rotating_frame()
+    if rotating_frame is False:
+        rotating_frame_enabled = False
+        rotating_frame_omega = 0.0
+        rotating_frame_axis = [0.0, 0.0, 1.0]
+        rotating_frame_center = [0.0, 0.0, 0.0]
+        rotating_frame_thickness = False
+    else:
+        rotating_frame_enabled = True
+        rotating_frame_omega = rotating_frame['omega']
+        rotating_frame_axis = rotating_frame['rotation-axis']
+        rotating_frame_center = rotating_frame['rotation-center']
+        rotating_frame_thickness = rotating_frame['thickness-noise']
+
     # Check if filtering or time interpolation is required
     filter_source = config.get_filter_source()
     time_interpolation = config.get_time_interpolation()
@@ -42,19 +56,16 @@ def main():
             end=sim_params['endStep'],
             cutoff_frequency=filter_source['cutoff-frequency'],
             interpolate=time_interpolation,
-            filter_data=filter_source['enable'],    
+            filter_data=filter_source['enable'],
             stride=sim_params['stride']
         )
         hdf5_filter.apply_temporal_filter()
-        generate_xdmf_source(processed_source_file)
-    else:
-        generate_xdmf_source(source_file)
 
     # Check the microphone type
     mic_config = config.get_microphone_setup()
     mic_type = mic_config['type']
     parallel_IO = mic_config['parallel-IO']
-    
+
     if mic_type == 'point':
         point_config = mic_config['point']
         receiver_coords = np.array(point_config['receiver-coords'])
@@ -69,10 +80,20 @@ def main():
             max_corner=sim_params['max_corner'],
             start=sim_params['startstep'],
             end=sim_params['endStep'],
-            stride=sim_params['stride']
+            stride=sim_params['stride'],
+            rotating_frame=rotating_frame_enabled,
+            omega=rotating_frame_omega,
+            rotation_axis=rotating_frame_axis,
+            rotation_center=rotating_frame_center,
+            thickness=rotating_frame_thickness
         )
         time_vector, aco_pressure = curle_processor.process_time_steps()
-        np.savez(point_config['output-name'], time_vector=time_vector, aco_pressure=aco_pressure, configFile=point_config)
+        np.savez(
+            point_config['output-name'],
+            time_vector=time_vector,
+            aco_pressure=aco_pressure,
+            configFile=point_config
+        )
         curle_processor.plot_pressure_vs_time()
 
     elif mic_type == 'mic-array':
@@ -93,7 +114,7 @@ def main():
             raise ValueError("mic-array requires either 'from-corners' or 'from-existing-mesh'")
 
         num_mpi_ranks = mic_array_config['num-MPI-ranks']
-                    
+
         cmd = [
             "stdbuf", "-oL", "-eL",
             "mpirun",
@@ -117,10 +138,10 @@ def main():
         ]
 
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1, universal_newlines=True) as process:
-            
+
             for stdout_line in process.stdout:
                 print(stdout_line, end='')
-                sys.stdout.flush()  # Ensure immediate flush of each line
+                sys.stdout.flush()
 
             for stderr_line in process.stderr:
                 print(stderr_line, end='')

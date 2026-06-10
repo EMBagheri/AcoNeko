@@ -17,6 +17,7 @@ class sim_config:
         self.set_end_step()
         self.set_min_max_corners()
         self.set_stride()
+        self.set_rotating_frame_defaults()
 
     def set_end_step(self):
         if 'endStep' not in self.config['simulation'] or self.config['simulation']['endStep'] is None:
@@ -45,8 +46,29 @@ class sim_config:
         if 'stride' not in self.config['simulation']:
             self.config['simulation']['stride'] = 1
 
+    def set_rotating_frame_defaults(self):
+        sim = self.config['simulation']
+
+        if 'rotating_frame' not in sim or sim['rotating_frame'] is None:
+            sim['rotating_frame'] = False
+            return
+
+        rf = sim['rotating_frame']
+
+        if 'omega' not in rf:
+            rf['omega'] = 0.0
+        if 'rotation-axis' not in rf or rf['rotation-axis'] is None:
+            rf['rotation-axis'] = [0.0, 0.0, 1.0]
+        if 'rotation-center' not in rf or rf['rotation-center'] is None:
+            rf['rotation-center'] = [0.0, 0.0, 0.0]
+        if 'thickness-noise' not in rf:
+            rf['thickness-noise'] = False
+
     def get_simulation_parameters(self):
         return self.config['simulation']
+
+    def get_rotating_frame(self):
+        return self.config['simulation'].get('rotating_frame', False)
 
     def get_acoustic_parameters(self):
         return self.config['parameters']
@@ -71,9 +93,8 @@ class sim_config:
 
     def get_display_options(self):
         if 'refresh_interval' not in self.config['display']:
-           self.config['display']['refresh_interval'] = 15 
+           self.config['display']['refresh_interval'] = 15
         return self.config['display']
 
     def get_concatenate_source_config(self):
         return self.config.get('concatenate-source', None)
-

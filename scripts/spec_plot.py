@@ -18,6 +18,10 @@ class PSDApp:
         self.psd_min = tk.DoubleVar(value=-100.0)
         self.psd_max = tk.DoubleVar(value=100.0)
         self.window_type = tk.StringVar(value="hann")
+        
+        self.x_axis_scale = tk.StringVar(value="log")
+        self.y_axis_scale = tk.StringVar(value="linear")
+        
         self.datasets = []
         
         # Font size variables for plot items
@@ -56,27 +60,33 @@ class PSDApp:
         tk.Entry(frame, textvariable=self.psd_max, width=10).grid(row=4, column=1)
 
         tk.Label(frame, text="Window Type").grid(row=5, column=0, sticky="e")
-        tk.OptionMenu(frame, self.window_type, "hann", "hamming", "blackman", "bartlett", "nuttall", "blackmanharris").grid(row=5, column=1)
+        tk.OptionMenu(frame, self.window_type, "hann", "hamming", "blackman", "bartlett", "nuttall", "blackmanharris", "rectangle").grid(row=5, column=1)
+
+        tk.Label(frame, text="X Axis Scale").grid(row=6, column=0, sticky="e")
+        tk.OptionMenu(frame, self.x_axis_scale, "linear", "log").grid(row=6, column=1)
+
+        tk.Label(frame, text="Y Axis Scale").grid(row=7, column=0, sticky="e")
+        tk.OptionMenu(frame, self.y_axis_scale, "linear", "log").grid(row=7, column=1)
         
         # Font size options along with bold checkbuttons
-        tk.Label(frame, text="Axis Label Font Size").grid(row=6, column=0, sticky="e")
-        tk.Entry(frame, textvariable=self.font_axis_label, width=10).grid(row=6, column=1)
-        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_label_bold).grid(row=6, column=2)
+        tk.Label(frame, text="Axis Label Font Size").grid(row=8, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_axis_label, width=10).grid(row=8, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_label_bold).grid(row=8, column=2)
         
-        tk.Label(frame, text="Axis Numbers Font Size").grid(row=7, column=0, sticky="e")
-        tk.Entry(frame, textvariable=self.font_axis_numbers, width=10).grid(row=7, column=1)
-        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_numbers_bold).grid(row=7, column=2)
+        tk.Label(frame, text="Axis Numbers Font Size").grid(row=9, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_axis_numbers, width=10).grid(row=9, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_axis_numbers_bold).grid(row=9, column=2)
         
-        tk.Label(frame, text="Legend Font Size").grid(row=8, column=0, sticky="e")
-        tk.Entry(frame, textvariable=self.font_legend, width=10).grid(row=8, column=1)
-        tk.Checkbutton(frame, text="Bold", variable=self.font_legend_bold).grid(row=8, column=2)
+        tk.Label(frame, text="Legend Font Size").grid(row=10, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.font_legend, width=10).grid(row=10, column=1)
+        tk.Checkbutton(frame, text="Bold", variable=self.font_legend_bold).grid(row=10, column=2)
         
         # New axis label text entries
-        tk.Label(frame, text="X Axis Label").grid(row=9, column=0, sticky="e")
-        tk.Entry(frame, textvariable=self.x_axis_label_text, width=15).grid(row=9, column=1)
+        tk.Label(frame, text="X Axis Label").grid(row=11, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.x_axis_label_text, width=15).grid(row=11, column=1)
         
-        tk.Label(frame, text="Y Axis Label").grid(row=10, column=0, sticky="e")
-        tk.Entry(frame, textvariable=self.y_axis_label_text, width=15).grid(row=10, column=1)
+        tk.Label(frame, text="Y Axis Label").grid(row=12, column=0, sticky="e")
+        tk.Entry(frame, textvariable=self.y_axis_label_text, width=15).grid(row=12, column=1)
         
         btn_frame = tk.Frame(self.root)
         btn_frame.pack(pady=10)
@@ -263,7 +273,6 @@ class PSDApp:
             elif filetype == "wav":
                 fs, p = wavfile.read(file_path)
                 t = np.arange(len(p)) / fs
-                #p = p / np.sqrt(np.mean(p**2)) / 1000  # RMS normalization
             else:
                 continue
             
@@ -284,27 +293,41 @@ class PSDApp:
             dt = t[1] - t[0]
             win_len = int(1 / self.freq_res.get() / dt)
             f, psd, spsd, info = self.compsd(t, p, window=win_len, olap=0.5)
-            
-            plt.semilogx(f, 10 * np.log10(psd / (2e-5) ** 2), color=color, label=legend,
-                         marker=marker, linestyle=linestyle, linewidth=linewidth)
+
+            yvals = 10 * np.log10(psd / (2e-5) ** 2)
+            plt.plot(
+                f, yvals,
+                color=color,
+                label=legend,
+                marker=marker,
+                linestyle=linestyle,
+                linewidth=linewidth
+            )
+
+        ax = plt.gca()
+        ax.set_xscale(self.x_axis_scale.get())
+        ax.set_yscale(self.y_axis_scale.get())
 
         plt.xlim(self.freq_min.get(), self.freq_max.get())
         plt.ylim(self.psd_min.get(), self.psd_max.get())
         
         # Use custom axis labels and apply font sizes and bold settings
-        plt.xlabel(self.x_axis_label_text.get(), 
-                   fontsize=self.font_axis_label.get(),
-                   fontweight='bold' if self.font_axis_label_bold.get() else 'normal')
-        plt.ylabel(self.y_axis_label_text.get(), 
-                   fontsize=self.font_axis_label.get(),
-                   fontweight='bold' if self.font_axis_label_bold.get() else 'normal')
+        plt.xlabel(
+            self.x_axis_label_text.get(),
+            fontsize=self.font_axis_label.get(),
+            fontweight='bold' if self.font_axis_label_bold.get() else 'normal'
+        )
+        plt.ylabel(
+            self.y_axis_label_text.get(),
+            fontsize=self.font_axis_label.get(),
+            fontweight='bold' if self.font_axis_label_bold.get() else 'normal'
+        )
         
         leg = plt.legend(fontsize=self.font_legend.get())
         for text in leg.get_texts():
             text.set_fontweight('bold' if self.font_legend_bold.get() else 'normal')
         
         # Set tick label font sizes and boldness
-        ax = plt.gca()
         for label in ax.get_xticklabels() + ax.get_yticklabels():
             label.set_fontsize(self.font_axis_numbers.get())
             label.set_fontweight('bold' if self.font_axis_numbers_bold.get() else 'normal')
@@ -323,7 +346,8 @@ class PSDApp:
         if nwin < 1:
             return np.array([]), np.array([]), np.array([]), {}
         
-        H = get_window(self.window_type.get(), N)
+        window_name = self.window_type.get()
+        H = np.ones(N) if window_name == "rectangle" else get_window(window_name, N)
         H2 = np.sum(H ** 2)
         
         f = np.fft.rfftfreq(N, dt)
@@ -369,6 +393,8 @@ class PSDApp:
             "psd_min": self.psd_min.get(),
             "psd_max": self.psd_max.get(),
             "window_type": self.window_type.get(),
+            "x_axis_scale": self.x_axis_scale.get(),
+            "y_axis_scale": self.y_axis_scale.get(),
             "font_axis_label": self.font_axis_label.get(),
             "font_axis_label_bold": self.font_axis_label_bold.get(),
             "font_axis_numbers": self.font_axis_numbers.get(),
@@ -402,6 +428,8 @@ class PSDApp:
                 self.psd_min.set(state.get("psd_min", -100.0))
                 self.psd_max.set(state.get("psd_max", 100.0))
                 self.window_type.set(state.get("window_type", "hann"))
+                self.x_axis_scale.set(state.get("x_axis_scale", "log"))
+                self.y_axis_scale.set(state.get("y_axis_scale", "linear"))
                 self.font_axis_label.set(state.get("font_axis_label", 12.0))
                 self.font_axis_label_bold.set(state.get("font_axis_label_bold", False))
                 self.font_axis_numbers.set(state.get("font_axis_numbers", 10.0))
@@ -423,4 +451,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
