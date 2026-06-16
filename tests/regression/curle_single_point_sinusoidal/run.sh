@@ -12,4 +12,4 @@ else
   python -m aco_neko.run_aco_neko config.yml
 fi
 
-python compare_solution.py
+python compare_solution.py --no-show

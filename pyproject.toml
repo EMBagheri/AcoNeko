@@ -76,3 +76,10 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["aco_neko*"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "regression: physics regression tests",
+]

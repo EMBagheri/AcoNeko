@@ -1,8 +1,14 @@
 from pathlib import Path
+import argparse
 import sys
 
 REGRESSION_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REGRESSION_ROOT))
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--no-show", action="store_true")
+parser.add_argument("--save-plot", default=None)
+args = parser.parse_args()
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -58,7 +64,7 @@ assert_close("p_loading vs reference", p_loading_num, p_loading_reference, atol=
 assert_close("p_thickness vs reference", p_thickness_num, p_thickness_reference, atol=REFERENCE_ATOL, rtol=REFERENCE_RTOL)
 print(f"reference rel_l2_error={relative_l2_error(p_num, p_reference):.6e}")
 
-plt.figure()
+fig = plt.figure()
 plt.plot(time, p_num, "o:", color="blue", markersize=6, linewidth=1.2, label="aco_neko p_acou")
 plt.plot(time, p_reference, "-", color="red", linewidth=1.8, label="reference")
 plt.xlabel("time")
@@ -66,4 +72,8 @@ plt.ylabel("acoustic pressure")
 plt.title("FWH rotating combined reference")
 plt.legend()
 plt.grid(True)
-plt.show()
+if args.save_plot:
+    fig.savefig(args.save_plot, dpi=200, bbox_inches="tight")
+if not args.no_show:
+    plt.show()
+plt.close(fig)

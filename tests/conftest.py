@@ -1,0 +1,54 @@
+"""
+Test setup for the package of this checkout in a serial test process.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = PROJECT_ROOT / "src"
+REGRESSION_DIR = PROJECT_ROOT / "tests" / "regression"
+
+
+def command_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}" + env.get("PYTHONPATH", "")
+    env.setdefault("MPLBACKEND", "Agg")
+    return env
+
+
+def run_command(command: list[str], cwd: Path) -> None:
+    subprocess.run(command, cwd=cwd, env=command_env(), check=True)
+
+
+@pytest.fixture
+def command_runner():
+    return run_command
+
+
+@pytest.fixture
+def regression_tree(tmp_path: Path) -> Path:
+    target = tmp_path / "regression"
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "output.*", "input.h5", "reference_rotated_geometry.h5", "*.png")
+    shutil.copytree(REGRESSION_DIR, target, ignore=ignore)
+    return target
+
+
+def pytest_addoption(parser):
+    parser.addoption("--run-regression", action="store_true", help="run full acoustic regression cases")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--run-regression"):
+        return
+    skip = pytest.mark.skip(reason="use --run-regression to run full acoustic regression cases")
+    for item in items:
+        if "regression" in item.keywords:
+            item.add_marker(skip)
