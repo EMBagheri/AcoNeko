@@ -22,10 +22,10 @@ acoustic_parameters:
   velocity_scale: 1.0
   density_scale: 1.0
 acoustic_analogy:
-  model: curle
+  model: fwh # Farassat 1A on a moving surface
 rotating_frame:
   enabled: true
-  omega: 8.0
+  omega: 50.0 # rad/s
   rotation_axis:
   - 0.0
   - 0.0
@@ -45,16 +45,10 @@ receiver:
   type: mic_array
   method: from_corners
   from_corners:
-    corner_1:
-    - 6.0
-    - -4.0
-    - -2.0
-    corner_2:
-    - 6.0
-    - 4.0
-    - 2.0
-    n_1: 45
-    n_2: 35
+    corner_1: [-100.0, -100.0, 1.0]
+    corner_2: [100.0, 100.0, 1.0]
+    n_1: 40
+    n_2: 40
 output:
   format: hdf5
   output_file: mic_array_fwh_rotating_cylinder.h5
