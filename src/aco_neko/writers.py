@@ -166,6 +166,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
     ) -> None:
         output_file = Path(self.config.output.output_file)
         _ensure_parent(output_file)
+        _archive_existing_run_output(output_file)
         self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
         self.time_complete = _normalize_time_complete(time_complete)
         self.n_receivers = int(receivers.count)
@@ -266,6 +267,9 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             raise RuntimeError("parallel_io=true requires h5py built with MPI support.")
         output_file = Path(self.config.output.output_file)
         _ensure_parent(output_file)
+        if self.mpi_context.is_root:
+            _archive_existing_run_output(output_file)
+        self.mpi_context.barrier()
         self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
         self.time_complete = _normalize_time_complete(time_complete)
         self.n_receivers = int(receivers.count)
@@ -351,6 +355,31 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             raise RuntimeError("ParallelHdf5MicArrayWriter.open() must be called before writing.")
         return self.h5
 
+
+
+def _archive_existing_run_output(output_file: str | Path) -> None:
+    output_path = Path(output_file)
+    xdmf_path = output_path.with_suffix(".xdmf")
+    if not output_path.exists() and not xdmf_path.exists():
+        return
+
+    output_archive, xdmf_archive = _next_archive_pair(output_path, xdmf_path)
+    if output_path.exists():
+        output_path.rename(output_archive)
+        print(f"[aco_neko] archived existing output {output_path} as {output_archive}")
+    if xdmf_path.exists():
+        xdmf_path.rename(xdmf_archive)
+        print(f"[aco_neko] archived existing output {xdmf_path} as {xdmf_archive}")
+
+
+def _next_archive_pair(output_path: Path, xdmf_path: Path) -> tuple[Path, Path]:
+    index = 1
+    while True:
+        output_archive = output_path.with_name(f"{output_path.stem}_{index}{output_path.suffix}")
+        xdmf_archive = xdmf_path.with_name(f"{xdmf_path.stem}_{index}{xdmf_path.suffix}")
+        if not output_archive.exists() and not xdmf_archive.exists():
+            return output_archive, xdmf_archive
+        index += 1
 
 
 def _normalize_time_complete(time_complete: tuple[float, float] | Array | None) -> Array | None:
