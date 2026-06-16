@@ -4,7 +4,7 @@ simulation:
 source:
   mode: hdf5_batch
   hdf5:
-    source_file: cyl_boundary_layer.h5
+    source_file: synthetic_source.h5 # body-frame surface and pressure
     start_step: 1
     end_step: null
     stride: 1
@@ -45,8 +45,14 @@ receiver:
   type: mic_array
   method: from_corners
   from_corners:
-    corner_1: [-100.0, -100.0, 1.0]
-    corner_2: [100.0, 100.0, 1.0]
+    corner_1:
+    - -100.0
+    - -100.0
+    - 1.0
+    corner_2:
+    - 100.0
+    - 100.0
+    - 1.0
     n_1: 40
     n_2: 40
 output:
@@ -63,4 +69,4 @@ display:
   refresh_interval: 1.0
   print_rank: 0
 profiling:
-  enabled: true
+  enabled: false

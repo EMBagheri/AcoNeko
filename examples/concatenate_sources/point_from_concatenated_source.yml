@@ -4,7 +4,7 @@ simulation:
 source:
   mode: hdf5_batch
   hdf5:
-    source_file: cyl_boundary_layer_concatenated.h5
+    source_file: synthetic_source_concatenated.h5
     start_step: 1
     end_step: null
     stride: 1
@@ -43,7 +43,7 @@ receiver:
       - 1.0
 output:
   format: npz
-  output_file: point_from_concatenated_source.npz
+  output_file: point_from_concatenated_source_signal.npz
   write_xdmf: false
   update:
     enabled: true

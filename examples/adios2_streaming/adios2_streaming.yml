@@ -35,7 +35,7 @@ receiver:
     existing_mesh: existingMesh.h5
 output:
   format: hdf5
-  output_file: microphone_array_insitu.h5
+  output_file: mic_array_adios2_streaming_curle.h5
   write_xdmf: true
   update:
     enabled: true
@@ -46,3 +46,5 @@ display:
   show_progress: true
   refresh_interval: 1.0
   print_rank: 0
+profiling:
+  enabled: false

@@ -20,26 +20,14 @@ def build_cylinder_surface(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     theta = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
     z = np.linspace(-0.5 * length, 0.5 * length, n_z)
-
     theta_grid, z_grid = np.meshgrid(theta, z, indexing="xy")
 
     x_grid = radius * np.cos(theta_grid)
     y_grid = radius * np.sin(theta_grid)
 
-    points = np.column_stack(
-        [
-            x_grid.ravel(),
-            y_grid.ravel(),
-            z_grid.ravel(),
-        ]
-    )
-
+    points = np.column_stack([x_grid.ravel(), y_grid.ravel(), z_grid.ravel()])
     normals = np.column_stack(
-        [
-            np.cos(theta_grid).ravel(),
-            np.sin(theta_grid).ravel(),
-            np.zeros(theta_grid.size),
-        ]
+        [np.cos(theta_grid).ravel(), np.sin(theta_grid).ravel(), np.zeros(theta_grid.size)]
     )
 
     dtheta = 2.0 * np.pi / n_theta
@@ -71,41 +59,41 @@ def pressure_and_derivative(
     time: float,
     length: float,
     pressure_amplitude: float,
-    shedding_frequency: float,
+    dominant_frequency: float,
     second_harmonic_strength: float,
     spanwise_phase_strength: float,
     lobe_width: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    omega = 2.0 * np.pi * shedding_frequency
+    omega = 2.0 * np.pi * dominant_frequency
 
     upper_lobe = periodic_gaussian(theta, 0.5 * np.pi, lobe_width)
     lower_lobe = periodic_gaussian(theta, 1.5 * np.pi, lobe_width)
-    wake_lobe = periodic_gaussian(theta, np.pi, 0.85 * lobe_width)
+    rear_lobe = periodic_gaussian(theta, np.pi, 0.85 * lobe_width)
     front_lobe = periodic_gaussian(theta, 0.0, 1.15 * lobe_width)
 
-    lift_shape = upper_lobe - lower_lobe
-    drag_shape = wake_lobe - 0.55 * front_lobe
+    antisymmetric_shape = upper_lobe - lower_lobe
+    symmetric_shape = rear_lobe - 0.55 * front_lobe
 
     envelope = 0.55 + 0.45 * np.exp(-(z / (0.42 * length)) ** 2)
     spanwise_phase = spanwise_phase_strength * np.sin(2.0 * np.pi * z / length)
     spanwise_modulation = 1.0 + 0.08 * np.cos(2.0 * np.pi * z / length)
 
-    lift_phase = omega * time + spanwise_phase
-    drag_phase = 2.0 * omega * time + 0.35 + 0.5 * spanwise_phase
+    primary_phase = omega * time + spanwise_phase
+    harmonic_phase = 2.0 * omega * time + 0.35 + 0.5 * spanwise_phase
     side_phase = omega * time - 0.55 + spanwise_phase
 
-    lift = lift_shape * np.sin(lift_phase)
-    drag = second_harmonic_strength * drag_shape * np.sin(drag_phase)
+    primary = antisymmetric_shape * np.sin(primary_phase)
+    harmonic = second_harmonic_strength * symmetric_shape * np.sin(harmonic_phase)
     side_bias = 0.10 * np.sin(theta - 0.25) * np.cos(side_phase)
 
-    p = pressure_amplitude * envelope * spanwise_modulation * (lift + drag + side_bias)
+    p = pressure_amplitude * envelope * spanwise_modulation * (primary + harmonic + side_bias)
 
-    lift_dot = lift_shape * omega * np.cos(lift_phase)
-    drag_dot = second_harmonic_strength * drag_shape * (2.0 * omega) * np.cos(drag_phase)
+    primary_dot = antisymmetric_shape * omega * np.cos(primary_phase)
+    harmonic_dot = second_harmonic_strength * symmetric_shape * (2.0 * omega) * np.cos(harmonic_phase)
     side_bias_dot = -0.10 * np.sin(theta - 0.25) * omega * np.sin(side_phase)
 
     p_dot = pressure_amplitude * envelope * spanwise_modulation * (
-        lift_dot + drag_dot + side_bias_dot
+        primary_dot + harmonic_dot + side_bias_dot
     )
 
     return p, p_dot
@@ -121,12 +109,11 @@ def write_source_xdmf(
     start_time: float = 0.0,
 ) -> None:
     h5_name = hdf5_file.name
-
     grids = []
     for step in range(1, n_steps + 1):
         time_value = start_time + (step - 1) * dt
         grids.append(
-            f"""      <Grid Name="timestep_{step}" GridType="Uniform">
+            f'''      <Grid Name="timestep_{step}" GridType="Uniform">
         <Time Value="{time_value:.16e}"/>
         <Topology TopologyType="Quadrilateral" NumberOfElements="{n_quads}">
           <DataItem Format="HDF" Dimensions="{n_quads} 4" NumberType="Int">
@@ -148,25 +135,25 @@ def write_source_xdmf(
             {h5_name}:/timestep_{step}/p_dot
           </DataItem>
         </Attribute>
-      </Grid>"""
+      </Grid>'''
         )
 
-    xdmf = f"""<?xml version="1.0" ?>
+    xdmf = f'''<?xml version="1.0" ?>
 <Xdmf Version="3.0">
   <Domain>
-    <Grid Name="cylinder_pressure_time_series" GridType="Collection" CollectionType="Temporal">
+    <Grid Name="synthetic_source_time_series" GridType="Collection" CollectionType="Temporal">
 {chr(10).join(grids)}
     </Grid>
   </Domain>
 </Xdmf>
-"""
+'''
     xdmf_file.write_text(xdmf)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", default="cyl_boundary_layer.h5")
-    parser.add_argument("--xdmf", default="cyl_boundary_layer.xdmf")
+    parser.add_argument("--output", default="synthetic_source.h5")
+    parser.add_argument("--xdmf", default="synthetic_source.xdmf")
     parser.add_argument("--n-steps", type=int, default=1000)
     parser.add_argument("--dt", type=float, default=0.001)
     parser.add_argument("--start-time", type=float, default=0.0)
@@ -175,7 +162,7 @@ def main() -> None:
     parser.add_argument("--n-theta", type=int, default=128)
     parser.add_argument("--n-z", type=int, default=64)
     parser.add_argument("--pressure-amplitude", type=float, default=1.0)
-    parser.add_argument("--shedding-frequency", type=float, default=3.0)
+    parser.add_argument("--dominant-frequency", type=float, default=3.0)
     parser.add_argument("--second-harmonic-strength", type=float, default=0.22)
     parser.add_argument("--spanwise-phase-strength", type=float, default=0.12)
     parser.add_argument("--lobe-width", type=float, default=0.55)
@@ -192,8 +179,8 @@ def main() -> None:
         raise ValueError("--n-z must be at least 2")
     if args.n_steps < 2:
         raise ValueError("--n-steps must be at least 2")
-    if args.shedding_frequency <= 0.0:
-        raise ValueError("--shedding-frequency must be positive")
+    if args.dominant_frequency <= 0.0:
+        raise ValueError("--dominant-frequency must be positive")
     if args.lobe_width <= 0.0:
         raise ValueError("--lobe-width must be positive")
 
@@ -217,13 +204,13 @@ def main() -> None:
         static.create_dataset("topology", data=topology)
 
         static.attrs["geometry"] = "synthetic_cylinder_surface"
-        static.attrs["fluctuation_model"] = "laminar_vortex_shedding_like"
+        static.attrs["fluctuation_model"] = "coherent_lobed_harmonic"
         static.attrs["radius"] = args.radius
         static.attrs["length"] = args.length
         static.attrs["n_theta"] = args.n_theta
         static.attrs["n_z"] = args.n_z
         static.attrs["start_time"] = args.start_time
-        static.attrs["shedding_frequency"] = args.shedding_frequency
+        static.attrs["dominant_frequency"] = args.dominant_frequency
         static.attrs["second_harmonic_strength"] = args.second_harmonic_strength
         static.attrs["spanwise_phase_strength"] = args.spanwise_phase_strength
         static.attrs["lobe_width"] = args.lobe_width
@@ -236,7 +223,7 @@ def main() -> None:
                 time=time,
                 length=args.length,
                 pressure_amplitude=args.pressure_amplitude,
-                shedding_frequency=args.shedding_frequency,
+                dominant_frequency=args.dominant_frequency,
                 second_harmonic_strength=args.second_harmonic_strength,
                 spanwise_phase_strength=args.spanwise_phase_strength,
                 lobe_width=args.lobe_width,
@@ -269,7 +256,7 @@ def main() -> None:
     print(f"n_steps = {args.n_steps}")
     print(f"dt = {args.dt}")
     print(f"start_time = {args.start_time}")
-    print(f"shedding_frequency = {args.shedding_frequency}")
+    print(f"dominant_frequency = {args.dominant_frequency}")
 
 
 if __name__ == "__main__":

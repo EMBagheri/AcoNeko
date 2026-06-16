@@ -4,7 +4,7 @@ simulation:
 source:
   mode: hdf5_batch # or adios2_stream for a live stream
   hdf5:
-    source_file: cyl_boundary_layer.h5
+    source_file: synthetic_source.h5
     start_step: 1 # default is 1
     end_step: null # default is the last timestep in the file
     stride: 1 # default is 1
@@ -49,7 +49,7 @@ receiver:
       - 3.0
 output:
   format: npz
-  output_file: point_microphone.npz
+  output_file: point_microphone_signal.npz # point microphones write NPZ
   write_xdmf: false
   update:
     enabled: true
@@ -60,3 +60,5 @@ display:
   show_progress: true
   refresh_interval: 1.0
   print_rank: 0
+profiling:
+  enabled: false
