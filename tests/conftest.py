@@ -48,7 +48,18 @@ def pytest_addoption(parser):
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--run-regression"):
         return
-    skip = pytest.mark.skip(reason="use --run-regression to run full acoustic regression cases")
+
+    selected = [str(arg) for arg in config.args]
+    regression_selected = any(
+        arg.endswith("test_regression_cases.py")
+        or "tests/regression" in arg.replace("\\", "/")
+        or arg.replace("\\", "/").endswith("tests/regression")
+        for arg in selected
+    )
+    if regression_selected:
+        return
+
+    skip = pytest.mark.skip(reason="regression tests are skipped by default; use --run-regression or select tests/test_regression_cases.py")
     for item in items:
         if "regression" in item.keywords:
             item.add_marker(skip)

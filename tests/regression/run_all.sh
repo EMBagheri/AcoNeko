@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+show_plots=false
+if [[ "${1:-}" == "--show" ]]; then
+  show_plots=true
+elif [[ "${1:-}" != "" ]]; then
+  echo "Usage: ./run_all.sh [--show]" >&2
+  exit 2
+fi
+
 for test_dir in \
   curle_single_point_sinusoidal \
   curle_multiple_points \
@@ -12,5 +20,9 @@ do
   echo "========================================"
   echo "Running ${test_dir}"
   echo "========================================"
-  bash "${test_dir}/run.sh"
+  if [[ "${show_plots}" == true ]]; then
+    bash "${test_dir}/run.sh" --show
+  else
+    bash "${test_dir}/run.sh"
+  fi
 done
