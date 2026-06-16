@@ -1,30 +1,62 @@
-# Setup for point microphones specified by a list
 simulation:
-  source-file-name: "cyl_boundary_layer.h5"
-  startstep: 1 # default is 1
-  endStep: null # default is the last timestep in "Input.h5"
-  stride: 1 # default is 1
-  min_corner: [1,-1000,-1000] # default is the min coord of the domain
-  max_corner: [3, 1000, 1000] # default is the max coord of the domain
-
-parameters:
-  sound-speed: 10000.0 # dimensional or nondimensional
-  length-scale: 1.0 # reference lengthscale, default is 1
-  velocity-scale: 1.0 # reference velocity, default is 1
-  density-scale: 1.0
-
-time-interpolation: true
-
-filter-source:
-  enable: false
-  cutoff-frequency: 1200.0
-
-
-microphone:
-  type: "point" # or "mic-array"
+  run_mode: offline
+# Setup for point microphones specified by a list
+source:
+  mode: hdf5_batch # or adios2_stream for a live stream
+  hdf5:
+    source_file: cyl_boundary_layer.h5
+    start_step: 1 # default is 1
+    end_step: null # default is the last timestep in the file
+    stride: 1 # default is 1
+    filter:
+      enabled: false
+      cutoff_frequency: 1200.0
+    time_interpolation:
+      enabled: true
+source_region: # default is the whole surface
+  min_corner:
+  - -1000.0
+  - -1000.0
+  - -1000.0
+  max_corner:
+  - 1000.0
+  - 1000.0
+  - 1000.0
+acoustic_parameters:
+  sound_speed: 343.0 # dimensional or nondimensional
+  length_scale: 1.0 # reference lengthscale, default is 1
+  velocity_scale: 1.0 # reference velocity, default is 1
+  density_scale: 1.0 # reference density, default is 1
+acoustic_analogy:
+  model: curle # or fwh, fwh_permeable
+rotating_frame:
+  enabled: false
+streaming:
+  timestep_batch_size: 2
+  observer_batch_size: null
+parallel:
+  decomposition: source
+  parallel_io: false
+receiver:
+  type: point
   point:
-    receiver-coords: [[3, 2, 30],[3, 2, 30],[31, 21, 3]]
-    output-name: "point-microphone.npz"
-    
+    receiver_coords:
+    - - 3.0
+      - 2.0
+      - 30.0
+    - - 31.0
+      - 21.0
+      - 3.0
+output:
+  format: npz
+  output_file: point_microphone.npz
+  write_xdmf: false
+  update:
+    enabled: true
+    flush_interval_steps: 1
+    xdmf_update_interval_steps: 10
+    atomic_npz: true
 display:
   show_progress: true
+  refresh_interval: 1.0
+  print_rank: 0

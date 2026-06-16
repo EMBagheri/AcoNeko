@@ -1,0 +1,78 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aco-neko"
+version = "0.2.0"
+description = "Source-parallel in-situ/offline aeroacoustic post-processing for Neko"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [
+  { name = "Eman Bagheri", email = "eman.m.bagheri@fau.de" }
+]
+keywords = [
+  "aeroacoustics",
+  "Neko",
+  "Curle",
+  "FWH",
+  "Farassat",
+  "ADIOS2",
+  "HDF5",
+  "MPI"
+]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = [
+  "numpy",
+  "h5py",
+  "PyYAML",
+  "scipy",
+  "mpi4py",
+]
+
+[project.optional-dependencies]
+adios2 = [
+  "adios2",
+]
+tools = [
+  "matplotlib",
+  "pandas",
+]
+dev = [
+  "pytest",
+  "build",
+]
+
+[project.urls]
+Homepage = "https://github.com/EMBagheri/aco-neko"
+Repository = "https://github.com/EMBagheri/aco-neko"
+
+[project.scripts]
+run_aco_neko = "aco_neko.run_aco_neko:main"
+aco_neko = "aco_neko.run_aco_neko:main"
+create_xdmf = "aco_neko.scripts.create_xdmf:main"
+convert_to_wav = "aco_neko.scripts.convert_to_wav:main"
+plot_spectrum = "aco_neko.scripts.plot_spectrum:main"
+plot_csv = "aco_neko.scripts.plot_csv:main"
+concatenate_sources = "aco_neko.scripts.concatenate_sources:main"
+
+"run_aco-Neko" = "aco_neko.run_aco_neko:main"
+convert2wav = "aco_neko.scripts.convert_to_wav:main"
+spec_plot = "aco_neko.scripts.plot_spectrum:main"
+csv_plotter = "aco_neko.scripts.plot_csv:main"
+mic_array_2_xdmf = "aco_neko.scripts.create_xdmf:main"
+create_source_xdmf = "aco_neko.scripts.create_xdmf:main"
+create_sourceXDMF = "aco_neko.scripts.create_xdmf:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["aco_neko*"]

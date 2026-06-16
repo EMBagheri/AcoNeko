@@ -1,0 +1,6 @@
+# Setup for joining the source files of two consecutive runs
+concatenate_source:
+  source_files: # relative to this file, in time order
+  - cyl_part_1.h5
+  - cyl_part_2.h5
+  output_file: cyl_boundary_layer_concatenated.h5

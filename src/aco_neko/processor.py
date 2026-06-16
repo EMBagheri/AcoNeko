@@ -1,0 +1,581 @@
+"""
+Processing of the source timesteps into the pressure signals of the receivers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .data import AcousticBlock, AcoNekoConfig, ReceiverSet, SourceStep, SourceStepPair
+from .receivers import observer_batch_slices
+
+
+Array = np.ndarray
+PendingKey = tuple[int, int, int]
+
+
+@dataclass
+class AcousticStreamingProcessor:
+    """
+    A class to compute the pressure signals of the receivers from the source timesteps of HDF5 files or an ADIOS2 stream.
+    """
+
+    config: AcoNekoConfig
+    source_reader: object
+    source_reader_factory: object | None
+    receiver_provider: object
+    geometry_model: object
+    temporal_scheme: object
+    acoustic_analogy: object
+    writer: object
+    mpi_context: object
+    progress_reporter: object
+    profiler: object
+
+    def run(self) -> None:
+        success = False
+        writer_open = False
+        try:
+            with self.profiler.section("preprocessing.run_if_needed"):
+                self._apply_preprocessing_if_needed()
+            with self.profiler.section("source_reader.open"):
+                self.source_reader.open()
+
+            with self.profiler.section("source_reader.get_global_source_size"):
+                global_source_size = int(self.source_reader.get_global_source_size())
+            with self.profiler.section("mpi.split_source_range"):
+                source_layout = self.mpi_context.split_source_range(global_source_size)
+            with self.profiler.section("source_reader.read_static_geometry"):
+                source_geometry = self.source_reader.read_static_geometry(source_layout)
+            with self.profiler.section("receiver_provider.get_receivers"):
+                receivers = self.receiver_provider.get_receivers()
+
+            # Propagation delay bounds over all ranks
+            with self.profiler.section("geometry.compute_local_bounds"):
+                local_bounds = self.geometry_model.compute_local_bounds(source_geometry, receivers)
+            with self.profiler.section("mpi.allreduce_bounds"):
+                global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
+
+            if self.config.source.mode == "hdf5_batch":
+                with self.profiler.section("processor.run_hdf5_total"):
+                    self._run_hdf5(
+                        source_layout=source_layout,
+                        source_geometry=source_geometry,
+                        receivers=receivers,
+                        global_bounds=global_bounds,
+                    )
+            elif self.config.source.mode == "adios2_stream":
+                with self.profiler.section("processor.run_adios2_total"):
+                    self._run_adios2(
+                        source_layout=source_layout,
+                        source_geometry=source_geometry,
+                        receivers=receivers,
+                        global_bounds=global_bounds,
+                    )
+            else:
+                raise ValueError(f"Unsupported source mode: {self.config.source.mode}")
+            writer_open = False
+            success = True
+        finally:
+            try:
+                if writer_open:
+                    with self.profiler.section("writer.close.fallback"):
+                        self.writer.close()
+            finally:
+                with self.profiler.section("source_reader.close"):
+                    self.source_reader.close()
+                if success:
+                    self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
+
+    def _apply_preprocessing_if_needed(self) -> None:
+        """
+        Runs the filter and the time interpolation of the HDF5 source data if enabled.
+        """
+
+        if self.config.source.mode != "hdf5_batch" or self.config.source.hdf5 is None:
+            return
+
+        hdf5_cfg = self.config.source.hdf5
+        needs_preprocessing = hdf5_cfg.filter.enabled or hdf5_cfg.time_interpolation.enabled
+        if not needs_preprocessing:
+            return
+
+        from .preprocessing import Hdf5Preprocessor
+
+        effective_config = Hdf5Preprocessor(self.config, self.mpi_context).run_if_needed()
+        if effective_config == self.config:
+            return
+
+        if self.source_reader_factory is None:
+            raise RuntimeError("Cannot rebuild source reader after HDF5 preprocessing.")
+
+        self.config = effective_config
+        self.source_reader = self.source_reader_factory(effective_config)
+
+
+    def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+        """
+        Reads the HDF5 source steps in pairs and deposits them on the output time grid.
+        """
+
+        with self.profiler.section("source_reader.configure_observer_time_window"):
+            if hasattr(self.source_reader, "configure_observer_time_window"):
+                self.source_reader.configure_observer_time_window(global_bounds)
+
+        with self.profiler.section("source_reader.iter_step_handles"):
+            handles = list(self.source_reader.iter_step_handles())
+        if len(handles) < 2:
+            raise ValueError("At least two HDF5 source steps are required.")
+
+        output_handles = handles
+        if hasattr(self.source_reader, "output_step_handles"):
+            output_handles = list(self.source_reader.output_step_handles())
+        if len(output_handles) < 2:
+            raise ValueError("At least two HDF5 output timesteps are required.")
+
+        with self.profiler.section("temporal_scheme.initialize_from_read_and_output_steps"):
+            if hasattr(self.temporal_scheme, "initialize_from_read_and_output_steps"):
+                self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
+            else:
+                self.temporal_scheme.initialize_from_steps(output_handles, global_bounds)
+        time_values = self.temporal_scheme.output_times_for_tau()
+        time_complete = self._time_complete_metadata(default_time_values=time_values)
+
+        if self._uses_deposit_method():
+            self._run_hdf5_deposit(
+                source_layout=source_layout,
+                source_geometry=source_geometry,
+                receivers=receivers,
+                handles=handles,
+                time_values=time_values,
+                time_complete=time_complete,
+            )
+            return
+
+        writer_active = self._should_open_writer()
+        if writer_active:
+            with self.profiler.section("writer.open"):
+                self.writer.open(receivers, time_values=time_values, time_complete=time_complete)
+
+        total_pairs = len(handles) - 1
+        with self.profiler.section("source_reader.read_step"):
+            previous_step = self.source_reader.read_step(handles[0], source_layout)
+
+        try:
+            for pair_index, current_handle in enumerate(handles[1:]):
+                with self.profiler.section("source_reader.read_step"):
+                    current_step = self.source_reader.read_step(current_handle, source_layout)
+                with self.profiler.section("temporal_scheme.output_time_for_pair"):
+                    output_time = self.temporal_scheme.output_time_for_pair(
+                        previous_step,
+                        current_step,
+                        time_index=pair_index,
+                    )
+                self._process_step_pair(
+                    source_geometry=source_geometry,
+                    receivers=receivers,
+                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
+                    time_index=output_time.time_index,
+                    time_value=output_time.time_value,
+                    writer_active=writer_active,
+                )
+                previous_step = current_step
+                self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
+        finally:
+            if writer_active:
+                with self.profiler.section("writer.close"):
+                    self.writer.close()
+
+    def _run_hdf5_deposit(
+        self,
+        *,
+        source_layout,
+        source_geometry,
+        receivers: ReceiverSet,
+        handles: list[object],
+        time_values: Array,
+        time_complete: tuple[float, float] | Array | None = None,
+    ) -> None:
+        writer_active = self._should_open_writer()
+        if writer_active:
+            with self.profiler.section("writer.open"):
+                self.writer.open(receivers, time_values=time_values, time_complete=time_complete)
+
+        pending: dict[PendingKey, AcousticBlock] = {}
+        next_flush_index = 0
+        max_output_index = len(time_values) - 1
+        total_pairs = len(handles) - 1
+        with self.profiler.section("source_reader.read_step"):
+            previous_step = self.source_reader.read_step(handles[0], source_layout)
+
+        try:
+            for pair_index, current_handle in enumerate(handles[1:]):
+                with self.profiler.section("source_reader.read_step"):
+                    current_step = self.source_reader.read_step(current_handle, source_layout)
+                with self.profiler.section("temporal_scheme.validate_step_pair"):
+                    self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
+
+                self._deposit_step_pair(
+                    pending=pending,
+                    source_geometry=source_geometry,
+                    receivers=receivers,
+                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
+                    output_index_min=next_flush_index,
+                    output_index_max=max_output_index,
+                )
+
+                with self.profiler.section("temporal_scheme.ready_output_index_stop"):
+                    ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
+                ready_stop = min(
+                    len(time_values),
+                    max(next_flush_index, ready_stop_candidate),
+                )
+                if ready_stop > next_flush_index:
+                    self._flush_deposited_indices(
+                        pending=pending,
+                        receivers=receivers,
+                        time_indices=range(next_flush_index, ready_stop),
+                        writer_active=writer_active,
+                    )
+                    next_flush_index = ready_stop
+
+                previous_step = current_step
+                self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
+
+            if next_flush_index < len(time_values):
+                self._flush_deposited_indices(
+                    pending=pending,
+                    receivers=receivers,
+                    time_indices=range(next_flush_index, len(time_values)),
+                    writer_active=writer_active,
+                )
+        finally:
+            if writer_active:
+                with self.profiler.section("writer.close"):
+                    self.writer.close()
+
+
+    def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+        """
+        Streams the source steps of several permeable surfaces into one output file per surface.
+        """
+
+        if self._uses_deposit_method():
+            self._run_adios2_deposit(
+                source_layout=source_layout,
+                source_geometry=source_geometry,
+                receivers=receivers,
+                global_bounds=global_bounds,
+            )
+            return
+
+        writer_active = self._should_open_writer()
+        if writer_active:
+            with self.profiler.section("writer.open"):
+                self.writer.open(receivers, time_values=None, time_complete=None)
+
+        previous_step: SourceStep | None = None
+        output_index = 0
+
+        try:
+            for handle in self.source_reader.iter_step_handles():
+                with self.profiler.section("source_reader.read_step"):
+                    current_step = self.source_reader.read_step(handle, source_layout)
+                self._progress_stream(
+                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
+                )
+
+                if previous_step is None:
+                    previous_step = current_step
+                    continue
+
+                if self.temporal_scheme.bounds is None:
+                    with self.profiler.section("temporal_scheme.initialize_streaming"):
+                        self.temporal_scheme.initialize_streaming(previous_step, current_step, global_bounds)
+                with self.profiler.section("temporal_scheme.output_time_for_pair"):
+                    output_time = self.temporal_scheme.output_time_for_pair(
+                        previous_step,
+                        current_step,
+                        time_index=output_index,
+                    )
+
+                self._process_step_pair(
+                    source_geometry=source_geometry,
+                    receivers=receivers,
+                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
+                    time_index=output_time.time_index,
+                    time_value=output_time.time_value,
+                    writer_active=writer_active,
+                )
+                self._progress_stream(
+                    f"processed output_step={output_index + 1}, t_star={output_time.time_value:.6e}"
+                )
+
+                previous_step = current_step
+                output_index += 1
+        finally:
+            if writer_active:
+                with self.profiler.section("writer.close"):
+                    self.writer.close()
+
+    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+        writer_active = self._should_open_writer()
+        if writer_active:
+            with self.profiler.section("writer.open"):
+                self.writer.open(receivers, time_values=None, time_complete=None)
+
+        pending: dict[PendingKey, AcousticBlock] = {}
+        previous_step: SourceStep | None = None
+        next_flush_index = 0
+        pair_count = 0
+
+        try:
+            for handle in self.source_reader.iter_step_handles():
+                with self.profiler.section("source_reader.read_step"):
+                    current_step = self.source_reader.read_step(handle, source_layout)
+                self._progress_stream(
+                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
+                )
+
+                if previous_step is None:
+                    previous_step = current_step
+                    continue
+
+                if self.temporal_scheme.bounds is None:
+                    with self.profiler.section("temporal_scheme.initialize_streaming"):
+                        self.temporal_scheme.initialize_streaming(previous_step, current_step, global_bounds)
+                else:
+                    with self.profiler.section("temporal_scheme.validate_step_pair"):
+                        self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
+
+                self._deposit_step_pair(
+                    pending=pending,
+                    source_geometry=source_geometry,
+                    receivers=receivers,
+                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
+                    output_index_min=next_flush_index,
+                    output_index_max=None,
+                )
+
+                with self.profiler.section("temporal_scheme.ready_output_index_stop"):
+                    ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
+                ready_stop = max(next_flush_index, ready_stop_candidate)
+                if ready_stop > next_flush_index:
+                    self._flush_deposited_indices(
+                        pending=pending,
+                        receivers=receivers,
+                        time_indices=range(next_flush_index, ready_stop),
+                        writer_active=writer_active,
+                    )
+                    next_flush_index = ready_stop
+
+                self._progress_stream(
+                    f"processed source_pair={pair_count + 1}, flushed_output_before={next_flush_index}"
+                )
+                previous_step = current_step
+                pair_count += 1
+
+            if pending:
+                final_stop = max(key[0] for key in pending) + 1
+                if final_stop > next_flush_index:
+                    self._flush_deposited_indices(
+                        pending=pending,
+                        receivers=receivers,
+                        time_indices=range(next_flush_index, final_stop),
+                        writer_active=writer_active,
+                    )
+        finally:
+            if writer_active:
+                with self.profiler.section("writer.close"):
+                    self.writer.close()
+
+
+    def _process_step_pair(
+        self,
+        *,
+        source_geometry,
+        receivers: ReceiverSet,
+        step_pair: SourceStepPair,
+        time_index: int,
+        time_value: float,
+        writer_active: bool,
+    ) -> None:
+        for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
+            receiver_points = receivers.points[observer_slice]
+            with self.profiler.section("acoustic_analogy.compute_partial"):
+                local_block = self.acoustic_analogy.compute_partial(
+                    source_geometry=source_geometry,
+                    step_pair=step_pair,
+                    receiver_points=receiver_points,
+                    observer_slice=observer_slice,
+                    time_index=time_index,
+                    time_value=time_value,
+                    geometry_model=self.geometry_model,
+                    temporal_scheme=self.temporal_scheme,
+                )
+            with self.profiler.section("processor.reduce_block"):
+                reduced_block = self._reduce_block(local_block)
+            if writer_active and reduced_block is not None:
+                with self.profiler.section("writer.write_block"):
+                    self.writer.write_block(reduced_block)
+
+    def _deposit_step_pair(
+        self,
+        *,
+        pending: dict[PendingKey, AcousticBlock],
+        source_geometry,
+        receivers: ReceiverSet,
+        step_pair: SourceStepPair,
+        output_index_min: int,
+        output_index_max: int | None,
+    ) -> None:
+        for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
+            receiver_points = receivers.points[observer_slice]
+            with self.profiler.section("acoustic_analogy.compute_deposited_partials"):
+                local_blocks = self.acoustic_analogy.compute_deposited_partials(
+                    source_geometry=source_geometry,
+                    step_pair=step_pair,
+                    receiver_points=receiver_points,
+                    observer_slice=observer_slice,
+                    geometry_model=self.geometry_model,
+                    temporal_scheme=self.temporal_scheme,
+                    output_index_min=output_index_min,
+                    output_index_max=output_index_max,
+                )
+            with self.profiler.section("processor.add_pending_blocks"):
+                for block in local_blocks:
+                    self._add_pending_block(pending, block)
+
+    def _add_pending_block(self, pending: dict[PendingKey, AcousticBlock], block: AcousticBlock) -> None:
+        receiver_slice = self._normalized_observer_slice(block.observer_slice)
+        key = (int(block.time_index), receiver_slice.start, receiver_slice.stop)
+        if key not in pending:
+            pending[key] = AcousticBlock(
+                time_index=int(block.time_index),
+                time_value=float(block.time_value),
+                observer_slice=receiver_slice,
+                p_acou=np.asarray(block.p_acou, dtype=float).copy(),
+                p_loading=None if block.p_loading is None else np.asarray(block.p_loading, dtype=float).copy(),
+                p_thickness=None if block.p_thickness is None else np.asarray(block.p_thickness, dtype=float).copy(),
+            )
+            return
+
+        stored = pending[key]
+        stored.p_acou += np.asarray(block.p_acou, dtype=float)
+        if block.p_loading is not None:
+            if stored.p_loading is None:
+                stored.p_loading = np.zeros_like(stored.p_acou)
+            stored.p_loading += np.asarray(block.p_loading, dtype=float)
+        if block.p_thickness is not None:
+            if stored.p_thickness is None:
+                stored.p_thickness = np.zeros_like(stored.p_acou)
+            stored.p_thickness += np.asarray(block.p_thickness, dtype=float)
+
+    def _flush_deposited_indices(
+        self,
+        *,
+        pending: dict[PendingKey, AcousticBlock],
+        receivers: ReceiverSet,
+        time_indices,
+        writer_active: bool,
+    ) -> None:
+        observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
+        for time_index in time_indices:
+            with self.profiler.section("temporal_scheme.output_time_for_index"):
+                time_value = self.temporal_scheme.output_time_for_index(int(time_index))
+            for observer_slice in observer_slices:
+                receiver_slice = self._normalized_observer_slice(observer_slice)
+                key = (int(time_index), receiver_slice.start, receiver_slice.stop)
+                block = pending.pop(key, None)
+                if block is None:
+                    with self.profiler.section("processor.zero_block"):
+                        block = self._zero_block(time_index=int(time_index), time_value=time_value, receiver_slice=receiver_slice)
+                with self.profiler.section("processor.reduce_block"):
+                    reduced_block = self._reduce_block(block)
+                if writer_active and reduced_block is not None:
+                    with self.profiler.section("writer.write_block"):
+                        self.writer.write_block(reduced_block)
+
+    def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice) -> AcousticBlock:
+        count = receiver_slice.stop - receiver_slice.start
+        zeros = np.zeros(count, dtype=float)
+        return AcousticBlock(
+            time_index=int(time_index),
+            time_value=float(time_value),
+            observer_slice=receiver_slice,
+            p_acou=zeros.copy(),
+            p_loading=zeros.copy(),
+            p_thickness=zeros.copy(),
+        )
+
+    @staticmethod
+    def _normalized_observer_slice(observer_slice: slice) -> slice:
+        start = 0 if observer_slice.start is None else int(observer_slice.start)
+        stop = int(observer_slice.stop)
+        return slice(start, stop)
+
+    def _reduce_block(self, block: AcousticBlock) -> AcousticBlock | None:
+        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+            with self.profiler.section("mpi.allreduce_sum.p_acou"):
+                p_acou = self.mpi_context.allreduce_sum(block.p_acou)
+            return AcousticBlock(
+                time_index=block.time_index,
+                time_value=block.time_value,
+                observer_slice=block.observer_slice,
+                p_acou=p_acou,
+            )
+
+        with self.profiler.section("mpi.reduce_sum.p_acou"):
+            p_acou = self.mpi_context.reduce_sum(block.p_acou, root=0)
+
+        p_loading = None
+        p_thickness = None
+        if self.config.output.format == "npz":
+            local_loading = block.p_loading if block.p_loading is not None else block.p_acou
+            local_thickness = block.p_thickness if block.p_thickness is not None else np.zeros_like(block.p_acou)
+            with self.profiler.section("mpi.reduce_sum.p_loading"):
+                p_loading = self.mpi_context.reduce_sum(local_loading, root=0)
+            with self.profiler.section("mpi.reduce_sum.p_thickness"):
+                p_thickness = self.mpi_context.reduce_sum(local_thickness, root=0)
+
+        if not self.mpi_context.is_root:
+            return None
+
+        return AcousticBlock(
+            time_index=block.time_index,
+            time_value=block.time_value,
+            observer_slice=block.observer_slice,
+            p_acou=p_acou,
+            p_loading=p_loading,
+            p_thickness=p_thickness,
+        )
+
+    def _time_complete_metadata(self, *, default_time_values: Array | None = None):
+        if hasattr(self.source_reader, "time_complete"):
+            value = self.source_reader.time_complete()
+            if value is not None:
+                return value
+        if default_time_values is not None and len(default_time_values) > 0:
+            return (float(default_time_values[0]), float(default_time_values[-1]))
+        return None
+
+    def _uses_deposit_method(self) -> bool:
+        return (
+            self.config.acoustic_analogy.model == "curle"
+            or (self.config.acoustic_analogy.model == "fwh" and self.config.rotating_frame.enabled)
+        )
+
+    def _should_open_writer(self) -> bool:
+        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+            return True
+        return self.mpi_context.is_root
+
+    def _progress_offline(self, completed: int, total: int, message: str = "") -> None:
+        if self.mpi_context.should_print(self.config.display.print_rank):
+            self.progress_reporter.offline_progress(completed, total, message=message)
+
+    def _progress_stream(self, message: str) -> None:
+        if self.mpi_context.should_print(self.config.display.print_rank):
+            self.progress_reporter.stream_event(message)

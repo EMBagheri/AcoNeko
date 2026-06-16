@@ -1,0 +1,48 @@
+simulation:
+  run_mode: online
+# Setup for Curle's analogy on a source streamed over ADIOS2/SST
+source:
+  mode: adios2_stream
+  adios2:
+    io_name: curle_insitu_io
+    stream_name: CurleStream
+    engine: sst
+    data_transport: wan
+    open_timeout_secs: 5.0
+    static_step_index: 0
+source_region:
+  min_corner: null
+  max_corner: null
+acoustic_parameters:
+  sound_speed: 343.0
+  length_scale: 1.0
+  velocity_scale: 1.0
+  density_scale: 1.0
+acoustic_analogy:
+  model: curle
+rotating_frame:
+  enabled: false
+streaming:
+  timestep_batch_size: 2
+  observer_batch_size: null
+parallel:
+  decomposition: source
+  parallel_io: true
+receiver:
+  type: mic_array
+  method: from_existing_mesh
+  from_existing_mesh:
+    existing_mesh: existingMesh.h5
+output:
+  format: hdf5
+  output_file: microphone_array_insitu.h5
+  write_xdmf: true
+  update:
+    enabled: true
+    flush_interval_steps: 1
+    xdmf_update_interval_steps: 10
+    atomic_npz: true
+display:
+  show_progress: true
+  refresh_interval: 1.0
+  print_rank: 0

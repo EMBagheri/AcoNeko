@@ -1,0 +1,630 @@
+"""
+Source readers for the HDF5 file of an offline run and the ADIOS2 stream of an online run.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Generator, Iterable
+
+import h5py
+import numpy as np
+
+from .data import AcoNekoConfig, SourceGeometry, SourceLayout, SourceStep
+
+try: 
+    import adios2.bindings as adios2
+except Exception:  
+    adios2 = None  
+
+
+Array = np.ndarray
+
+
+@dataclass(frozen=True)
+class StepHandle:
+
+    step_index: int
+    write_step: int
+    time: float
+    dt: float
+    metadata: dict | None = None
+
+
+class SourceReader(ABC):
+
+    def __init__(self, config: AcoNekoConfig, comm=None):
+        self.config = config
+        self.comm = comm
+        self._local_region_mask: Array | None = None
+
+    @abstractmethod
+    def open(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def close(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_global_source_size(self) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    def read_static_geometry(self, layout: SourceLayout) -> SourceGeometry:
+        """
+        Reads the points, normals and area of the local source points and keeps those inside source_region.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def iter_step_handles(self) -> Iterable[StepHandle]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def read_step(self, handle: StepHandle, layout: SourceLayout) -> SourceStep:
+        """
+        Reads p and p_dot of one step for the local source points.
+        The permeable FW-H model also needs u, u_dot, rho and rho_dot.
+        """
+        raise NotImplementedError
+
+    def _apply_source_region(self, points: Array) -> Array:
+        region = self.config.source_region
+        min_corner = np.asarray(region.min_corner, dtype=float)
+        max_corner = np.asarray(region.max_corner, dtype=float)
+        return np.all((points >= min_corner) & (points <= max_corner), axis=1)
+
+    def _mask_dynamic_array(self, array: Array) -> Array:
+        if self._local_region_mask is None:
+            return array
+        return array[self._local_region_mask]
+
+
+class Hdf5BatchSourceReader(SourceReader):
+    """
+    A class to read the source data from an HDF5 file.
+
+    The static group holds the points, normals and area of the source points.
+    Every step is a group timestep_i with the datasets p and p_dot and the attribute time.
+    Steps for the permeable FW-H model also have u, u_dot and the attribute DT.
+    """
+
+    def __init__(self, config: AcoNekoConfig, comm=None):
+        super().__init__(config, comm=comm)
+        if config.source.hdf5 is None:
+            raise ValueError("Hdf5BatchSourceReader requires source.hdf5 config.")
+        self.hdf5_config = config.source.hdf5
+        self.source_file = Path(self.hdf5_config.source_file)
+        self.file: h5py.File | None = None
+        self._available_step_indices: list[int] | None = None
+        self._step_indices: list[int] | None = None
+        self._requested_step_indices: list[int] | None = None
+        self._output_step_indices: list[int] | None = None
+        self._time_complete: tuple[float, float] | None = None
+
+    def open(self) -> None:
+        if not self.source_file.exists():
+            raise FileNotFoundError(f"Source HDF5 file not found: {self.source_file}")
+        self.file = h5py.File(self.source_file, "r")
+        self._validate_static_layout()
+        self._available_step_indices = self._discover_available_step_indices()
+        self._requested_step_indices = self._select_requested_step_indices()
+        self._output_step_indices = list(self._requested_step_indices)
+        self._step_indices = list(self._requested_step_indices)
+        self._time_complete = None
+
+    def close(self) -> None:
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+    def get_global_source_size(self) -> int:
+        file = self._require_file()
+        return int(file["static/points"].shape[0])
+
+    def read_static_geometry(self, layout: SourceLayout) -> SourceGeometry:
+        file = self._require_file()
+        source_slice = layout.local_slice
+
+        points = np.asarray(file["static/points"][source_slice], dtype=float)
+        normals = np.asarray(file["static/normals"][source_slice], dtype=float)
+        area = np.asarray(file["static/area"][source_slice], dtype=float)
+
+        _validate_static_arrays(points, normals, area, "HDF5 static source slice")
+        mask = self._apply_source_region(points)
+        self._local_region_mask = mask
+
+        return SourceGeometry(
+            points=points[mask],
+            normals=normals[mask],
+            area=area[mask],
+            global_size=layout.global_size,
+            source_slice=source_slice,
+        )
+
+    def iter_step_handles(self) -> Generator[StepHandle, None, None]:
+        for handle in self._handles_for_steps(self._require_step_indices()):
+            yield handle
+
+    def read_step(self, handle: StepHandle, layout: SourceLayout) -> SourceStep:
+        file = self._require_file()
+        group_name = f"timestep_{handle.step_index}"
+        if group_name not in file:
+            raise KeyError(f"Missing HDF5 group: {group_name}")
+
+        group = file[group_name]
+        _validate_dynamic_layout(group, group_name)
+
+        source_slice = layout.local_slice
+        p = np.asarray(group["p"][source_slice], dtype=float)
+        p_dot = np.asarray(group["p_dot"][source_slice], dtype=float)
+
+        return SourceStep(
+            step_index=handle.step_index,
+            write_step=handle.write_step,
+            time=handle.time,
+            dt=handle.dt,
+            p=self._mask_dynamic_array(p),
+            p_dot=self._mask_dynamic_array(p_dot),
+            source_slice=source_slice,
+            metadata=handle.metadata,
+        )
+
+    def configure_observer_time_window(self, bounds) -> None:
+        """
+        Selects the source steps that the requested output times need and sets the complete observer-time range.
+        The output times are the requested source times, from the second on, shifted by the middle of the delay range minus half a timestep.
+
+        Parameters
+        ----------
+        bounds : PropagationBounds
+            Minimum and maximum delay between the source points and the receivers.
+        """
+
+        file = self._require_file()
+        available = self._require_available_step_indices()
+        requested = self._require_requested_step_indices()
+        start = int(self.hdf5_config.start_step)
+        stride = int(self.hdf5_config.stride)
+
+        aligned = [step for step in available if (step - start) % stride == 0 and self._is_valid_step(step)]
+        if len(aligned) < 2:
+            raise ValueError("At least two aligned valid source timesteps are required.")
+
+        requested_times = np.array([self._time_for_step(step) for step in requested], dtype=float)
+        if requested_times.size < 2:
+            raise ValueError("At least two requested timesteps are required for observer-time output.")
+        dt_values = np.diff(requested_times)
+        dt = float(np.mean(dt_values))
+        if dt <= 0.0 or not np.allclose(dt_values, dt, rtol=1.0e-8, atol=1.0e-12):
+            raise ValueError("Requested HDF5 timesteps are not fixed-dt.")
+
+        shift = 0.5 * (float(bounds.t_max_delay) + float(bounds.t_min_delay) - dt)
+        output_times = requested_times[1:] + shift
+        output_start = float(output_times[0])
+        output_end = float(output_times[-1])
+
+        # Source times needed for the first and the last output time
+        needed_source_start = output_start - float(bounds.t_max_delay)
+        needed_source_end = output_end - float(bounds.t_min_delay)
+
+        aligned_times = np.array([self._time_for_step(step) for step in aligned], dtype=float)
+        start_pos = int(np.searchsorted(aligned_times, needed_source_start, side="right") - 1)
+        end_pos = int(np.searchsorted(aligned_times, needed_source_end, side="left"))
+
+        clamped_before = start_pos < 0
+        clamped_after = end_pos >= len(aligned)
+        start_pos = max(0, start_pos)
+        end_pos = min(len(aligned) - 1, end_pos)
+        if end_pos <= start_pos:
+            end_pos = min(len(aligned) - 1, start_pos + 1)
+
+        self._step_indices = list(aligned[start_pos:end_pos + 1])
+        self._output_step_indices = list(requested)
+
+        read_start_time = float(aligned_times[start_pos])
+        read_end_time = float(aligned_times[end_pos])
+        complete_start = read_start_time + float(bounds.t_max_delay)
+        complete_end = read_end_time + float(bounds.t_min_delay)
+        output_complete_start = max(output_start, complete_start)
+        output_complete_end = min(output_end, complete_end)
+        has_complete_range = output_complete_start <= output_complete_end
+        if has_complete_range:
+            self._time_complete = (float(output_complete_start), float(output_complete_end))
+        else:
+            self._time_complete = (float("nan"), float("nan"))
+
+        if self._should_print():
+            if has_complete_range:
+                complete_text = f"[{output_complete_start:.6e}, {output_complete_end:.6e}]"
+            else:
+                complete_text = "[nan, nan] (no complete observer-time samples)"
+            print(
+                "[aco_neko] complete observer-time range "
+                f"time_complete={complete_text} "
+                f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
+            )
+            if clamped_before or clamped_after or output_complete_start > output_start or output_complete_end < output_end:
+                sides = []
+                if clamped_before or output_complete_start > output_start:
+                    sides.append("before the first available step")
+                if clamped_after or output_complete_end < output_end:
+                    sides.append("after the last available step")
+                side_text = " and ".join(sides) if sides else "at the selected boundary"
+                print(
+                    "[aco_neko] WARNING: requested observer-time window needs source data "
+                    f"from t={needed_source_start:.6e} to t={needed_source_end:.6e}, "
+                    f"missing {side_text}."
+                )
+
+    def output_step_handles(self) -> list[StepHandle]:
+        """
+        Returns the handles of the requested steps, which set the output times.
+        """
+
+        steps = self._output_step_indices if self._output_step_indices is not None else self._require_step_indices()
+        return self._handles_for_steps(steps)
+
+    def time_complete(self) -> tuple[float, float] | None:
+        """
+        Returns the observer-time range in which the signal of each receiver has the contributions of all source points.
+        """
+
+        return self._time_complete
+
+    def _validate_static_layout(self) -> None:
+        file = self._require_file()
+        for name in ("static/points", "static/normals", "static/area"):
+            if name not in file:
+                raise KeyError(f"Source file '{self.source_file}' is missing /{name}.")
+
+        points_shape = file["static/points"].shape
+        normals_shape = file["static/normals"].shape
+        area_shape = file["static/area"].shape
+
+        if len(points_shape) != 2 or points_shape[1] != 3:
+            raise ValueError("/static/points must have shape (n_source, 3).")
+        if normals_shape != points_shape:
+            raise ValueError("/static/normals must have the same shape as /static/points.")
+        if len(area_shape) != 1 or area_shape[0] != points_shape[0]:
+            raise ValueError("/static/area must have shape (n_source,).")
+
+    def _discover_available_step_indices(self) -> list[int]:
+        file = self._require_file()
+        available = sorted(
+            int(key.split("_", 1)[1])
+            for key in file.keys()
+            if key.startswith("timestep_") and key.split("_", 1)[1].isdigit()
+        )
+        if not available:
+            raise ValueError(f"Source file '{self.source_file}' contains no timestep_i groups.")
+        return available
+
+    def _select_requested_step_indices(self) -> list[int]:
+        available = self._require_available_step_indices()
+        start = int(self.hdf5_config.start_step)
+        end = self.hdf5_config.end_step
+        stride = int(self.hdf5_config.stride)
+        if stride < 1:
+            raise ValueError("source.hdf5.stride must be >= 1.")
+
+        if end is None:
+            end = self._last_valid_step(available)
+        end = int(end)
+
+        selected = [step for step in available if start <= step <= end and (step - start) % stride == 0 and self._is_valid_step(step)]
+        if len(selected) < 2:
+            raise ValueError("At least two valid requested source timesteps are required.")
+        return selected
+
+    def _handles_for_steps(self, steps: list[int]) -> list[StepHandle]:
+        file = self._require_file()
+        handles: list[StepHandle] = []
+        for output_index, step_index in enumerate(steps, start=1):
+            group_name = f"timestep_{step_index}"
+            group = file[group_name]
+            handles.append(
+                StepHandle(
+                    step_index=step_index,
+                    write_step=output_index,
+                    time=float(group.attrs["time"]),
+                    dt=float(group.attrs.get("DT", np.nan)),
+                    metadata={"group_name": group_name},
+                )
+            )
+        return handles
+
+    def _time_for_step(self, step: int) -> float:
+        file = self._require_file()
+        return float(file[f"timestep_{int(step)}"].attrs["time"])
+
+    def _is_valid_step(self, step: int) -> bool:
+        file = self._require_file()
+        group_name = f"timestep_{int(step)}"
+        if group_name not in file:
+            return False
+        try:
+            _validate_dynamic_layout(file[group_name], group_name)
+        except Exception:
+            return False
+        return file[group_name]["p"].shape == file[group_name]["p_dot"].shape
+
+    def _should_print(self) -> bool:
+        if self.comm is None:
+            return True
+        try:
+            return int(self.comm.Get_rank()) == 0
+        except Exception:
+            return True
+
+    def _last_valid_step(self, available: list[int]) -> int:
+        file = self._require_file()
+        for step in reversed(available):
+            group_name = f"timestep_{step}"
+            group = file[group_name]
+            try:
+                _validate_dynamic_layout(group, group_name)
+            except Exception:
+                continue
+            if group["p"].shape == group["p_dot"].shape:
+                return step
+        raise ValueError("Could not find a valid timestep containing p and p_dot.")
+
+    def _require_file(self) -> h5py.File:
+        if self.file is None:
+            raise RuntimeError("Hdf5BatchSourceReader is not open.")
+        return self.file
+
+    def _require_available_step_indices(self) -> list[int]:
+        if self._available_step_indices is None:
+            raise RuntimeError("Hdf5BatchSourceReader has not discovered available timesteps.")
+        return self._available_step_indices
+
+    def _require_requested_step_indices(self) -> list[int]:
+        if self._requested_step_indices is None:
+            raise RuntimeError("Hdf5BatchSourceReader has not selected requested timesteps.")
+        return self._requested_step_indices
+
+    def _require_step_indices(self) -> list[int]:
+        if self._step_indices is None:
+            raise RuntimeError("Hdf5BatchSourceReader has not selected timesteps.")
+        return self._step_indices
+
+
+class Adios2StreamSourceReader(SourceReader):
+    """
+    A class to read the source data from an ADIOS2 stream with the SST engine.
+
+    The geometry of the source points comes in the first step as x, y, z, nx, ny, nz and area.
+    The steps after it hold p, p_dot and meta.
+    Permeable FW-H steps also hold the velocity in u_x, u_y, u_z and u_dot_x, u_dot_y, u_dot_z.
+    """
+
+    def __init__(self, config: AcoNekoConfig, comm=None):
+        super().__init__(config, comm=comm)
+        if config.source.adios2 is None:
+            raise ValueError("Adios2StreamSourceReader requires source.adios2 config.")
+        self.adios_config = config.source.adios2
+        self.ad = None
+        self.io = None
+        self.engine = None
+        self._global_source_size: int | None = None
+        self._static_step_active = False
+        self._static_step_consumed = False
+        self._active_handle: StepHandle | None = None
+
+    def open(self) -> None:
+        if adios2 is None:  
+            raise RuntimeError(
+                "adios2.bindings is not available. Install ADIOS2 Python bindings "
+                "to use source.mode='adios2_stream'."
+            )
+
+        self.ad = adios2.ADIOS(self.comm) if self.comm is not None else adios2.ADIOS()
+        self.io = self.ad.DeclareIO(self.adios_config.io_name)
+        self.io.SetEngine(self.adios_config.engine.upper())
+
+        if self.adios_config.data_transport:
+            self.io.SetParameter("DataTransport", str(self.adios_config.data_transport))
+        if self.adios_config.open_timeout_secs is not None:
+            self.io.SetParameter("OpenTimeoutSecs", str(self.adios_config.open_timeout_secs))
+
+        mode_read = adios2.Mode.Read
+        if self.comm is not None:
+            self.engine = self.io.Open(self.adios_config.stream_name, mode_read, self.comm)
+        else:
+            self.engine = self.io.Open(self.adios_config.stream_name, mode_read)
+
+    def close(self) -> None:
+        if self.engine is not None:
+            try:
+                self.engine.Close()
+            finally:
+                self.engine = None
+        self.io = None
+        self.ad = None
+
+    def get_global_source_size(self) -> int:
+
+        self._require_engine()
+        if self._global_source_size is not None:
+            return self._global_source_size
+
+        status = self.engine.BeginStep()
+        if status != adios2.StepStatus.OK:
+            raise RuntimeError("ADIOS2 stream ended before static source data was received.")
+
+        self._static_step_active = True
+        self._global_source_size = self._get_variable_size("x")
+        return self._global_source_size
+
+    def read_static_geometry(self, layout: SourceLayout | None = None) -> SourceGeometry:
+
+        self._require_engine()
+        global_size = self.get_global_source_size()
+
+        if layout is None:
+            layout = SourceLayout(global_size=global_size, local_start=0, local_count=global_size)
+
+        source_slice = layout.local_slice
+        try:
+            x = self._read_1d("x", source_slice)
+            y = self._read_1d("y", source_slice)
+            z = self._read_1d("z", source_slice)
+            nx = self._read_1d("nx", source_slice)
+            ny = self._read_1d("ny", source_slice)
+            nz = self._read_1d("nz", source_slice)
+            area = self._read_1d("area", source_slice)
+
+            points = np.column_stack((x, y, z))
+            normals = np.column_stack((nx, ny, nz))
+            _validate_static_arrays(points, normals, area, "ADIOS2 static source slice")
+
+            mask = self._apply_source_region(points)
+            self._local_region_mask = mask
+            self._static_step_consumed = True
+
+            return SourceGeometry(
+                points=points[mask],
+                normals=normals[mask],
+                area=area[mask],
+                global_size=global_size,
+                source_slice=source_slice,
+            )
+        finally:
+            if self._static_step_active:
+                self.engine.EndStep()
+                self._static_step_active = False
+
+    def iter_step_handles(self) -> Generator[StepHandle, None, None]:
+        self._require_engine()
+        if not self._static_step_consumed:
+            raise RuntimeError("Call read_static_geometry() before iterating ADIOS2 dynamic steps.")
+
+        fallback_write_step = 0
+        while True:
+            status = self.engine.BeginStep()
+            if status != adios2.StepStatus.OK:
+                break
+
+            fallback_write_step += 1
+            meta = self._read_full_1d("meta")
+            time_value, dt_value, step_index, write_step = _parse_meta(meta, fallback_write_step)
+            handle = StepHandle(
+                step_index=step_index,
+                write_step=write_step,
+                time=time_value,
+                dt=dt_value,
+                metadata={"meta": meta},
+            )
+            self._active_handle = handle
+            try:
+                yield handle
+            finally:
+                self._active_handle = None
+                self.engine.EndStep()
+
+    def read_step(self, handle: StepHandle, layout: SourceLayout) -> SourceStep:
+        if self._active_handle is None or self._active_handle is not handle:
+            raise RuntimeError(
+                "ADIOS2 read_step() must be called while its StepHandle is active "
+                "inside the iter_step_handles() loop."
+            )
+
+        source_slice = layout.local_slice
+        p = self._read_1d("p", source_slice)
+        p_dot = self._read_1d("p_dot", source_slice)
+
+        return SourceStep(
+            step_index=handle.step_index,
+            write_step=handle.write_step,
+            time=handle.time,
+            dt=handle.dt,
+            p=self._mask_dynamic_array(p),
+            p_dot=self._mask_dynamic_array(p_dot),
+            source_slice=source_slice,
+            metadata=handle.metadata,
+        )
+
+    def _require_engine(self):
+        if self.engine is None or self.io is None:
+            raise RuntimeError("Adios2StreamSourceReader is not open.")
+        return self.engine
+
+    def _get_variable_size(self, name: str) -> int:
+        var = self.io.InquireVariable(name)
+        if var is None:
+            raise RuntimeError(f"ADIOS2 variable '{name}' not found.")
+        shape = var.Shape()
+        if len(shape) != 1:
+            raise RuntimeError(f"ADIOS2 variable '{name}' must be 1D, got shape={shape}.")
+        return int(shape[0])
+
+    def _read_1d(self, name: str, source_slice: slice, dtype=np.float64) -> Array:
+        var = self.io.InquireVariable(name)
+        if var is None:
+            raise RuntimeError(f"ADIOS2 variable '{name}' not found in current step.")
+
+        start = 0 if source_slice.start is None else int(source_slice.start)
+        stop = self._get_variable_size(name) if source_slice.stop is None else int(source_slice.stop)
+        count = max(0, stop - start)
+        arr = np.empty(count, dtype=dtype)
+        if count > 0:
+            var.SetSelection(([start], [count]))
+            self.engine.Get(var, arr, adios2.Mode.Sync)
+        return arr
+
+    def _read_full_1d(self, name: str, dtype=np.float64) -> Array:
+        size = self._get_variable_size(name)
+        arr = np.empty(size, dtype=dtype)
+        if size > 0:
+            var = self.io.InquireVariable(name)
+            var.SetSelection(([0], [size]))
+            self.engine.Get(var, arr, adios2.Mode.Sync)
+        return arr
+
+
+
+
+def _validate_static_arrays(points: Array, normals: Array, area: Array, label: str) -> None:
+    if points.ndim != 2 or points.shape[1] != 3:
+        raise ValueError(f"{label}: points must have shape (n, 3), got {points.shape}.")
+    if normals.shape != points.shape:
+        raise ValueError(f"{label}: normals must have same shape as points.")
+    if area.ndim != 1 or area.shape[0] != points.shape[0]:
+        raise ValueError(f"{label}: area must have shape (n,), got {area.shape}.")
+    if not np.all(np.isfinite(points)):
+        raise ValueError(f"{label}: points contain non-finite values.")
+    if not np.all(np.isfinite(normals)):
+        raise ValueError(f"{label}: normals contain non-finite values.")
+    if not np.all(np.isfinite(area)):
+        raise ValueError(f"{label}: area contains non-finite values.")
+
+
+def _validate_dynamic_layout(group: h5py.Group, group_name: str) -> None:
+    if "p" not in group:
+        raise KeyError(f"{group_name} is missing dataset 'p'.")
+    if "p_dot" not in group:
+        raise KeyError(f"{group_name} is missing dataset 'p_dot'.")
+    if group["p"].shape != group["p_dot"].shape:
+        raise ValueError(f"{group_name}: p and p_dot shapes differ.")
+    if "time" not in group.attrs:
+        raise KeyError(f"{group_name} is missing attribute 'time'.")
+
+
+def _parse_meta(meta: Array, fallback_step: int) -> tuple[float, float, int, int]:
+    """
+    Reads the time, dt, step index and write step from meta.
+    """
+
+    if meta.size >= 4:
+        time_value = float(meta[0])
+        dt_value = float(meta[1])
+        step_index = int(round(float(meta[2])))
+        write_step = int(round(float(meta[3])))
+        return time_value, dt_value, step_index, write_step
+
+    return float(fallback_step), float("nan"), fallback_step, fallback_step

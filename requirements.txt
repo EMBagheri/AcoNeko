@@ -1,6 +1,0 @@
-h5py
-numpy
-pyyaml
-scipy
-matplotlib
-mpi4py

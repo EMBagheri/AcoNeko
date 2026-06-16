@@ -1,0 +1,69 @@
+from pathlib import Path
+import sys
+
+REGRESSION_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REGRESSION_ROOT))
+
+import matplotlib.pyplot as plt
+import numpy as np
+from reference_curle_fwh import (
+    assert_close,
+    CLOSURE_ATOL,
+    CLOSURE_RTOL,
+    REFERENCE_ATOL,
+    REFERENCE_RTOL,
+    ZERO_ATOL,
+    config_density_scale,
+    config_output_file,
+    config_point_observer,
+    config_sound_speed,
+    config_source_file,
+    config_velocity_scale,
+    continuous_curle_reference,
+    load_point_npz,
+    load_source_hdf5,
+    load_yaml_config,
+    relative_l2_error,
+)
+
+config = load_yaml_config("config.yml")
+source_file = config_source_file(config)
+output_file = config_output_file(config)
+c = config_sound_speed(config)
+observer = config_point_observer(config)
+density_scale = config_density_scale(config)
+velocity_scale = config_velocity_scale(config)
+
+P0 = 1.0
+OMEGA_P = 2.0 * np.pi * 2.0
+
+points, normals, area, tau, p, p_dot = load_source_hdf5(source_file)
+time, p_num, p_loading, p_thickness = load_point_npz(output_file)
+
+p_reference = continuous_curle_reference(
+    time,
+    points,
+    normals,
+    area,
+    observer,
+    lambda s, t: P0 * np.sin(OMEGA_P * t),
+    lambda s, t: P0 * OMEGA_P * np.cos(OMEGA_P * t),
+    c,
+    density_scale,
+    velocity_scale,
+)
+
+assert_close("p_acou vs reference", p_num, p_reference, atol=REFERENCE_ATOL, rtol=REFERENCE_RTOL)
+assert_close("p_loading vs reference", p_loading, p_reference, atol=REFERENCE_ATOL, rtol=REFERENCE_RTOL)
+assert_close("p_thickness", p_thickness, np.zeros_like(p_reference), atol=ZERO_ATOL, rtol=0.0)
+print(f"reference rel_l2_error={relative_l2_error(p_num, p_reference):.6e}")
+
+plt.figure()
+plt.plot(time, p_num, "o:", color="blue", markersize=6, linewidth=1.2, label="aco_neko p_acou")
+plt.plot(time, p_reference, "-", color="red", linewidth=1.8, label="reference")
+plt.xlabel("time")
+plt.ylabel("acoustic pressure")
+plt.title("Curle single-point sinusoidal reference")
+plt.legend()
+plt.grid(True)
+plt.show()
