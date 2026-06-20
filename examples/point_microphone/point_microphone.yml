@@ -41,12 +41,8 @@ receiver:
   type: point
   point:
     receiver_coords:
-    - - 3.0
-      - 2.0
-      - 30.0
-    - - 31.0
-      - 21.0
-      - 3.0
+    - [3.0, 2.0, 30.0]
+    - [31.0, 21.0, 3.0]
 output:
   format: npz
   output_file: point_microphone_signal.npz # point microphones write NPZ
