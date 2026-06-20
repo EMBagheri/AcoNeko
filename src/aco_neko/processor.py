@@ -232,14 +232,15 @@ class AcousticStreamingProcessor:
                     len(time_values),
                     max(next_flush_index, ready_stop_candidate),
                 )
-                if ready_stop > next_flush_index:
+                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
+                if flush_stop > next_flush_index:
                     self._flush_deposited_indices(
                         pending=pending,
                         receivers=receivers,
-                        time_indices=range(next_flush_index, ready_stop),
+                        time_indices=range(next_flush_index, flush_stop),
                         writer_active=writer_active,
                     )
-                    next_flush_index = ready_stop
+                    next_flush_index = flush_stop
 
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
@@ -362,14 +363,15 @@ class AcousticStreamingProcessor:
                 with self.profiler.section("temporal_scheme.ready_output_index_stop"):
                     ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
                 ready_stop = max(next_flush_index, ready_stop_candidate)
-                if ready_stop > next_flush_index:
+                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
+                if flush_stop > next_flush_index:
                     self._flush_deposited_indices(
                         pending=pending,
                         receivers=receivers,
-                        time_indices=range(next_flush_index, ready_stop),
+                        time_indices=range(next_flush_index, flush_stop),
                         writer_active=writer_active,
                     )
-                    next_flush_index = ready_stop
+                    next_flush_index = flush_stop
 
                 self._progress_stream(
                     f"processed source_pair={pair_count + 1}, flushed_output_before={next_flush_index}"
@@ -479,6 +481,22 @@ class AcousticStreamingProcessor:
                 stored.p_thickness = np.zeros_like(stored.p_acou)
             stored.p_thickness += np.asarray(block.p_thickness, dtype=float)
 
+    def _uses_batched_parallel_flush(self):
+        return (
+            self.config.output.format == "hdf5"
+            and self.config.parallel.parallel_io
+            and self.config.output.update.reduction_block_size > 1
+        )
+
+    def _ready_flush_stop(self, next_flush_index: int, ready_stop: int):
+        if not self._uses_batched_parallel_flush():
+            return int(ready_stop)
+        block_size = int(self.config.output.update.reduction_block_size)
+        ready_count = int(ready_stop) - int(next_flush_index)
+        if ready_count < block_size:
+            return int(next_flush_index)
+        return int(next_flush_index) + (ready_count // block_size) * block_size
+
     def _flush_deposited_indices(
         self,
         *,
@@ -487,11 +505,7 @@ class AcousticStreamingProcessor:
         time_indices,
         writer_active: bool,
     ):
-        if (
-            self.config.output.format == "hdf5"
-            and self.config.parallel.parallel_io
-            and self.config.output.update.reduction_block_size > 1
-        ):
+        if self._uses_batched_parallel_flush():
             self._flush_deposited_indices_batched(
                 pending=pending,
                 receivers=receivers,
