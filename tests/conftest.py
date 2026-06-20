@@ -49,9 +49,13 @@ def pytest_collection_modifyitems(config, items):
     if config.getoption("--run-regression"):
         return
 
+    markexpr = str(getattr(config.option, "markexpr", "") or "")
+    if "regression" in markexpr:
+        return
+
     selected = [str(arg) for arg in config.args]
     regression_selected = any(
-        arg.endswith("test_regression_cases.py")
+        "test_regression_cases.py" in arg.replace("\\", "/")
         or "tests/regression" in arg.replace("\\", "/")
         or arg.replace("\\", "/").endswith("tests/regression")
         for arg in selected
@@ -59,7 +63,7 @@ def pytest_collection_modifyitems(config, items):
     if regression_selected:
         return
 
-    skip = pytest.mark.skip(reason="regression tests are skipped by default; use --run-regression or select tests/test_regression_cases.py")
+    skip = pytest.mark.skip(reason="regression tests are skipped by default; use --run-regression, -m regression, or select tests/test_regression_cases.py")
     for item in items:
         if "regression" in item.keywords:
             item.add_marker(skip)
