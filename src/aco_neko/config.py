@@ -314,8 +314,8 @@ class ConfigLoader:
         output_format = str(_required_value(raw, "format", "output")).lower()
         _ensure_choice("output.format", output_format, {"npz", "hdf5"})
         update_raw = raw.get("update", {})
-        reduction_block_size_raw = update_raw.get("reduction_block_size", 16)
-        reduction_block_size = 16 if reduction_block_size_raw is None else int(reduction_block_size_raw)
+        reduction_block_size_raw = update_raw.get("reduction_block_size", 1)
+        reduction_block_size = 1 if reduction_block_size_raw is None else int(reduction_block_size_raw)
         update = OutputUpdateConfig(
             enabled=bool(update_raw.get("enabled", True)),
             flush_interval_steps=int(update_raw.get("flush_interval_steps", 1)),
