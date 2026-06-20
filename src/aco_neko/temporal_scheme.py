@@ -46,7 +46,7 @@ class FixedDtTemporalScheme:
     dt_effective: float | None = None
     bounds: PropagationBounds | None = None
 
-    def initialize_from_tau(self, tau: Sequence[float] | Array, bounds: PropagationBounds) -> Array:
+    def initialize_from_tau(self, tau: Sequence[float] | Array, bounds: PropagationBounds):
         tau_array = _as_time_vector(tau)
         dt = self.validate_fixed_dt(tau_array)
 
@@ -57,7 +57,7 @@ class FixedDtTemporalScheme:
         self.t_star_origin_value = float(self.t_star[0])
         return self.t_star
 
-    def initialize_from_steps(self, steps: Iterable[object], bounds: PropagationBounds) -> Array:
+    def initialize_from_steps(self, steps: Iterable[object], bounds: PropagationBounds):
         tau = [float(step.time) for step in steps]
         return self.initialize_from_tau(tau, bounds)
 
@@ -66,7 +66,7 @@ class FixedDtTemporalScheme:
         read_steps: Iterable[object],
         output_steps: Iterable[object],
         bounds: PropagationBounds,
-    ) -> Array:
+    ):
         """
         Builds t_star from the output steps and keeps the times of the read steps as tau.
         Both sets of steps must have the same dt.
@@ -89,7 +89,7 @@ class FixedDtTemporalScheme:
         self.t_star_origin_value = float(self.t_star[0])
         return self.t_star
 
-    def initialize_streaming(self, first_step: SourceStep, second_step: SourceStep, bounds: PropagationBounds) -> None:
+    def initialize_streaming(self, first_step: SourceStep, second_step: SourceStep, bounds: PropagationBounds):
         """
         Sets dt, the bounds and the origin of t_star from the first two steps of a streaming run.
         """
@@ -101,7 +101,7 @@ class FixedDtTemporalScheme:
         self.t_star = np.empty(0, dtype=float)
         self.t_star_origin_value = float(second_step.time) + self._time_shift(dt, bounds)
 
-    def validate_fixed_dt(self, tau: Sequence[float] | Array) -> float:
+    def validate_fixed_dt(self, tau: Sequence[float] | Array):
         """
         Returns the mean dt of the source times and checks that every step has this dt.
         """
@@ -119,7 +119,7 @@ class FixedDtTemporalScheme:
             )
         return dt
 
-    def validate_step_pair(self, previous_time: float, current_time: float) -> float:
+    def validate_step_pair(self, previous_time: float, current_time: float):
         """
         Returns the dt between two source times and checks it against the fixed dt.
         If no dt is set yet, this dt becomes the fixed dt.
@@ -140,14 +140,14 @@ class FixedDtTemporalScheme:
             )
         return dt
 
-    def output_time_for_current_source_time(self, current_source_time: float) -> float:
+    def output_time_for_current_source_time(self, current_source_time: float):
         if self.dt_effective is None:
             raise RuntimeError("Temporal scheme has not been initialized with dt.")
         if self.bounds is None:
             raise RuntimeError("Temporal scheme has not been initialized with propagation bounds.")
         return float(current_source_time) + self._time_shift(self.dt_effective, self.bounds)
 
-    def output_time_for_pair(self, previous_step: SourceStep, current_step: SourceStep, time_index: int) -> OutputTime:
+    def output_time_for_pair(self, previous_step: SourceStep, current_step: SourceStep, time_index: int):
         dt = self.validate_step_pair(previous_step.time, current_step.time)
         if self.bounds is None:
             raise RuntimeError("Temporal scheme has not been initialized with propagation bounds.")
@@ -161,17 +161,17 @@ class FixedDtTemporalScheme:
             dt=dt,
         )
 
-    def output_time_for_step_pair(self, step_pair: SourceStepPair, time_index: int) -> OutputTime:
+    def output_time_for_step_pair(self, step_pair: SourceStepPair, time_index: int):
         return self.output_time_for_pair(step_pair.previous, step_pair.current, time_index=time_index)
 
-    def output_times_for_tau(self) -> Array:
+    def output_times_for_tau(self):
         """
         Returns the advanced time grid t_star.
         """
 
         return np.asarray(self.t_star, dtype=float)
 
-    def output_time_origin(self) -> float:
+    def output_time_origin(self):
         """
         Returns the first time of the advanced time grid.
         """
@@ -182,7 +182,7 @@ class FixedDtTemporalScheme:
             return float(self.t_star[0])
         raise RuntimeError("Temporal scheme has not been initialized with an output-time origin.")
 
-    def output_time_for_index(self, time_index: int) -> float:
+    def output_time_for_index(self, time_index: int):
         """
         Returns the advanced time of a grid index from the origin and dt.
         """
@@ -191,7 +191,7 @@ class FixedDtTemporalScheme:
             raise RuntimeError("Temporal scheme has not been initialized with dt.")
         return self.output_time_origin() + int(time_index) * float(self.dt_effective)
 
-    def ready_output_index_stop(self, current_source_time: float) -> int:
+    def ready_output_index_stop(self, current_source_time: float):
         """
         Returns the exclusive stop index of the grid times that later source steps can no longer reach.
         """
@@ -213,7 +213,7 @@ class FixedDtTemporalScheme:
         *,
         output_index_min: int = 0,
         output_index_max: int | None = None,
-    ) -> dict[int, Array]:
+    ):
         previous_values = np.asarray(previous_values, dtype=float)
         current_values = np.asarray(current_values, dtype=float)
         if previous_values.shape != current_values.shape:
@@ -289,7 +289,7 @@ class FixedDtTemporalScheme:
         current_advanced_times: Array,
         target_time: float,
         invalid_value: float = 0.0,
-    ) -> Array:
+    ):
         previous_values = np.asarray(previous_values, dtype=float)
         current_values = np.asarray(current_values, dtype=float)
         if previous_values.shape != current_values.shape:
@@ -318,7 +318,7 @@ class FixedDtTemporalScheme:
         previous_advanced_times: Array,
         current_advanced_times: Array,
         target_time: float,
-    ) -> Array:
+    ):
         interpolated = self.interpolate_between_steps(
             previous_values=previous_values,
             current_values=current_values,
@@ -330,17 +330,17 @@ class FixedDtTemporalScheme:
         return np.sum(interpolated, axis=-1)
 
     @staticmethod
-    def _time_shift(dt: float, bounds: PropagationBounds) -> float:
+    def _time_shift(dt: float, bounds: PropagationBounds):
         return 0.5 * (float(bounds.t_max_delay) + float(bounds.t_min_delay) - float(dt))
 
     @classmethod
-    def _build_t_star_from_current_times(cls, current_times: Array, dt: float, bounds: PropagationBounds) -> Array:
+    def _build_t_star_from_current_times(cls, current_times: Array, dt: float, bounds: PropagationBounds):
         return np.asarray(current_times, dtype=float) + cls._time_shift(dt, bounds)
 
 
 
 
-def _as_time_vector(tau: Sequence[float] | Array) -> Array:
+def _as_time_vector(tau: Sequence[float] | Array):
     arr = np.asarray(tau, dtype=float)
     if arr.ndim != 1 or arr.size < 2:
         raise ValueError("tau must be a 1D array with at least two entries.")

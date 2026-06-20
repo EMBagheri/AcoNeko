@@ -7,7 +7,7 @@ from pathlib import Path
 import h5py
 
 
-def timestep_numbers(h5: h5py.File) -> list[int]:
+def timestep_numbers(h5: h5py.File):
     # Sort the timesteps to ensure correct ordering
     return sorted(
         int(key.split("_", 1)[1])
@@ -16,11 +16,11 @@ def timestep_numbers(h5: h5py.File) -> list[int]:
     )
 
 
-def precision(dataset: h5py.Dataset) -> int:
+def precision(dataset: h5py.Dataset):
     return 8 if dataset.dtype.itemsize >= 8 else 4
 
 
-def topology_type(topology_shape: tuple[int, ...]) -> str:
+def topology_type(topology_shape: tuple[int, ...]):
     """
     Returns the XDMF topology type for the shape of static/topology.
     """
@@ -36,7 +36,7 @@ def topology_type(topology_shape: tuple[int, ...]) -> str:
     }.get(nodes_per_cell, "Mixed")
 
 
-def detect_kind(h5: h5py.File) -> str:
+def detect_kind(h5: h5py.File):
     """
     Returns source for p or p_dot in the first timestep, mic_array for p_acou or a static topology.
     """
@@ -53,7 +53,7 @@ def detect_kind(h5: h5py.File) -> str:
 
 
 
-def normalize_kind(kind: str) -> str:
+def normalize_kind(kind: str):
     """
     Checks that kind is auto, source or mic_array.
     """
@@ -73,20 +73,20 @@ def normalize_kind(kind: str) -> str:
         raise ValueError(f"Unknown XDMF kind: {kind}")
     return aliases[key]
 
-def write_header(out) -> None:
+def write_header(out):
     out.write('<?xml version="1.0" ?>\n')
     out.write('<Xdmf Version="3.0">\n')
     out.write('  <Domain>\n')
     out.write('    <Grid Name="Collection" GridType="Collection" CollectionType="Temporal">\n')
 
 
-def write_footer(out) -> None:
+def write_footer(out):
     out.write('    </Grid>\n')
     out.write('  </Domain>\n')
     out.write('</Xdmf>\n')
 
 
-def write_geometry(out, h5_name: str, n_points: int, point_precision: int) -> None:
+def write_geometry(out, h5_name: str, n_points: int, point_precision: int):
     out.write('        <Geometry GeometryType="XYZ">\n')
     out.write(
         f'          <DataItem Dimensions="{n_points} 3" DataType="Float" '
@@ -95,11 +95,11 @@ def write_geometry(out, h5_name: str, n_points: int, point_precision: int) -> No
     out.write('        </Geometry>\n')
 
 
-def write_source_topology(out, n_points: int) -> None:
+def write_source_topology(out, n_points: int):
     out.write(f'        <Topology TopologyType="Polyvertex" NumberOfElements="{n_points}"/>\n')
 
 
-def write_mesh_topology(out, h5_name: str, topology_shape: tuple[int, ...]) -> None:
+def write_mesh_topology(out, h5_name: str, topology_shape: tuple[int, ...]):
     topo_type = topology_type(topology_shape)
     if topo_type == "Polyvertex":
         out.write(f'        <Topology TopologyType="Polyvertex" NumberOfElements="{topology_shape[0]}"/>\n')
@@ -112,7 +112,7 @@ def write_mesh_topology(out, h5_name: str, topology_shape: tuple[int, ...]) -> N
     out.write('        </Topology>\n')
 
 
-def write_attribute(out, h5_name: str, name: str, path: str, shape: tuple[int, ...], center: str, dtype_precision: int) -> None:
+def write_attribute(out, h5_name: str, name: str, path: str, shape: tuple[int, ...], center: str, dtype_precision: int):
     # Vector for shape (n, 3), else scalar
     attr_type = "Vector" if len(shape) == 2 and shape[1] == 3 else "Scalar"
     dims = " ".join(str(value) for value in shape)
@@ -124,7 +124,7 @@ def write_attribute(out, h5_name: str, name: str, path: str, shape: tuple[int, .
     out.write('        </Attribute>\n')
 
 
-def write_source_grid(out, h5: h5py.File, h5_name: str, step: int | None = None) -> None:
+def write_source_grid(out, h5: h5py.File, h5_name: str, step: int | None = None):
     points = h5["static/points"]
     n_points = points.shape[0]
     grid_name = f"timestep_{step}" if step is not None else "source"
@@ -154,7 +154,7 @@ def write_source_grid(out, h5: h5py.File, h5_name: str, step: int | None = None)
     out.write('      </Grid>\n')
 
 
-def write_mic_grid(out, h5: h5py.File, h5_name: str, step: int | None = None) -> None:
+def write_mic_grid(out, h5: h5py.File, h5_name: str, step: int | None = None):
     points = h5["static/points"]
     n_points = points.shape[0]
     topology = h5.get("static/topology")
@@ -177,7 +177,7 @@ def write_mic_grid(out, h5: h5py.File, h5_name: str, step: int | None = None) ->
     out.write('      </Grid>\n')
 
 
-def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path | None = None) -> Path:
+def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path | None = None):
     """
     Generates an XDMF file from an HDF5 file for visualization in Paraview.
     """
@@ -215,7 +215,7 @@ def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path 
     return xdmf_file
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(description="Create XDMF for aco_neko HDF5 files.")
     parser.add_argument("hdf5_file", help="Input HDF5 file")
     parser.add_argument("--kind", default="auto", help="auto, source, source-file, mic_array, mic-array, or micarray")

@@ -34,7 +34,7 @@ class AcousticStreamingProcessor:
     progress_reporter: object
     profiler: object
 
-    def run(self) -> None:
+    def run(self):
         success = False
         writer_open = False
         try:
@@ -89,7 +89,7 @@ class AcousticStreamingProcessor:
                 if success:
                     self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
 
-    def _apply_preprocessing_if_needed(self) -> None:
+    def _apply_preprocessing_if_needed(self):
         """
         Runs the filter and the time interpolation of the HDF5 source data if enabled.
         """
@@ -115,7 +115,7 @@ class AcousticStreamingProcessor:
         self.source_reader = self.source_reader_factory(effective_config)
 
 
-    def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+    def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
         """
         Reads the HDF5 source steps in pairs and deposits them on the output time grid.
         """
@@ -197,7 +197,7 @@ class AcousticStreamingProcessor:
         handles: list[object],
         time_values: Array,
         time_complete: tuple[float, float] | Array | None = None,
-    ) -> None:
+    ):
         writer_active = self._should_open_writer()
         if writer_active:
             with self.profiler.section("writer.open"):
@@ -257,7 +257,7 @@ class AcousticStreamingProcessor:
                     self.writer.close()
 
 
-    def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+    def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
         """
         Streams the source steps of several permeable surfaces into one output file per surface.
         """
@@ -320,7 +320,7 @@ class AcousticStreamingProcessor:
                 with self.profiler.section("writer.close"):
                     self.writer.close()
 
-    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds) -> None:
+    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
         writer_active = self._should_open_writer()
         if writer_active:
             with self.profiler.section("writer.open"):
@@ -401,7 +401,7 @@ class AcousticStreamingProcessor:
         time_index: int,
         time_value: float,
         writer_active: bool,
-    ) -> None:
+    ):
         for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_partial"):
@@ -430,7 +430,7 @@ class AcousticStreamingProcessor:
         step_pair: SourceStepPair,
         output_index_min: int,
         output_index_max: int | None,
-    ) -> None:
+    ):
         for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_deposited_partials"):
@@ -448,7 +448,7 @@ class AcousticStreamingProcessor:
                 for block in local_blocks:
                     self._add_pending_block(pending, block)
 
-    def _add_pending_block(self, pending: dict[PendingKey, AcousticBlock], block: AcousticBlock) -> None:
+    def _add_pending_block(self, pending: dict[PendingKey, AcousticBlock], block: AcousticBlock):
         receiver_slice = self._normalized_observer_slice(block.observer_slice)
         key = (int(block.time_index), receiver_slice.start, receiver_slice.stop)
         if key not in pending:
@@ -480,7 +480,7 @@ class AcousticStreamingProcessor:
         receivers: ReceiverSet,
         time_indices,
         writer_active: bool,
-    ) -> None:
+    ):
         observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
         for time_index in time_indices:
             with self.profiler.section("temporal_scheme.output_time_for_index"):
@@ -498,7 +498,7 @@ class AcousticStreamingProcessor:
                     with self.profiler.section("writer.write_block"):
                         self.writer.write_block(reduced_block)
 
-    def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice) -> AcousticBlock:
+    def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice):
         count = receiver_slice.stop - receiver_slice.start
         zeros = np.zeros(count, dtype=float)
         return AcousticBlock(
@@ -511,12 +511,12 @@ class AcousticStreamingProcessor:
         )
 
     @staticmethod
-    def _normalized_observer_slice(observer_slice: slice) -> slice:
+    def _normalized_observer_slice(observer_slice: slice):
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         return slice(start, stop)
 
-    def _reduce_block(self, block: AcousticBlock) -> AcousticBlock | None:
+    def _reduce_block(self, block: AcousticBlock):
         if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
                 p_acou = self.mpi_context.allreduce_sum(block.p_acou)
@@ -561,21 +561,21 @@ class AcousticStreamingProcessor:
             return (float(default_time_values[0]), float(default_time_values[-1]))
         return None
 
-    def _uses_deposit_method(self) -> bool:
+    def _uses_deposit_method(self):
         return (
             self.config.acoustic_analogy.model == "curle"
             or (self.config.acoustic_analogy.model == "fwh" and self.config.rotating_frame.enabled)
         )
 
-    def _should_open_writer(self) -> bool:
+    def _should_open_writer(self):
         if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
             return True
         return self.mpi_context.is_root
 
-    def _progress_offline(self, completed: int, total: int, message: str = "") -> None:
+    def _progress_offline(self, completed: int, total: int, message: str = ""):
         if self.mpi_context.should_print(self.config.display.print_rank):
             self.progress_reporter.offline_progress(completed, total, message=message)
 
-    def _progress_stream(self, message: str) -> None:
+    def _progress_stream(self, message: str):
         if self.mpi_context.should_print(self.config.display.print_rank):
             self.progress_reporter.stream_event(message)

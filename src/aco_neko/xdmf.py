@@ -21,7 +21,7 @@ def write_mic_array_xdmf(
     n_points: int | None = None,
     topology_shape: tuple[int, ...] | None = None,
     timesteps: TimeMap | None = None,
-) -> Path:
+):
     """
     Writes the XDMF file of the receiver pressure in an HDF5 file.
     """
@@ -65,7 +65,7 @@ def write_mic_array_xdmf(
 def write_source_file_xdmf(
     hdf5_file_path: str | Path,
     xdmf_file_path: str | Path | None = None,
-) -> Path:
+):
     hdf5_path = Path(hdf5_file_path)
     if xdmf_file_path is None:
         xdmf_path = hdf5_path.with_suffix(".xdmf")
@@ -118,7 +118,7 @@ def _mic_metadata(
     n_points: int | None,
     topology_shape: tuple[int, ...] | None,
     timesteps: TimeMap | None,
-) -> dict[str, object]:
+):
     """
     Collects the sizes, times and precisions of the XDMF and reads what is not given from the HDF5 file.
     """
@@ -152,7 +152,7 @@ def _mic_metadata(
     return {"n_points": n_points_out, "topology_shape": topology_shape_out, "timesteps": sorted_steps}
 
 
-def _write_geometry(xdmf, hdf_name: str, n_points: int) -> None:
+def _write_geometry(xdmf, hdf_name: str, n_points: int):
     xdmf.write('        <Geometry Type="XYZ">\n')
     xdmf.write(
         f'          <DataItem Dimensions="{n_points} 3" DataType="Float" '
@@ -161,7 +161,7 @@ def _write_geometry(xdmf, hdf_name: str, n_points: int) -> None:
     xdmf.write('        </Geometry>\n')
 
 
-def _write_topology(xdmf, hdf_name: str, topology_shape: tuple[int, ...]) -> None:
+def _write_topology(xdmf, hdf_name: str, topology_shape: tuple[int, ...]):
     # Cells of one type, shape (n_elem, n_node), or mixed cells, shape (n_item,)
     if len(topology_shape) == 2:
         n_elem, n_node = topology_shape
@@ -183,7 +183,7 @@ def _write_topology(xdmf, hdf_name: str, topology_shape: tuple[int, ...]) -> Non
     xdmf.write('        </Topology>\n')
 
 
-def _topology_type_from_nodes(n_node: int) -> str:
+def _topology_type_from_nodes(n_node: int):
     if n_node == 2:
         return "Polyline"
     if n_node == 3:

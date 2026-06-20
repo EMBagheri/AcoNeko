@@ -26,7 +26,7 @@ class Hdf5Preprocessor:
     config: AcoNekoConfig
     mpi_context: MpiContext
 
-    def run_if_needed(self) -> AcoNekoConfig:
+    def run_if_needed(self):
         """
         Returns the configuration with the processed copy as source file, unchanged without one.
         """
@@ -47,7 +47,7 @@ class Hdf5Preprocessor:
         self.mpi_context.barrier()
         return self._config_with_processed_source(processed_file)
 
-    def _run_hdf5_preprocessing(self, hdf5_cfg: Hdf5SourceConfig, processed_file: Path) -> None:
+    def _run_hdf5_preprocessing(self, hdf5_cfg: Hdf5SourceConfig, processed_file: Path):
         source_file = Path(hdf5_cfg.source_file)
         if not source_file.exists():
             raise FileNotFoundError(f"Source HDF5 file not found: {source_file}")
@@ -93,7 +93,7 @@ class Hdf5Preprocessor:
             pressure_derivatives=pressure_derivatives,
         )
 
-    def _config_with_processed_source(self, processed_file: Path) -> AcoNekoConfig:
+    def _config_with_processed_source(self, processed_file: Path):
         hdf5_cfg = self.config.source.hdf5
         if hdf5_cfg is None:
             return self.config
@@ -102,7 +102,7 @@ class Hdf5Preprocessor:
         return replace(self.config, source=new_source)
 
 
-def _processed_file_name(source_file: str | Path) -> Path:
+def _processed_file_name(source_file: str | Path):
     source_path = Path(source_file)
     return source_path.with_name("processed_" + source_path.name)
 
@@ -152,7 +152,7 @@ def _read_hdf5_source_series(hdf5_cfg: Hdf5SourceConfig):
     return step_indices, tau, pressures, pressure_derivatives, static_data
 
 
-def _last_valid_step(h5: h5py.File, available: list[int]) -> int:
+def _last_valid_step(h5: h5py.File, available: list[int]):
     for step in reversed(available):
         group = h5.get(f"timestep_{step}")
         if group is None:
@@ -162,14 +162,14 @@ def _last_valid_step(h5: h5py.File, available: list[int]) -> int:
     raise ValueError("Could not find a valid timestep containing p and p_dot.")
 
 
-def _interpolate_to_uniform_tau(tau: Array, pressures: Array, pressure_derivatives: Array) -> tuple[Array, Array, Array]:
+def _interpolate_to_uniform_tau(tau: Array, pressures: Array, pressure_derivatives: Array):
     uniform_tau = np.linspace(float(tau[0]), float(tau[-1]), tau.size)
     pressure_out = _interp_time_series(tau, uniform_tau, pressures)
     pressure_derivative_out = _interp_time_series(tau, uniform_tau, pressure_derivatives)
     return uniform_tau, pressure_out, pressure_derivative_out
 
 
-def _interp_time_series(tau: Array, uniform_tau: Array, values: Array) -> Array:
+def _interp_time_series(tau: Array, uniform_tau: Array, values: Array):
     flat = values.reshape(values.shape[0], -1)
     out = np.empty((uniform_tau.size, flat.shape[1]), dtype=float)
     for i in range(flat.shape[1]):
@@ -177,7 +177,7 @@ def _interp_time_series(tau: Array, uniform_tau: Array, values: Array) -> Array:
     return out.reshape((uniform_tau.size,) + values.shape[1:])
 
 
-def _butter_lowpass_filter(data: Array, cutoff_frequency: float, sampling_frequency: float, order: int) -> Array:
+def _butter_lowpass_filter(data: Array, cutoff_frequency: float, sampling_frequency: float, order: int):
     try:
         from scipy.signal import butter, filtfilt
     except Exception as exc:  
@@ -200,7 +200,7 @@ def _butter_lowpass_filter(data: Array, cutoff_frequency: float, sampling_freque
     return filtfilt(b, a, data, axis=0)
 
 
-def _validate_and_get_dt(tau: Array) -> float:
+def _validate_and_get_dt(tau: Array):
     tau = np.asarray(tau, dtype=float)
     if tau.ndim != 1 or tau.size < 2:
         raise ValueError("tau must contain at least two entries.")
@@ -222,7 +222,7 @@ def _write_processed_hdf5(
     dt: float,
     pressures: Array,
     pressure_derivatives: Array,
-) -> None:
+):
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(output_file, "w") as h5:
         static = h5.create_group("static")

@@ -56,7 +56,7 @@ class StationaryGeometryModel:
 
     acoustic_parameters: AcousticParameters
 
-    def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet) -> PropagationBounds:
+    def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet):
         """
         Computes the minimum and maximum propagation delay from the local source points to each receiver.
 
@@ -87,7 +87,7 @@ class StationaryGeometryModel:
         source_geometry: SourceGeometry,
         observer_points: Array,
         time: float | None = None,
-    ) -> GeometryBatch:
+    ):
         source = _as_points(source_geometry.points, "source_geometry.points")
         normals = _as_points(source_geometry.normals, "source_geometry.normals")
         area = _as_vector(source_geometry.area, "source_geometry.area")
@@ -107,7 +107,7 @@ class StationaryGeometryModel:
         source_geometry: SourceGeometry,
         observer_points: Array,
         time: float,
-    ) -> GeometryBatch:
+    ):
         """
         Builds the source and receiver geometry for a batch of receivers.
 
@@ -145,7 +145,7 @@ class RotatingReferenceFrameGeometryModel:
     acoustic_parameters: AcousticParameters
     rotating_frame: RotatingFrameConfig
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         self._axis = _unit_vector(np.asarray(self.rotating_frame.rotation_axis, dtype=float), "rotation_axis")
         self._center = np.asarray(self.rotating_frame.rotation_center, dtype=float)
         if self._center.shape != (3,):
@@ -153,7 +153,7 @@ class RotatingReferenceFrameGeometryModel:
         self._omega_vector = float(self.rotating_frame.omega) * self._axis
 
     @property
-    def axis(self) -> Array:
+    def axis(self):
         """
         Unit vector along the rotation axis.
         """
@@ -161,7 +161,7 @@ class RotatingReferenceFrameGeometryModel:
         return self._axis
 
     @property
-    def center(self) -> Array:
+    def center(self):
         """
         Center of the rotation.
         """
@@ -169,14 +169,14 @@ class RotatingReferenceFrameGeometryModel:
         return self._center
 
     @property
-    def omega_vector(self) -> Array:
+    def omega_vector(self):
         """
         Angular velocity omega times the unit vector of the axis.
         """
 
         return self._omega_vector
 
-    def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet) -> PropagationBounds:
+    def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet):
         """
         Computes propagation delay bounds that hold for any rotation angle.
         Without rotation the stationary bounds are used.
@@ -210,7 +210,7 @@ class RotatingReferenceFrameGeometryModel:
 
         return _finalize_bounds(local_min, local_max)
 
-    def rotate_observers_to_body_frame(self, observer_points: Array, time: float) -> Array:
+    def rotate_observers_to_body_frame(self, observer_points: Array, time: float):
         """
         Rotates the receiver positions about the axis into the body frame at a given time.
         """
@@ -221,7 +221,7 @@ class RotatingReferenceFrameGeometryModel:
         shifted = observers - self.center[None, :]
         return self.center[None, :] + shifted @ rotation.T
 
-    def compute_source_kinematics(self, source_geometry: SourceGeometry) -> RotatingSourceKinematics:
+    def compute_source_kinematics(self, source_geometry: SourceGeometry):
         source = _as_points(source_geometry.points, "source_geometry.points")
         normals = _as_points(source_geometry.normals, "source_geometry.normals")
         _validate_source_geometry(source, normals, _as_vector(source_geometry.area, "source_geometry.area"))
@@ -250,7 +250,7 @@ class RotatingReferenceFrameGeometryModel:
         source_geometry: SourceGeometry,
         observer_points: Array,
         time: float,
-    ) -> GeometryBatch:
+    ):
         source = _as_points(source_geometry.points, "source_geometry.points")
         normals = _as_points(source_geometry.normals, "source_geometry.normals")
         area = _as_vector(source_geometry.area, "source_geometry.area")
@@ -270,7 +270,7 @@ class RotatingReferenceFrameGeometryModel:
         source_geometry: SourceGeometry,
         observer_points: Array,
         time: float,
-    ) -> GeometryBatch:
+    ):
         """
         Builds the source and receiver geometry in the body frame at one source time.
         """
@@ -286,7 +286,7 @@ def _build_geometry_batch(
     source_area: Array,
     observer_points: Array,
     time: float | None,
-) -> GeometryBatch:
+):
     r_vec = observer_points[:, None, :] - source_points[None, :, :]
     r_mag = np.linalg.norm(r_vec, axis=2)
     safe_r = np.maximum(r_mag, _EPS)
@@ -306,7 +306,7 @@ def _build_geometry_batch(
     )
 
 
-def rotation_matrix(axis: Array, angle: float) -> Array:
+def rotation_matrix(axis: Array, angle: float):
     """
     Returns the matrix of a rotation by angle about axis, from Rodrigues' formula.
 
@@ -339,28 +339,28 @@ def rotation_matrix(axis: Array, angle: float) -> Array:
     )
 
 
-def _as_points(array: Array, name: str) -> Array:
+def _as_points(array: Array, name: str):
     arr = np.asarray(array, dtype=float)
     if arr.ndim != 2 or arr.shape[1] != 3:
         raise ValueError(f"{name} must have shape (n, 3), got {arr.shape}.")
     return arr
 
 
-def _as_vector(array: Array, name: str) -> Array:
+def _as_vector(array: Array, name: str):
     arr = np.asarray(array, dtype=float)
     if arr.ndim != 1:
         raise ValueError(f"{name} must be 1D, got {arr.shape}.")
     return arr
 
 
-def _validate_source_geometry(points: Array, normals: Array, area: Array) -> None:
+def _validate_source_geometry(points: Array, normals: Array, area: Array):
     if normals.shape != points.shape:
         raise ValueError("source normals must have the same shape as source points.")
     if area.shape[0] != points.shape[0]:
         raise ValueError("source area must have length n_source.")
 
 
-def _unit_vector(vector: Array, name: str) -> Array:
+def _unit_vector(vector: Array, name: str):
     arr = np.asarray(vector, dtype=float)
     if arr.shape != (3,):
         raise ValueError(f"{name} must have length 3.")
@@ -370,14 +370,14 @@ def _unit_vector(vector: Array, name: str) -> Array:
     return arr / norm
 
 
-def _positive_sound_speed(sound_speed: float) -> float:
+def _positive_sound_speed(sound_speed: float):
     c = float(sound_speed)
     if c <= 0.0:
         raise ValueError("acoustic_parameters.sound_speed must be positive.")
     return c
 
 
-def _finalize_bounds(local_min: float, local_max: float) -> PropagationBounds:
+def _finalize_bounds(local_min: float, local_max: float):
     if not np.isfinite(local_min):
         return PropagationBounds(t_min_delay=float("inf"), t_max_delay=0.0)
     if local_max < local_min:

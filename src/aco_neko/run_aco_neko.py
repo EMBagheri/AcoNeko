@@ -12,7 +12,7 @@ from .pipeline import AcousticPipelineFactory
 _DESCRIPTION = "Run aco_neko from a YAML configuration file."
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser():
     """
     Builds the parser of the solver command line.
     """
@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None):
     """
     Runs the operation named by the first argument, or the solver for a YAML file.
     """
@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
 
-def _print_root(message: str, *, file=None) -> None:
+def _print_root(message: str, *, file=None):
     """
     Prints a message on rank 0 only.
     """
@@ -88,7 +88,7 @@ def _print_root(message: str, *, file=None) -> None:
         print(message, file=file, flush=True)
 
 
-def _rank_or_zero() -> int:
+def _rank_or_zero():
     """
     Returns the MPI rank of this process, or 0 without MPI.
     """
@@ -103,7 +103,7 @@ def _rank_or_zero() -> int:
     return 0
 
 
-def _abort_mpi_if_needed() -> None:
+def _abort_mpi_if_needed():
     """
     Aborts all ranks after an error in a run with more than one rank.
     """

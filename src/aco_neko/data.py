@@ -57,7 +57,7 @@ class Adios2SourceConfig:
     io_name: str = "curle_insitu_io"
     stream_name: str = "CurleStream"
     engine: str = "sst"
-    data_transport: str | None = "wan"
+    data_transport: str | None = None
     open_timeout_secs: float = 5.0
     static_step_index: int = 0
 
@@ -206,11 +206,11 @@ class SourceLayout:
     local_count: int
 
     @property
-    def local_stop(self) -> int:
+    def local_stop(self):
         return self.local_start + self.local_count
 
     @property
-    def local_slice(self) -> slice:
+    def local_slice(self):
         return slice(self.local_start, self.local_stop)
 
 
@@ -263,7 +263,7 @@ class ReceiverSet:
     topology: Array | None = None
 
     @property
-    def count(self) -> int:
+    def count(self):
         return int(self.points.shape[0])
 
 

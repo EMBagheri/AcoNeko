@@ -16,11 +16,11 @@ class ProgressReporter:
     _last_print: float = field(default=0.0, init=False)
     _start_time: float = field(default_factory=time.time, init=False)
 
-    def reset(self) -> None:
+    def reset(self):
         self._start_time = time.time()
         self._last_print = 0.0
 
-    def offline_progress(self, completed: int, total: int, message: str = "") -> None:
+    def offline_progress(self, completed: int, total: int, message: str = ""):
         """
         Prints the share of finished steps of an offline run and the elapsed time.
         """
@@ -40,7 +40,7 @@ class ProgressReporter:
             flush=True,
         )
 
-    def stream_event(self, message: str, *, force: bool = False) -> None:
+    def stream_event(self, message: str, *, force: bool = False):
         """
         Prints a message of the streaming solver with the elapsed time.
         """
@@ -50,29 +50,29 @@ class ProgressReporter:
         elapsed = _format_seconds(time.time() - self._start_time)
         print(f"[aco_neko] {message} | elapsed {elapsed}", flush=True)
 
-    def received_step(self, *, write_step: int, time_value: float, dt: float) -> None:
+    def received_step(self, *, write_step: int, time_value: float, dt: float):
         self.stream_event(
             f"received write_step={write_step}, t={time_value:.6e}, dt={dt:.6e}"
         )
 
-    def processed_step(self, *, output_step: int, time_value: float) -> None:
+    def processed_step(self, *, output_step: int, time_value: float):
         self.stream_event(
             f"processed output_step={output_step}, t_star={time_value:.6e}"
         )
 
-    def flushed(self, output_file: str) -> None:
+    def flushed(self, output_file: str):
         self.stream_event(f"flushed {output_file}", force=True)
 
-    def done(self, message: str = "done") -> None:
+    def done(self, message: str = "done"):
         if not self._enabled():
             return
         elapsed = _format_seconds(time.time() - self._start_time)
         print(f"[aco_neko] {message} | elapsed {elapsed}", flush=True)
 
-    def _enabled(self) -> bool:
+    def _enabled(self):
         return bool(self.config.display.show_progress)
 
-    def _should_print_now(self, *, force: bool = False) -> bool:
+    def _should_print_now(self, *, force: bool = False):
         if force:
             self._last_print = time.time()
             return True
@@ -85,7 +85,7 @@ class ProgressReporter:
         return False
 
 
-def _format_seconds(seconds: float) -> str:
+def _format_seconds(seconds: float):
     """
     Formats the elapsed time in hours, minutes and seconds.
     """

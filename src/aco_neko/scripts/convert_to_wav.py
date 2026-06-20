@@ -17,7 +17,7 @@ except ImportError:
     from .npz_signal import load_npz_signal
 
 
-def load_mat_signal(file_path: str | Path, column: int = 0) -> tuple[np.ndarray, np.ndarray]:
+def load_mat_signal(file_path: str | Path, column: int = 0):
     """
     Loads t and one column of p from a MAT file.
     """
@@ -39,7 +39,7 @@ def load_mat_signal(file_path: str | Path, column: int = 0) -> tuple[np.ndarray,
     return time, signal
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(description="Convert MAT/NPZ pressure signal to WAV.")
     parser.add_argument("file", help="Input .mat or .npz file")
     # optional amplitude scaling factor

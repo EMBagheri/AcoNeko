@@ -22,7 +22,7 @@ class TimingRecord:
     count: int = 0
 
     @property
-    def average(self) -> float:
+    def average(self):
         return self.inclusive / self.count if self.count else 0.0
 
 
@@ -44,7 +44,7 @@ class TimeProfiler:
     _stack: list[_ActiveSection] = field(default_factory=list)
 
     @contextmanager
-    def section(self, name: str) -> Iterator[None]:
+    def section(self, name: str):
         """
         Times one named block.
         """
@@ -71,7 +71,7 @@ class TimeProfiler:
             if self._stack:
                 self._stack[-1].child_time += elapsed
 
-    def snapshot(self) -> dict[str, tuple[float, float, int]]:
+    def snapshot(self):
         """
         Totals of each section on this rank.
         """
@@ -81,7 +81,7 @@ class TimeProfiler:
             for name, record in self.records.items()
         }
 
-    def print_report(self, mpi_context, *, print_rank: int = 0) -> None:
+    def print_report(self, mpi_context, *, print_rank: int = 0):
         """
         Prints the times of each section over all ranks on print_rank.
         """

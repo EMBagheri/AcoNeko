@@ -79,10 +79,10 @@ class ConfigLoader:
         self.config_file = Path(config_file)
 
     @classmethod
-    def load(cls, config_file: str | Path) -> AcoNekoConfig:
+    def load(cls, config_file: str | Path):
         return cls(config_file).read()
 
-    def read(self) -> AcoNekoConfig:
+    def read(self):
         """
         Reads the sections of the YAML file and checks the rules between them.
         """
@@ -118,12 +118,12 @@ class ConfigLoader:
         self._validate_cross_section_rules(config)
         return config
 
-    def _reject_unknown_top_level(self, raw: dict[str, Any]) -> None:
+    def _reject_unknown_top_level(self, raw: dict[str, Any]):
         unknown = sorted(set(raw) - _ALLOWED_TOP_LEVEL)
         if unknown:
             raise ConfigError(f"Unknown top-level config section(s): {unknown}")
 
-    def _reject_legacy_keys(self, raw: Any, path: str = "") -> None:
+    def _reject_legacy_keys(self, raw: Any, path: str = ""):
         if isinstance(raw, dict):
             for key, value in raw.items():
                 key_path = f"{path}.{key}" if path else str(key)
@@ -137,7 +137,7 @@ class ConfigLoader:
             for i, value in enumerate(raw):
                 self._reject_legacy_keys(value, f"{path}[{i}]")
 
-    def _reject_removed_options(self, raw: dict[str, Any]) -> None:
+    def _reject_removed_options(self, raw: dict[str, Any]):
         if "temporal_scheme" in raw:
             raise ConfigError("Do not use a temporal_scheme section.")
         if raw.get("simulation", {}).get("fixed_dt") is not None:
@@ -147,12 +147,12 @@ class ConfigLoader:
         if raw.get("display", {}).get("mode") is not None:
             raise ConfigError("Do not set display.mode.")
 
-    def _parse_simulation(self, raw: dict[str, Any]) -> SimulationConfig:
+    def _parse_simulation(self, raw: dict[str, Any]):
         run_mode = str(raw.get("run_mode", "offline")).lower()
         _ensure_choice("simulation.run_mode", run_mode, {"offline", "online"})
         return SimulationConfig(run_mode=run_mode)
 
-    def _parse_source(self, raw: dict[str, Any]) -> SourceConfig:
+    def _parse_source(self, raw: dict[str, Any]):
         mode = str(_required_value(raw, "mode", "source")).lower()
         _ensure_choice("source.mode", mode, {"hdf5_batch", "adios2_stream"})
 
@@ -165,7 +165,7 @@ class ConfigLoader:
 
         return SourceConfig(mode=mode, hdf5=hdf5, adios2=adios2)
 
-    def _parse_hdf5_source(self, raw: dict[str, Any]) -> Hdf5SourceConfig:
+    def _parse_hdf5_source(self, raw: dict[str, Any]):
         source_file = Path(_required_value(raw, "source_file", "source.hdf5"))
         start_step = int(raw.get("start_step", 1))
         end_step_raw = raw.get("end_step", None)
@@ -202,13 +202,15 @@ class ConfigLoader:
             time_interpolation=time_interpolation,
         )
 
-    def _parse_adios2_source(self, raw: dict[str, Any]) -> Adios2SourceConfig:
+    def _parse_adios2_source(self, raw: dict[str, Any]):
         engine = str(raw.get("engine", "sst")).lower()
         if engine != "sst":
             raise ConfigError("Only source.adios2.engine='sst' is supported in v1.")
-        data_transport = raw.get("data_transport", "wan")
+        data_transport = raw.get("data_transport", None)
         if data_transport is not None:
-            data_transport = str(data_transport).lower()
+            data_transport = str(data_transport).strip()
+            if not data_transport:
+                data_transport = None
         return Adios2SourceConfig(
             io_name=str(raw.get("io_name", "curle_insitu_io")),
             stream_name=str(raw.get("stream_name", "CurleStream")),
@@ -218,13 +220,13 @@ class ConfigLoader:
             static_step_index=int(raw.get("static_step_index", 0)),
         )
 
-    def _parse_source_region(self, raw: dict[str, Any]) -> SourceRegionConfig:
+    def _parse_source_region(self, raw: dict[str, Any]):
         return SourceRegionConfig(
             min_corner=_parse_optional_vector3(raw.get("min_corner"), (-np.inf, -np.inf, -np.inf), "source_region.min_corner"),
             max_corner=_parse_optional_vector3(raw.get("max_corner"), (np.inf, np.inf, np.inf), "source_region.max_corner"),
         )
 
-    def _parse_acoustic_parameters(self, raw: dict[str, Any]) -> AcousticParameters:
+    def _parse_acoustic_parameters(self, raw: dict[str, Any]):
         return AcousticParameters(
             sound_speed=float(_required_value(raw, "sound_speed", "acoustic_parameters")),
             length_scale=float(raw.get("length_scale", 1.0)),
@@ -232,12 +234,12 @@ class ConfigLoader:
             density_scale=float(raw.get("density_scale", 1.0)),
         )
 
-    def _parse_acoustic_analogy(self, raw: dict[str, Any]) -> AcousticAnalogyConfig:
+    def _parse_acoustic_analogy(self, raw: dict[str, Any]):
         model = str(raw.get("model", "curle")).lower()
         _ensure_choice("acoustic_analogy.model", model, {"curle", "fwh"})
         return AcousticAnalogyConfig(model=model)
 
-    def _parse_rotating_frame(self, raw: dict[str, Any]) -> RotatingFrameConfig:
+    def _parse_rotating_frame(self, raw: dict[str, Any]):
         enabled = bool(raw.get("enabled", False))
         return RotatingFrameConfig(
             enabled=enabled,
@@ -247,7 +249,7 @@ class ConfigLoader:
             thickness_noise=bool(raw.get("thickness_noise", False)),
         )
 
-    def _parse_streaming(self, raw: dict[str, Any]) -> StreamingConfig:
+    def _parse_streaming(self, raw: dict[str, Any]):
         timestep_batch_size = int(raw.get("timestep_batch_size", 2))
         observer_batch_size_raw = raw.get("observer_batch_size", None)
         observer_batch_size = None if observer_batch_size_raw is None else int(observer_batch_size_raw)
@@ -260,7 +262,7 @@ class ConfigLoader:
             observer_batch_size=observer_batch_size,
         )
 
-    def _parse_parallel(self, raw: dict[str, Any]) -> ParallelConfig:
+    def _parse_parallel(self, raw: dict[str, Any]):
         decomposition = str(raw.get("decomposition", "source")).lower()
         if decomposition != "source":
             raise ConfigError("Only parallel.decomposition='source' is supported in v1.")
@@ -269,7 +271,7 @@ class ConfigLoader:
             parallel_io=bool(raw.get("parallel_io", False)),
         )
 
-    def _parse_receiver(self, raw: dict[str, Any]) -> ReceiverConfig:
+    def _parse_receiver(self, raw: dict[str, Any]):
         receiver_type = str(_required_value(raw, "type", "receiver")).lower()
         _ensure_choice("receiver.type", receiver_type, {"point", "mic_array"})
 
@@ -308,7 +310,7 @@ class ConfigLoader:
             ),
         )
 
-    def _parse_output(self, raw: dict[str, Any]) -> OutputConfig:
+    def _parse_output(self, raw: dict[str, Any]):
         output_format = str(_required_value(raw, "format", "output")).lower()
         _ensure_choice("output.format", output_format, {"npz", "hdf5"})
         update_raw = raw.get("update", {})
@@ -329,17 +331,17 @@ class ConfigLoader:
             update=update,
         )
 
-    def _parse_display(self, raw: dict[str, Any]) -> DisplayConfig:
+    def _parse_display(self, raw: dict[str, Any]):
         return DisplayConfig(
             show_progress=bool(raw.get("show_progress", True)),
             refresh_interval=float(raw.get("refresh_interval", 1.0)),
             print_rank=int(raw.get("print_rank", 0)),
         )
 
-    def _parse_profiling(self, raw: dict[str, Any]) -> ProfilingConfig:
+    def _parse_profiling(self, raw: dict[str, Any]):
         return ProfilingConfig(enabled=bool(raw.get("enabled", False)))
 
-    def _validate_cross_section_rules(self, config: AcoNekoConfig) -> None:
+    def _validate_cross_section_rules(self, config: AcoNekoConfig):
         if config.source.mode == "hdf5_batch" and config.simulation.run_mode != "offline":
             raise ConfigError("source.mode='hdf5_batch' requires simulation.run_mode='offline'.")
         if config.source.mode == "adios2_stream" and config.simulation.run_mode != "online":
@@ -359,7 +361,7 @@ class ConfigLoader:
             raise ConfigError("parallel.parallel_io=true is only valid for HDF5 output.")
 
 
-def _required_section(raw: dict[str, Any], key: str, parent: str | None = None) -> dict[str, Any]:
+def _required_section(raw: dict[str, Any], key: str, parent: str | None = None):
     label = f"{parent}.{key}" if parent else key
     value = raw.get(key, None)
     if value is None:
@@ -369,22 +371,22 @@ def _required_section(raw: dict[str, Any], key: str, parent: str | None = None) 
     return value
 
 
-def _required_value(raw: dict[str, Any], key: str, parent: str) -> Any:
+def _required_value(raw: dict[str, Any], key: str, parent: str):
     if key not in raw or raw[key] is None:
         raise ConfigError(f"Missing required value '{parent}.{key}'.")
     return raw[key]
 
 
-def _ensure_choice(name: str, value: str, allowed: set[str]) -> None:
+def _ensure_choice(name: str, value: str, allowed: set[str]):
     if value not in allowed:
         raise ConfigError(f"{name} must be one of {sorted(allowed)}, got '{value}'.")
 
 
-def _optional_float(value: Any) -> float | None:
+def _optional_float(value: Any):
     return None if value is None else float(value)
 
 
-def _parse_optional_vector3(value: Any, default: tuple[float, float, float] | None, name: str) -> tuple[float, float, float]:
+def _parse_optional_vector3(value: Any, default: tuple[float, float, float] | None, name: str):
     if value is None:
         if default is None:
             raise ConfigError(f"{name} is required.")
@@ -394,7 +396,7 @@ def _parse_optional_vector3(value: Any, default: tuple[float, float, float] | No
     return (float(value[0]), float(value[1]), float(value[2]))
 
 
-def _parse_receiver_coords(value: Any) -> tuple[tuple[float, float, float], ...]:
+def _parse_receiver_coords(value: Any):
     if not isinstance(value, (list, tuple)) or len(value) == 0:
         raise ConfigError("receiver.point.receiver_coords must be a non-empty list of [x, y, z].")
     return tuple(_parse_optional_vector3(item, None, "receiver.point.receiver_coords[]") for item in value)

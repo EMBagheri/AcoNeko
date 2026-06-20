@@ -31,20 +31,20 @@ class AcousticWriter(ABC):
         receivers: ReceiverSet,
         time_values: Array | None = None,
         time_complete: tuple[float, float] | Array | None = None,
-    ) -> None:
+    ):
         raise NotImplementedError
 
     @abstractmethod
-    def write_block(self, block: AcousticBlock) -> None:
+    def write_block(self, block: AcousticBlock):
         raise NotImplementedError
 
-    def flush(self) -> None:
+    def flush(self):
         """
         Flushes buffered data to the output file.
         """
 
     @abstractmethod
-    def close(self) -> None:
+    def close(self):
         raise NotImplementedError
 
 
@@ -69,13 +69,13 @@ class NpzSignalWriter(AcousticWriter):
         receivers: ReceiverSet,
         time_values: Array | None = None,
         time_complete: tuple[float, float] | Array | None = None,
-    ) -> None:
+    ):
         self.n_receivers = int(receivers.count)
         self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
         self.time_complete = _normalize_time_complete(time_complete)
         _ensure_parent(self.config.output.output_file)
 
-    def write_block(self, block: AcousticBlock) -> None:
+    def write_block(self, block: AcousticBlock):
         self._require_open()
         values = _as_1d(block.p_acou, "block.p_acou")
         receiver_slice = _normalize_slice(block.observer_slice, self.n_receivers)
@@ -92,7 +92,7 @@ class NpzSignalWriter(AcousticWriter):
         if self.config.output.update.enabled and _is_flush_step(self._write_count, self.config.output.update.flush_interval_steps):
             self.flush()
 
-    def flush(self) -> None:
+    def flush(self):
         self._require_open()
         output_file = Path(self.config.output.output_file)
         _ensure_parent(output_file)
@@ -105,11 +105,11 @@ class NpzSignalWriter(AcousticWriter):
         else:
             np.savez(output_file, **arrays)
 
-    def close(self) -> None:
+    def close(self):
         if self.n_receivers > 0:
             self.flush()
 
-    def _assign(self, store: dict[int, Array], time_index: int, receiver_slice: slice, values: Array) -> None:
+    def _assign(self, store: dict[int, Array], time_index: int, receiver_slice: slice, values: Array):
         time_index = int(time_index)
         if time_index not in store:
             store[time_index] = np.zeros(self.n_receivers, dtype=float)
@@ -118,7 +118,7 @@ class NpzSignalWriter(AcousticWriter):
             raise ValueError(f"Block length {values.shape[0]} does not match observer slice length {expected}.")
         store[time_index][receiver_slice] = values
 
-    def _build_arrays(self) -> dict[str, Array]:
+    def _build_arrays(self):
         sorted_indices = sorted(self._p_acou)
         if not sorted_indices:
             return {
@@ -138,7 +138,7 @@ class NpzSignalWriter(AcousticWriter):
             "time_complete": _time_complete_array(self.time_complete),
         }
 
-    def _require_open(self) -> None:
+    def _require_open(self):
         if self.n_receivers <= 0:
             raise RuntimeError("NpzSignalWriter.open() must be called before writing.")
 
@@ -163,7 +163,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
         receivers: ReceiverSet,
         time_values: Array | None = None,
         time_complete: tuple[float, float] | Array | None = None,
-    ) -> None:
+    ):
         output_file = Path(self.config.output.output_file)
         _ensure_parent(output_file)
         _archive_existing_run_output(output_file)
@@ -175,7 +175,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
         _ensure_static_structure(self.h5, receivers)
         _write_time_complete_attr(self.h5, self.time_complete)
 
-    def write_block(self, block: AcousticBlock) -> None:
+    def write_block(self, block: AcousticBlock):
         h5 = self._require_file()
         receiver_slice = _normalize_slice(block.observer_slice, self.n_receivers)
         values = _as_1d(block.p_acou, "block.p_acou")
@@ -193,11 +193,11 @@ class Hdf5MicArrayWriter(AcousticWriter):
         self._write_count += 1
         self._maybe_flush_and_update_xdmf()
 
-    def flush(self) -> None:
+    def flush(self):
         if self.h5 is not None:
             self.h5.flush()
 
-    def close(self) -> None:
+    def close(self):
         if self.h5 is not None:
             self.flush()
             if self.config.output.write_xdmf:
@@ -205,7 +205,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
             self.h5.close()
             self.h5 = None
 
-    def _dt_for_step(self, time_index: int, time_value: float) -> float:
+    def _dt_for_step(self, time_index: int, time_value: float):
         previous_index = int(time_index) - 1
         previous_step = _hdf5_step_number(previous_index)
         # DT from the previous written timestep or from time_values, else 0
@@ -216,7 +216,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
             return float(self.time_values[int(time_index)] - self.time_values[int(time_index) - 1])
         return 0.0
 
-    def _maybe_flush_and_update_xdmf(self) -> None:
+    def _maybe_flush_and_update_xdmf(self):
         if not self.config.output.update.enabled:
             return
         if _is_flush_step(self._write_count, self.config.output.update.flush_interval_steps):
@@ -224,7 +224,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
         if self.config.output.write_xdmf and _is_flush_step(self._write_count, self.config.output.update.xdmf_update_interval_steps):
             self._write_xdmf()
 
-    def _write_xdmf(self) -> None:
+    def _write_xdmf(self):
         if self.topology_shape is None:
             return
         # XDMF points to the partial HDF5 file until the final call
@@ -235,7 +235,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
             timesteps=self.written_times,
         )
 
-    def _require_file(self) -> h5py.File:
+    def _require_file(self):
         if self.h5 is None:
             raise RuntimeError("Hdf5MicArrayWriter.open() must be called before writing.")
         return self.h5
@@ -262,7 +262,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         receivers: ReceiverSet,
         time_values: Array | None = None,
         time_complete: tuple[float, float] | Array | None = None,
-    ) -> None:
+    ):
         if not h5py.get_config().mpi:
             raise RuntimeError("parallel_io=true requires h5py built with MPI support.")
         output_file = Path(self.config.output.output_file)
@@ -279,7 +279,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         _write_time_complete_attr(self.h5, self.time_complete)
         self.mpi_context.barrier()
 
-    def write_block(self, block: AcousticBlock) -> None:
+    def write_block(self, block: AcousticBlock):
         h5 = self._require_file()
         receiver_slice = _normalize_slice(block.observer_slice, self.n_receivers)
         values = _as_1d(block.p_acou, "block.p_acou")
@@ -303,12 +303,12 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         self._write_count += 1
         self._maybe_flush_and_update_xdmf()
 
-    def flush(self) -> None:
+    def flush(self):
         if self.h5 is not None:
             self.h5.flush()
             self.mpi_context.barrier()
 
-    def close(self) -> None:
+    def close(self):
         if self.h5 is not None:
             self.flush()
             if self.config.output.write_xdmf and self.mpi_context.is_root:
@@ -317,7 +317,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             self.h5.close()
             self.h5 = None
 
-    def _dt_for_step(self, time_index: int, time_value: float) -> float:
+    def _dt_for_step(self, time_index: int, time_value: float):
         previous_index = int(time_index) - 1
         previous_step = _hdf5_step_number(previous_index)
         if previous_step in self.written_times:
@@ -326,7 +326,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             return float(self.time_values[int(time_index)] - self.time_values[int(time_index) - 1])
         return 0.0
 
-    def _maybe_flush_and_update_xdmf(self) -> None:
+    def _maybe_flush_and_update_xdmf(self):
         if not self.config.output.update.enabled:
             return
         if _is_flush_step(self._write_count, self.config.output.update.flush_interval_steps):
@@ -339,7 +339,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             self._write_xdmf()
         self.mpi_context.barrier()
 
-    def _write_xdmf(self) -> None:
+    def _write_xdmf(self):
         if self.topology_shape is None:
             return
         # XDMF reference as in Hdf5MicArrayWriter._write_xdmf
@@ -350,14 +350,14 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             timesteps=self.written_times,
         )
 
-    def _require_file(self) -> h5py.File:
+    def _require_file(self):
         if self.h5 is None:
             raise RuntimeError("ParallelHdf5MicArrayWriter.open() must be called before writing.")
         return self.h5
 
 
 
-def _archive_existing_run_output(output_file: str | Path) -> None:
+def _archive_existing_run_output(output_file: str | Path):
     output_path = Path(output_file)
     xdmf_path = output_path.with_suffix(".xdmf")
     if not output_path.exists() and not xdmf_path.exists():
@@ -372,7 +372,7 @@ def _archive_existing_run_output(output_file: str | Path) -> None:
         print(f"[aco_neko] archived existing output {xdmf_path} as {xdmf_archive}")
 
 
-def _next_archive_pair(output_path: Path, xdmf_path: Path) -> tuple[Path, Path]:
+def _next_archive_pair(output_path: Path, xdmf_path: Path):
     index = 1
     while True:
         output_archive = output_path.with_name(f"{output_path.stem}_{index}{output_path.suffix}")
@@ -382,7 +382,7 @@ def _next_archive_pair(output_path: Path, xdmf_path: Path) -> tuple[Path, Path]:
         index += 1
 
 
-def _normalize_time_complete(time_complete: tuple[float, float] | Array | None) -> Array | None:
+def _normalize_time_complete(time_complete: tuple[float, float] | Array | None):
     if time_complete is None:
         return None
     arr = np.asarray(time_complete, dtype=float).reshape(-1)
@@ -391,34 +391,34 @@ def _normalize_time_complete(time_complete: tuple[float, float] | Array | None) 
     return arr
 
 
-def _time_complete_array(time_complete: Array | None) -> Array:
+def _time_complete_array(time_complete: Array | None):
     if time_complete is None:
         return np.array([np.nan, np.nan], dtype=float)
     return np.asarray(time_complete, dtype=float)
 
 
-def _write_time_complete_attr(h5: h5py.File, time_complete: Array | None) -> None:
+def _write_time_complete_attr(h5: h5py.File, time_complete: Array | None):
     h5.attrs["time_complete"] = _time_complete_array(time_complete)
 
 
-def _ensure_parent(path: str | Path) -> None:
+def _ensure_parent(path: str | Path):
     Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
 
 
-def _ensure_static_structure(h5: h5py.File, receivers: ReceiverSet) -> None:
+def _ensure_static_structure(h5: h5py.File, receivers: ReceiverSet):
     static = h5.require_group("static")
     _replace_dataset(static, "points", np.asarray(receivers.points, dtype=np.float32))
     if receivers.topology is not None:
         _replace_dataset(static, "topology", np.asarray(receivers.topology, dtype=np.int64))
 
 
-def _replace_dataset(group: h5py.Group, name: str, data: Array) -> None:
+def _replace_dataset(group: h5py.Group, name: str, data: Array):
     if name in group:
         del group[name]
     group.create_dataset(name, data=data)
 
 
-def _require_p_acou_dataset(group: h5py.Group, n_receivers: int) -> h5py.Dataset:
+def _require_p_acou_dataset(group: h5py.Group, n_receivers: int):
     if "p_acou" in group:
         dset = group["p_acou"]
         if dset.shape != (n_receivers,):
@@ -427,14 +427,14 @@ def _require_p_acou_dataset(group: h5py.Group, n_receivers: int) -> h5py.Dataset
     return group.create_dataset("p_acou", shape=(n_receivers,), dtype="f4")
 
 
-def _as_1d(array: Array, name: str) -> Array:
+def _as_1d(array: Array, name: str):
     arr = np.asarray(array, dtype=float)
     if arr.ndim != 1:
         raise ValueError(f"{name} must be 1D, got shape {arr.shape}.")
     return arr
 
 
-def _normalize_slice(receiver_slice: slice, n_receivers: int) -> slice:
+def _normalize_slice(receiver_slice: slice, n_receivers: int):
     start = 0 if receiver_slice.start is None else int(receiver_slice.start)
     stop = n_receivers if receiver_slice.stop is None else int(receiver_slice.stop)
     if start < 0 or stop < start or stop > n_receivers:
@@ -442,17 +442,17 @@ def _normalize_slice(receiver_slice: slice, n_receivers: int) -> slice:
     return slice(start, stop)
 
 
-def _hdf5_step_number(time_index: int) -> int:
+def _hdf5_step_number(time_index: int):
     index = int(time_index)
     return index + 1 if index >= 0 else index
 
 
-def _time_from_vector(time_values: Array | None, time_index: int) -> float:
+def _time_from_vector(time_values: Array | None, time_index: int):
     if time_values is not None and 0 <= int(time_index) < len(time_values):
         return float(time_values[int(time_index)])
     return float(time_index)
 
 
-def _is_flush_step(write_count: int, interval: int) -> bool:
+def _is_flush_step(write_count: int, interval: int):
     interval = max(1, int(interval))
     return int(write_count) % interval == 0

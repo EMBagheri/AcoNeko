@@ -33,7 +33,7 @@ class AcousticAnalogy(ABC):
         time_value: float,
         geometry_model: Any,
         temporal_scheme: Any,
-    ) -> AcousticBlock:
+    ):
         raise NotImplementedError
 
 
@@ -54,15 +54,15 @@ class StationaryCurleDepositMap:
     base_group_starts: Array
 
     @property
-    def n_entries(self) -> int:
+    def n_entries(self):
         return int(self.source_index_sorted.size)
 
     @property
-    def n_groups(self) -> int:
+    def n_groups(self):
         return int(self.unique_receiver_index.size)
 
     @property
-    def n_base_groups(self) -> int:
+    def n_base_groups(self):
         return int(self.unique_base_index.size)
 
 
@@ -93,15 +93,15 @@ class RotatingStepPairDepositMap:
     occupied_time_offsets: Array
 
     @property
-    def n_entries(self) -> int:
+    def n_entries(self):
         return int(self.flat_index.size)
 
     @property
-    def n_groups(self) -> int:
+    def n_groups(self):
         return int(self.bin_index.size)
 
     @property
-    def n_time_groups(self) -> int:
+    def n_time_groups(self):
         return int(self.occupied_time_offsets.size)
 
 
@@ -146,7 +146,7 @@ class CurleAnalogy(AcousticAnalogy):
 
     config: AcoNekoConfig
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}
         self._curle_step_state_cache: dict[int, CurleStepState] = {}
 
@@ -161,7 +161,7 @@ class CurleAnalogy(AcousticAnalogy):
         time_value: float,
         geometry_model: Any,
         temporal_scheme: Any,
-    ) -> AcousticBlock:
+    ):
         geom = geometry_model.compute_geometry_at_time(
             source_geometry=source_geometry,
             observer_points=receiver_points,
@@ -205,7 +205,7 @@ class CurleAnalogy(AcousticAnalogy):
         temporal_scheme: Any,
         output_index_min: int = 0,
         output_index_max: int | None = None,
-    ) -> list[AcousticBlock]:
+    ):
         """
         Deposits the loading of one pair of source steps on the output time grid.
         Returns one block for each grid index it reaches.
@@ -300,7 +300,7 @@ class CurleAnalogy(AcousticAnalogy):
         self,
         deposit_map: StationaryCurleDepositMap,
         source_step: SourceStep,
-    ) -> CurleStepState:
+    ):
         key = id(deposit_map)
         cached = self._curle_step_state_cache.get(key)
         if cached is not None and np.isclose(cached.time, float(source_step.time), rtol=1.0e-12, atol=1.0e-14):
@@ -315,7 +315,7 @@ class CurleAnalogy(AcousticAnalogy):
         self,
         deposit_map: StationaryCurleDepositMap,
         source_step: SourceStep,
-    ) -> CurleStepState:
+    ):
         with _profile_section(self, "curle.compute_step_state"):
             source_indices = deposit_map.source_index_sorted
             p = np.asarray(source_step.p, dtype=float)[source_indices]
@@ -332,7 +332,7 @@ class CurleAnalogy(AcousticAnalogy):
         observer_slice: slice,
         geometry_model: Any,
         temporal_scheme: Any,
-    ) -> StationaryCurleDepositMap:
+    ):
         if temporal_scheme.dt_effective is None:
             raise RuntimeError("Temporal scheme must be initialized before building the stationary Curle deposit map.")
         if temporal_scheme.tau.size < 1:
@@ -454,7 +454,7 @@ class CurleAnalogy(AcousticAnalogy):
         return deposit_map
 
     @staticmethod
-    def _source_pair_index(step_pair: SourceStepPair, temporal_scheme: Any) -> int:
+    def _source_pair_index(step_pair: SourceStepPair, temporal_scheme: Any):
         if temporal_scheme.dt_effective is None:
             raise RuntimeError("Temporal scheme has not been initialized with dt.")
         if temporal_scheme.tau.size < 1:
@@ -467,15 +467,15 @@ class CurleAnalogy(AcousticAnalogy):
         return pair_index
 
     @property
-    def sound_speed(self) -> float:
+    def sound_speed(self):
         return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
 
     @property
-    def pressure_scale(self) -> float:
+    def pressure_scale(self):
         params = self.config.acoustic_parameters
         return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
 
-    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep) -> Array:
+    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep):
         r_mag = _safe_distance(geometry.r_mag)
         cos_theta = _cos_theta_with_unit_normals(geometry)
         p = _source_row(source_step.p, geometry)
@@ -495,7 +495,7 @@ class FwhAnalogy(AcousticAnalogy):
 
     config: AcoNekoConfig
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}
         self._fwh_step_state_cache: dict[tuple, FwhStepState] = {}
         self._fwh_kinematics_cache: dict[tuple, dict[str, Array]] = {}
@@ -511,7 +511,7 @@ class FwhAnalogy(AcousticAnalogy):
         time_value: float,
         geometry_model: RotatingReferenceFrameGeometryModel,
         temporal_scheme: Any,
-    ) -> AcousticBlock:
+    ):
         if not isinstance(geometry_model, RotatingReferenceFrameGeometryModel):
             raise TypeError("FwhAnalogy requires RotatingReferenceFrameGeometryModel.")
 
@@ -580,7 +580,7 @@ class FwhAnalogy(AcousticAnalogy):
         temporal_scheme: Any,
         output_index_min: int = 0,
         output_index_max: int | None = None,
-    ) -> list[AcousticBlock]:
+    ):
         """
         Spreads the loading and thickness of one step pair over the grid indices between their advanced times.
         """
@@ -665,7 +665,7 @@ class FwhAnalogy(AcousticAnalogy):
         receiver_points: Array,
         observer_slice: slice,
         geometry_model: RotatingReferenceFrameGeometryModel,
-    ) -> tuple:
+    ):
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         return (
@@ -686,7 +686,7 @@ class FwhAnalogy(AcousticAnalogy):
         receiver_points: Array,
         observer_slice: slice,
         geometry_model: RotatingReferenceFrameGeometryModel,
-    ) -> FwhStepState:
+    ):
         key = self._fwh_step_state_cache_key(
             source_geometry=source_geometry,
             receiver_points=receiver_points,
@@ -716,7 +716,7 @@ class FwhAnalogy(AcousticAnalogy):
         observer_slice: slice,
         geometry_model: RotatingReferenceFrameGeometryModel,
         state: FwhStepState,
-    ) -> None:
+    ):
         key = self._fwh_step_state_cache_key(
             source_geometry=source_geometry,
             receiver_points=receiver_points,
@@ -731,7 +731,7 @@ class FwhAnalogy(AcousticAnalogy):
         self,
         source_geometry: SourceGeometry,
         geometry_model: RotatingReferenceFrameGeometryModel,
-    ) -> dict[str, Array]:
+    ):
         key = (id(source_geometry), id(geometry_model), float(self.sound_speed))
         cached = self._fwh_kinematics_cache.get(key)
         if cached is not None:
@@ -748,7 +748,7 @@ class FwhAnalogy(AcousticAnalogy):
         source_step: SourceStep,
         receiver_points: Array,
         geometry_model: RotatingReferenceFrameGeometryModel,
-    ) -> FwhStepState:
+    ):
         """
         Computes t_adv, loading and thickness of one source step.
         Factors stored for this phase of the revolution are reused.
@@ -794,7 +794,7 @@ class FwhAnalogy(AcousticAnalogy):
         temporal_scheme: Any,
         output_index_min: int = 0,
         output_index_max: int | None = None,
-    ) -> RotatingStepPairDepositMap:
+    ):
         """
         Grid indices and weights of each segment between t_adv of the previous and the current step.
         """
@@ -939,7 +939,7 @@ class FwhAnalogy(AcousticAnalogy):
         current_loading: Array,
         previous_thickness: Array | None = None,
         current_thickness: Array | None = None,
-    ) -> tuple[dict[int, Array], dict[int, Array]]:
+    ):
         """
         Sums the interpolated loading and thickness into bins of grid index and receiver.
         """
@@ -985,7 +985,7 @@ class FwhAnalogy(AcousticAnalogy):
     def _rotating_reduced_to_deposit_dict(
         deposit_map: RotatingStepPairDepositMap,
         reduced: Array,
-    ) -> dict[int, Array]:
+    ):
         deposits: dict[int, Array] = {}
         for time_offset in deposit_map.occupied_time_offsets:
             offset = int(time_offset)
@@ -998,7 +998,7 @@ class FwhAnalogy(AcousticAnalogy):
         deposit_map: RotatingStepPairDepositMap,
         previous_values: Array,
         current_values: Array,
-    ) -> dict[int, Array]:
+    ):
         previous_values = np.asarray(previous_values, dtype=float)
         current_values = np.asarray(current_values, dtype=float)
         if previous_values.shape != current_values.shape:
@@ -1025,15 +1025,15 @@ class FwhAnalogy(AcousticAnalogy):
         return deposits
 
     @property
-    def sound_speed(self) -> float:
+    def sound_speed(self):
         return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
 
     @property
-    def pressure_scale(self) -> float:
+    def pressure_scale(self):
         params = self.config.acoustic_parameters
         return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
 
-    def _fwh_common_factors(self, geometry: GeometryBatch, kin: dict[str, Array]) -> FwhCommonFactors:
+    def _fwh_common_factors(self, geometry: GeometryBatch, kin: dict[str, Array]):
         r_mag = _safe_distance(geometry.r_mag)
         r2 = r_mag * r_mag
         cos_theta = _cos_theta_with_unit_normals(geometry)
@@ -1058,7 +1058,7 @@ class FwhAnalogy(AcousticAnalogy):
             vdotn=kin["normal_velocity_dot"][None, :],
         )
 
-    def _loading_integrand_from_factors(self, factors: FwhCommonFactors, source_step: SourceStep) -> Array:
+    def _loading_integrand_from_factors(self, factors: FwhCommonFactors, source_step: SourceStep):
         """
         Farassat 1A loading integrand with the rotation of the surface normals.
         """
@@ -1074,7 +1074,7 @@ class FwhAnalogy(AcousticAnalogy):
         term4 = ((factors.mr - factors.m2) * p * factors.cos_theta) / (factors.r2 * factors.den3)
         return (term1 + term2 + term3 + term4) * factors.area
 
-    def _thickness_integrand_from_factors(self, factors: FwhCommonFactors) -> Array:
+    def _thickness_integrand_from_factors(self, factors: FwhCommonFactors):
         """
         Farassat 1A thickness integrand times the ambient density.
         """
@@ -1084,14 +1084,14 @@ class FwhAnalogy(AcousticAnalogy):
         term3 = (self.sound_speed * factors.vn * (factors.mr - factors.m2)) / (factors.r2 * factors.den3)
         return (term1 + term2 + term3) * factors.area
 
-    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep, kin: dict[str, Array]) -> Array:
+    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep, kin: dict[str, Array]):
         return self._loading_integrand_from_factors(self._fwh_common_factors(geometry, kin), source_step)
 
-    def _thickness_integrand(self, geometry: GeometryBatch, kin: dict[str, Array]) -> Array:
+    def _thickness_integrand(self, geometry: GeometryBatch, kin: dict[str, Array]):
         return self._thickness_integrand_from_factors(self._fwh_common_factors(geometry, kin))
 
 
-def _empty_rotating_deposit_map(n_observers: int) -> RotatingStepPairDepositMap:
+def _empty_rotating_deposit_map(n_observers: int):
     return RotatingStepPairDepositMap(
         n_observers=int(n_observers),
         flat_index=np.empty(0, dtype=np.int64),
@@ -1112,18 +1112,18 @@ def _profile_section(owner: Any, name: str):
 
 
 
-def _positive(value: float, name: str) -> float:
+def _positive(value: float, name: str):
     value = float(value)
     if value <= 0.0:
         raise ValueError(f"{name} must be positive.")
     return value
 
 
-def _safe_distance(r_mag: Array) -> Array:
+def _safe_distance(r_mag: Array):
     return np.maximum(np.asarray(r_mag, dtype=float), _EPS)
 
 
-def _source_row(values: Array, geometry: GeometryBatch) -> Array:
+def _source_row(values: Array, geometry: GeometryBatch):
     values = np.asarray(values, dtype=float)
     n_source = geometry.source_points.shape[0]
     if values.ndim != 1 or values.shape[0] != n_source:
@@ -1131,7 +1131,7 @@ def _source_row(values: Array, geometry: GeometryBatch) -> Array:
     return values[None, :]
 
 
-def _source_row_from_size(values: Array, n_source: int) -> Array:
+def _source_row_from_size(values: Array, n_source: int):
     values = np.asarray(values, dtype=float)
     n_source = int(n_source)
     if values.ndim != 1 or values.shape[0] != n_source:
@@ -1139,7 +1139,7 @@ def _source_row_from_size(values: Array, n_source: int) -> Array:
     return values[None, :]
 
 
-def _unit_normals(source_normals: Array) -> Array:
+def _unit_normals(source_normals: Array):
     normals = np.asarray(source_normals, dtype=float)
     norm = np.linalg.norm(normals, axis=1)
     if np.any(norm <= 0.0):
@@ -1147,7 +1147,7 @@ def _unit_normals(source_normals: Array) -> Array:
     return normals / norm[:, None]
 
 
-def _cos_theta_with_unit_normals(geometry: GeometryBatch) -> Array:
+def _cos_theta_with_unit_normals(geometry: GeometryBatch):
     normal_hat = _unit_normals(geometry.source_normals)
     return np.einsum("osj,sj->os", geometry.r_hat, normal_hat)
 
@@ -1156,7 +1156,7 @@ def _rotating_source_kinematics(
     source_geometry: SourceGeometry,
     geometry_model: RotatingReferenceFrameGeometryModel,
     sound_speed: float,
-) -> dict[str, Array]:
+):
     """
     Velocity, acceleration and Mach number of each source point in a rigid rotation around the axis.
     The surface Mach number must stay below one.
@@ -1182,15 +1182,15 @@ def _rotating_source_kinematics(
     }
 
 
-def _mr(geometry: GeometryBatch, kin: dict[str, Array]) -> Array:
+def _mr(geometry: GeometryBatch, kin: dict[str, Array]):
     return _rhat_dot(geometry, kin["mach"])
 
 
-def _rhat_dot(geometry: GeometryBatch, source_vector: Array) -> Array:
+def _rhat_dot(geometry: GeometryBatch, source_vector: Array):
     return np.einsum("osj,sj->os", geometry.r_hat, np.asarray(source_vector, dtype=float))
 
 
-def _safe_one_minus_mr(mr: Array) -> Array:
+def _safe_one_minus_mr(mr: Array):
     value = 1.0 - np.asarray(mr, dtype=float)
     too_small = np.abs(value) < _DEN_EPS
     if np.any(too_small):

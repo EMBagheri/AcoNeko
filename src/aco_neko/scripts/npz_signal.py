@@ -22,14 +22,14 @@ PRESSURE_KEYS = (
 )
 
 
-def _first_existing_key(data: np.lib.npyio.NpzFile, keys: Iterable[str]) -> str | None:
+def _first_existing_key(data: np.lib.npyio.NpzFile, keys: Iterable[str]):
     for key in keys:
         if key in data.files:
             return key
     return None
 
 
-def load_npz_signal(file_path: str | Path, field: str | None = None, column: int = 0) -> tuple[np.ndarray, np.ndarray, str]:
+def load_npz_signal(file_path: str | Path, field: str | None = None, column: int = 0):
     """
     Loads the time vector and one pressure signal from an NPZ file.
     """
@@ -50,7 +50,7 @@ def load_npz_signal(file_path: str | Path, field: str | None = None, column: int
     return time, signal, pressure_key
 
 
-def select_signal_column(array: np.ndarray, n_time: int, column: int = 0) -> np.ndarray:
+def select_signal_column(array: np.ndarray, n_time: int, column: int = 0):
     """
     Returns one signal of a 1D or multidimensional pressure array.
     """

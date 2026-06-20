@@ -25,12 +25,12 @@ class ReceiverProvider:
 
     config: AcoNekoConfig
 
-    def get_receivers(self) -> ReceiverSet:
+    def get_receivers(self):
 
         return create_receiver_set(self.config.receiver)
 
 
-def create_receiver_set(config: ReceiverConfig) -> ReceiverSet:
+def create_receiver_set(config: ReceiverConfig):
     if config.type == "point":
         return _point_receivers(config)
 
@@ -43,7 +43,7 @@ def create_receiver_set(config: ReceiverConfig) -> ReceiverSet:
     raise ValueError(f"Unsupported receiver configuration: {config}")
 
 
-def observer_batch_slices(n_observers: int, observer_batch_size: int | None) -> list[slice]:
+def observer_batch_slices(n_observers: int, observer_batch_size: int | None):
     """
     Slices of the receivers in batches of observer_batch_size, one slice if it is None.
     """
@@ -66,7 +66,7 @@ def write_receiver_mesh_hdf5(
     receiver_set: ReceiverSet,
     *,
     overwrite: bool = True,
-) -> None:
+):
     output_path = Path(output_file)
     mode = "w" if overwrite else "a"
     with h5py.File(output_path, mode) as h5:
@@ -76,7 +76,7 @@ def write_receiver_mesh_hdf5(
             _replace_dataset(static, "topology", np.asarray(receiver_set.topology))
 
 
-def _point_receivers(config: ReceiverConfig) -> ReceiverSet:
+def _point_receivers(config: ReceiverConfig):
     if config.point is None:
         raise ValueError("receiver.type='point' requires receiver.point.")
 
@@ -84,7 +84,7 @@ def _point_receivers(config: ReceiverConfig) -> ReceiverSet:
     return ReceiverSet(points=points, topology=None)
 
 
-def _mesh_receivers(config: ReceiverConfig) -> ReceiverSet:
+def _mesh_receivers(config: ReceiverConfig):
     if config.from_existing_mesh is None:
         raise ValueError("receiver.method='from_existing_mesh' requires receiver.from_existing_mesh.")
 
@@ -102,7 +102,7 @@ def _mesh_receivers(config: ReceiverConfig) -> ReceiverSet:
     return ReceiverSet(points=points, topology=topology)
 
 
-def _corner_receivers(config: ReceiverConfig) -> ReceiverSet:
+def _corner_receivers(config: ReceiverConfig):
     if config.from_corners is None:
         raise ValueError("receiver.method='from_corners' requires receiver.from_corners.")
 
@@ -117,13 +117,13 @@ def _corner_receivers(config: ReceiverConfig) -> ReceiverSet:
     return ReceiverSet(points=points, topology=topology)
 
 
-def _as_points(value, name: str) -> Array:
+def _as_points(value, name: str):
     points = np.asarray(value, dtype=float)
     _validate_points(points, name)
     return points
 
 
-def _validate_points(points: Array, name: str) -> None:
+def _validate_points(points: Array, name: str):
     if points.ndim != 2 or points.shape[1] != 3:
         raise ValueError(f"{name} must have shape (n, 3), got {points.shape}.")
     if points.shape[0] < 1:
@@ -132,7 +132,7 @@ def _validate_points(points: Array, name: str) -> None:
         raise ValueError(f"{name} contains non-finite coordinates.")
 
 
-def _replace_dataset(group: h5py.Group, name: str, data: Array) -> None:
+def _replace_dataset(group: h5py.Group, name: str, data: Array):
     if name in group:
         del group[name]
     group.create_dataset(name, data=data)

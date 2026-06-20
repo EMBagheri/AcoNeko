@@ -19,7 +19,7 @@ def generate_plane_grid_with_topology(
     corner_2: Iterable[float],
     n_1: int,
     n_2: int,
-) -> tuple[Array, Array]:
+):
     """
     Generates n_1 by n_2 receiver points between two corners in an axis-aligned plane, with their quadrilateral cells.
     """
@@ -64,7 +64,7 @@ def generate_plane_grid_with_topology(
     return points, topology
 
 
-def quadrilateral_topology(n_1: int, n_2: int) -> Array:
+def quadrilateral_topology(n_1: int, n_2: int):
     """
     Four point indices for each cell of an n_1 by n_2 grid.
     """
@@ -84,7 +84,7 @@ def quadrilateral_topology(n_1: int, n_2: int) -> Array:
     return topology
 
 
-def source_region_mask(points: Array, min_corner, max_corner) -> Array:
+def source_region_mask(points: Array, min_corner, max_corner):
     pts = np.asarray(points, dtype=float)
     if pts.ndim != 2 or pts.shape[1] != 3:
         raise ValueError(f"points must have shape (n, 3), got {pts.shape}.")
@@ -101,7 +101,7 @@ def save_receiver_mesh_hdf5(
     topology: Array | None = None,
     *,
     overwrite: bool = True,
-) -> None:
+):
     path = Path(filename)
     if path.parent and str(path.parent) != ".":
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +113,7 @@ def save_receiver_mesh_hdf5(
             _replace_dataset(static, "topology", np.asarray(topology, dtype=np.int64))
 
 
-def load_receiver_mesh_hdf5(filename: str | Path) -> tuple[Array, Array | None]:
+def load_receiver_mesh_hdf5(filename: str | Path):
     with h5py.File(filename, "r") as h5:
         if "static/points" not in h5:
             raise KeyError(f"{filename} is missing /static/points.")
@@ -122,13 +122,13 @@ def load_receiver_mesh_hdf5(filename: str | Path) -> tuple[Array, Array | None]:
     return points, topology
 
 
-def _replace_dataset(group: h5py.Group, name: str, data: Array) -> None:
+def _replace_dataset(group: h5py.Group, name: str, data: Array):
     if name in group:
         del group[name]
     group.create_dataset(name, data=data)
 
 
-def _points_array(value, name: str) -> Array:
+def _points_array(value, name: str):
     arr = np.asarray(value, dtype=float)
     if arr.ndim != 2 or arr.shape[1] != 3:
         raise ValueError(f"{name} must have shape (n, 3), got {arr.shape}.")
@@ -139,7 +139,7 @@ def _points_array(value, name: str) -> Array:
     return arr
 
 
-def _vector3(value, name: str, *, allow_inf: bool = False) -> Array:
+def _vector3(value, name: str, *, allow_inf: bool = False):
     arr = np.asarray(value, dtype=float)
     if arr.shape != (3,):
         raise ValueError(f"{name} must be a vector of length 3, got shape {arr.shape}.")

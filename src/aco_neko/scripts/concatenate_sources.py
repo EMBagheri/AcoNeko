@@ -12,7 +12,7 @@ import h5py
 import yaml
 
 
-def _get_first_time(file_path: str | Path) -> float:
+def _get_first_time(file_path: str | Path):
     with h5py.File(file_path, "r") as h5:
         group = h5.get("timestep_1")
         if group is None:
@@ -20,7 +20,7 @@ def _get_first_time(file_path: str | Path) -> float:
         return float(group.attrs["time"])
 
 
-def _read_config(config_file: str | Path) -> tuple[list[str], str]:
+def _read_config(config_file: str | Path):
     """
     Reads the source and output file names from the concatenate_source section of the YAML file.
     """
@@ -44,7 +44,7 @@ def _read_config(config_file: str | Path) -> tuple[list[str], str]:
     return list(source_files), str(output_file)
 
 
-def concatenate_sources(source_files: list[str], output_file: str) -> None:
+def concatenate_sources(source_files: list[str], output_file: str):
     """
     Concatenates the timesteps of the source files into one HDF5 file.
     """
@@ -74,7 +74,7 @@ def concatenate_sources(source_files: list[str], output_file: str) -> None:
                     output_timestep += 1
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(description="Concatenate aco_neko source HDF5 files.")
     parser.add_argument("config_file", help="YAML file with concatenate_source settings")
     args = parser.parse_args()

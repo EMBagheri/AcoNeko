@@ -28,7 +28,7 @@ class MpiContext:
 
     comm: Any | None = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         if self.comm is None and MPI is not None:
             self.comm = MPI.COMM_WORLD
 
@@ -36,35 +36,35 @@ class MpiContext:
         self.size = self.comm.Get_size() if self.comm is not None else 1
 
     @property
-    def is_mpi(self) -> bool:
+    def is_mpi(self):
 
         return self.comm is not None and MPI is not None
 
     @property
-    def is_parallel(self) -> bool:
+    def is_parallel(self):
 
         return self.size > 1
 
     @property
-    def is_root(self) -> bool:
+    def is_root(self):
 
         return self.rank == 0
 
-    def should_print(self, print_rank: int = 0) -> bool:
+    def should_print(self, print_rank: int = 0):
 
         return self.rank == print_rank
 
-    def barrier(self) -> None:
+    def barrier(self):
 
         if self.is_mpi:
             self.comm.Barrier()
 
-    def abort(self, error_code: int = 1) -> None:
+    def abort(self, error_code: int = 1):
         if self.is_mpi:
             self.comm.Abort(error_code)
         raise SystemExit(error_code)
 
-    def split_source_range(self, global_size: int) -> SourceLayout:
+    def split_source_range(self, global_size: int):
         """
         Returns the start and the number of the source points of this rank as a SourceLayout.
         """
@@ -76,14 +76,14 @@ class MpiContext:
             local_count=int(count),
         )
 
-    def split_receiver_range(self, global_size: int) -> tuple[int, int]:
+    def split_receiver_range(self, global_size: int):
         """
         Returns the first receiver and the number of receivers of this rank.
         """
 
         return split_range(global_size, self.rank, self.size)
 
-    def allreduce_bounds(self, local_bounds: PropagationBounds) -> PropagationBounds:
+    def allreduce_bounds(self, local_bounds: PropagationBounds):
         """
         Reduces the delay bounds of the local source points over all ranks.
 
@@ -109,7 +109,7 @@ class MpiContext:
             raise ValueError("No source points remain after applying source_region on any rank.")
         return PropagationBounds(t_min_delay=float(t_min), t_max_delay=float(t_max))
 
-    def reduce_sum(self, local_array: Array, root: int = 0) -> Array | None:
+    def reduce_sum(self, local_array: Array, root: int = 0):
         """
         Adds the arrays of all ranks on root.
         The other ranks get None.
@@ -123,7 +123,7 @@ class MpiContext:
         self.comm.Reduce(local, result, op=MPI.SUM, root=root)
         return result
 
-    def allreduce_sum(self, local_array: Array) -> Array:
+    def allreduce_sum(self, local_array: Array):
         """
         Adds the arrays of all ranks and returns the sum on every rank.
         """
@@ -136,7 +136,7 @@ class MpiContext:
         self.comm.Allreduce(local, result, op=MPI.SUM)
         return result
 
-    def bcast(self, value: Any, root: int = 0) -> Any:
+    def bcast(self, value: Any, root: int = 0):
         """
         Sends the value of root to every rank.
         """
@@ -145,7 +145,7 @@ class MpiContext:
             return value
         return self.comm.bcast(value, root=root)
 
-    def allgather(self, value: Any) -> list[Any]:
+    def allgather(self, value: Any):
         """
         Collects one value per rank into a list on every rank.
         """
@@ -154,7 +154,7 @@ class MpiContext:
             return [value]
         return self.comm.allgather(value)
 
-    def hdf5_file_kwargs(self, parallel_io: bool) -> dict[str, Any]:
+    def hdf5_file_kwargs(self, parallel_io: bool):
         """
         Returns the arguments for h5py.File, the mpio driver and the communicator if parallel_io is True.
         """
@@ -166,7 +166,7 @@ class MpiContext:
         return {"driver": "mpio", "comm": self.comm}
 
 
-def split_range(global_size: int, rank: int, size: int) -> tuple[int, int]:
+def split_range(global_size: int, rank: int, size: int):
     """
     Returns the start and count of the items of rank when global_size items are split over size ranks.
     """
@@ -192,7 +192,7 @@ def split_range(global_size: int, rank: int, size: int) -> tuple[int, int]:
     return int(start), int(count)
 
 
-def split_slices(global_size: int, size: int) -> list[slice]:
+def split_slices(global_size: int, size: int):
     slices: list[slice] = []
     for rank in range(size):
         start, count = split_range(global_size, rank, size)
@@ -200,7 +200,7 @@ def split_slices(global_size: int, size: int) -> list[slice]:
     return slices
 
 
-def normalize_for_mpi(array: Array, dtype: np.dtype | type | None = None) -> Array:
+def normalize_for_mpi(array: Array, dtype: np.dtype | type | None = None):
     arr = np.asarray(array, dtype=dtype)
     if not arr.flags.c_contiguous:
         arr = np.ascontiguousarray(arr)

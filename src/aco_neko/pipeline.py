@@ -23,8 +23,8 @@ class AcousticPipelineFactory:
 
     config: AcoNekoConfig
 
-    def create_processor(self) -> AcousticStreamingProcessor:
-        mpi_context = MpiContext()
+    def create_processor(self):
+        mpi_context = self.create_mpi_context(self.config)
         profiler = TimeProfiler(enabled=self.config.profiling.enabled)
 
         acoustic_analogy = self.create_acoustic_analogy(self.config)
@@ -43,6 +43,17 @@ class AcousticPipelineFactory:
             progress_reporter=ProgressReporter(self.config),
             profiler=profiler,
         )
+
+
+    def create_mpi_context(self, config: AcoNekoConfig):
+        if config.simulation.run_mode == "online" and config.source.mode == "adios2_stream":
+            try:
+                from mpi4py import MPI
+            except Exception:
+                return MpiContext()
+            world = MPI.COMM_WORLD
+            return MpiContext(comm=world.Split(1, world.Get_rank()))
+        return MpiContext()
 
     def create_source_reader(self, config: AcoNekoConfig, mpi_context: MpiContext):
         if config.source.mode == "hdf5_batch":
