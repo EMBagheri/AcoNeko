@@ -147,6 +147,7 @@ class OutputUpdateConfig:
     enabled: bool = True
     flush_interval_steps: int = 1
     xdmf_update_interval_steps: int = 10
+    reduction_block_size: int = 16
     atomic_npz: bool = True
 
 

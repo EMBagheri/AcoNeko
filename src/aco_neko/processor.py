@@ -487,6 +487,19 @@ class AcousticStreamingProcessor:
         time_indices,
         writer_active: bool,
     ):
+        if (
+            self.config.output.format == "hdf5"
+            and self.config.parallel.parallel_io
+            and self.config.output.update.reduction_block_size > 1
+        ):
+            self._flush_deposited_indices_batched(
+                pending=pending,
+                receivers=receivers,
+                time_indices=time_indices,
+                writer_active=writer_active,
+            )
+            return
+
         observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
         for time_index in time_indices:
             with self.profiler.section("temporal_scheme.output_time_for_index"):
@@ -503,6 +516,56 @@ class AcousticStreamingProcessor:
                 if writer_active and reduced_block is not None:
                     with self.profiler.section("writer.write_block"):
                         self.writer.write_block(reduced_block)
+
+    def _flush_deposited_indices_batched(
+        self,
+        *,
+        pending: dict[PendingKey, AcousticBlock],
+        receivers: ReceiverSet,
+        time_indices,
+        writer_active: bool,
+    ):
+        time_indices = list(time_indices)
+        block_size = int(self.config.output.update.reduction_block_size)
+        observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
+
+        for observer_slice in observer_slices:
+            receiver_slice = self._normalized_observer_slice(observer_slice)
+            receiver_count = receiver_slice.stop - receiver_slice.start
+            for start in range(0, len(time_indices), block_size):
+                block_indices = time_indices[start:start + block_size]
+                local_values = np.zeros((len(block_indices), receiver_count), dtype=float)
+                block_times = []
+
+                for row, time_index in enumerate(block_indices):
+                    with self.profiler.section("temporal_scheme.output_time_for_index"):
+                        time_value = self.temporal_scheme.output_time_for_index(int(time_index))
+                    block_times.append(float(time_value))
+                    key = (int(time_index), receiver_slice.start, receiver_slice.stop)
+                    block = pending.pop(key, None)
+                    if block is None:
+                        continue
+                    values = np.asarray(block.p_acou, dtype=float)
+                    if values.shape[0] != receiver_count:
+                        raise ValueError("p_acou length does not match observer slice length.")
+                    local_values[row, :] = values
+
+                with self.profiler.section("processor.reduce_block"):
+                    with self.profiler.section("mpi.allreduce_sum.p_acou"):
+                        reduced_values = self.mpi_context.allreduce_sum(local_values)
+
+                if writer_active:
+                    blocks = [
+                        AcousticBlock(
+                            time_index=int(time_index),
+                            time_value=block_times[row],
+                            observer_slice=receiver_slice,
+                            p_acou=np.asarray(reduced_values[row], dtype=float),
+                        )
+                        for row, time_index in enumerate(block_indices)
+                    ]
+                    with self.profiler.section("writer.write_block"):
+                        self.writer.write_blocks(blocks)
 
     def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice):
         count = receiver_slice.stop - receiver_slice.start

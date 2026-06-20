@@ -38,6 +38,14 @@ class AcousticWriter(ABC):
     def write_block(self, block: AcousticBlock):
         raise NotImplementedError
 
+    def write_blocks(self, blocks):
+        """
+        Writes a sequence of acoustic blocks one by one.
+        """
+
+        for block in blocks:
+            self.write_block(block)
+
     def flush(self):
         """
         Flushes buffered data to the output file.
@@ -280,6 +288,18 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         self.mpi_context.barrier()
 
     def write_block(self, block: AcousticBlock):
+        self._write_one_block(block)
+        self._maybe_flush_and_update_xdmf()
+
+    def write_blocks(self, blocks):
+        wrote_any = False
+        for block in blocks:
+            self._write_one_block(block)
+            wrote_any = True
+        if wrote_any:
+            self._maybe_flush_and_update_xdmf()
+
+    def _write_one_block(self, block: AcousticBlock):
         h5 = self._require_file()
         receiver_slice = _normalize_slice(block.observer_slice, self.n_receivers)
         values = _as_1d(block.p_acou, "block.p_acou")
@@ -301,7 +321,6 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
 
         self.written_times[step_number] = float(block.time_value)
         self._write_count += 1
-        self._maybe_flush_and_update_xdmf()
 
     def flush(self):
         if self.h5 is not None:

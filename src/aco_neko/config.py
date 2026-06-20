@@ -314,16 +314,21 @@ class ConfigLoader:
         output_format = str(_required_value(raw, "format", "output")).lower()
         _ensure_choice("output.format", output_format, {"npz", "hdf5"})
         update_raw = raw.get("update", {})
+        reduction_block_size_raw = update_raw.get("reduction_block_size", 16)
+        reduction_block_size = 16 if reduction_block_size_raw is None else int(reduction_block_size_raw)
         update = OutputUpdateConfig(
             enabled=bool(update_raw.get("enabled", True)),
             flush_interval_steps=int(update_raw.get("flush_interval_steps", 1)),
             xdmf_update_interval_steps=int(update_raw.get("xdmf_update_interval_steps", 10)),
+            reduction_block_size=reduction_block_size,
             atomic_npz=bool(update_raw.get("atomic_npz", True)),
         )
         if update.flush_interval_steps < 1:
             raise ConfigError("output.update.flush_interval_steps must be >= 1.")
         if update.xdmf_update_interval_steps < 1:
             raise ConfigError("output.update.xdmf_update_interval_steps must be >= 1.")
+        if update.reduction_block_size < 1:
+            raise ConfigError("output.update.reduction_block_size must be >= 1.")
         return OutputConfig(
             format=output_format,
             output_file=Path(_required_value(raw, "output_file", "output")),
