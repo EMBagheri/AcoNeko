@@ -83,6 +83,14 @@ class SourceReader(ABC):
             return array
         return array[self._local_region_mask]
 
+    def _should_print(self):
+        if self.comm is None:
+            return True
+        try:
+            return int(self.comm.Get_rank()) == 0
+        except Exception:
+            return True
+
 
 class Hdf5BatchSourceReader(SourceReader):
     """
