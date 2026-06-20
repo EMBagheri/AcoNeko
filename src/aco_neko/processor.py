@@ -205,7 +205,6 @@ class AcousticStreamingProcessor:
 
         pending: dict[PendingKey, AcousticBlock] = {}
         next_flush_index = 0
-        max_output_index = len(time_values) - 1
         total_pairs = len(handles) - 1
         with self.profiler.section("source_reader.read_step"):
             previous_step = self.source_reader.read_step(handles[0], source_layout)
@@ -223,15 +222,12 @@ class AcousticStreamingProcessor:
                     receivers=receivers,
                     step_pair=SourceStepPair(previous=previous_step, current=current_step),
                     output_index_min=next_flush_index,
-                    output_index_max=max_output_index,
+                    output_index_max=None,
                 )
 
                 with self.profiler.section("temporal_scheme.ready_output_index_stop"):
                     ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
-                ready_stop = min(
-                    len(time_values),
-                    max(next_flush_index, ready_stop_candidate),
-                )
+                ready_stop = max(next_flush_index, ready_stop_candidate)
                 flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
                 if flush_stop > next_flush_index:
                     self._flush_deposited_indices(
@@ -245,13 +241,13 @@ class AcousticStreamingProcessor:
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
 
-            if next_flush_index < len(time_values):
-                self._flush_deposited_indices(
-                    pending=pending,
-                    receivers=receivers,
-                    time_indices=range(next_flush_index, len(time_values)),
-                    writer_active=writer_active,
-                )
+            next_flush_index = self._flush_remaining_deposited_indices(
+                pending=pending,
+                receivers=receivers,
+                next_flush_index=next_flush_index,
+                writer_active=writer_active,
+                minimum_stop=len(time_values),
+            )
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
@@ -379,21 +375,13 @@ class AcousticStreamingProcessor:
                 previous_step = current_step
                 pair_count += 1
 
-            local_final_stop = next_flush_index
-            if pending:
-                local_final_stop = max(local_final_stop, max(key[0] for key in pending) + 1)
-            if self.mpi_context.is_mpi:
-                final_stop = int(max(self.mpi_context.allgather(local_final_stop)))
-            else:
-                final_stop = int(local_final_stop)
-            if final_stop > next_flush_index:
-                self._progress_stream(f"final flush output_before={final_stop}")
-                self._flush_deposited_indices(
-                    pending=pending,
-                    receivers=receivers,
-                    time_indices=range(next_flush_index, final_stop),
-                    writer_active=writer_active,
-                )
+            next_flush_index = self._flush_remaining_deposited_indices(
+                pending=pending,
+                receivers=receivers,
+                next_flush_index=next_flush_index,
+                writer_active=writer_active,
+            )
+            self._progress_stream(f"final flush output_before={next_flush_index}")
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
@@ -496,6 +484,35 @@ class AcousticStreamingProcessor:
         if ready_count < block_size:
             return int(next_flush_index)
         return int(next_flush_index) + (ready_count // block_size) * block_size
+
+    def _flush_remaining_deposited_indices(
+        self,
+        *,
+        pending: dict[PendingKey, AcousticBlock],
+        receivers: ReceiverSet,
+        next_flush_index: int,
+        writer_active: bool,
+        minimum_stop: int | None = None,
+    ):
+        local_final_stop = int(next_flush_index)
+        if minimum_stop is not None:
+            local_final_stop = max(local_final_stop, int(minimum_stop))
+        if pending:
+            local_final_stop = max(local_final_stop, max(key[0] for key in pending) + 1)
+
+        if self.mpi_context.is_mpi:
+            final_stop = int(max(self.mpi_context.allgather(local_final_stop)))
+        else:
+            final_stop = int(local_final_stop)
+
+        if final_stop > next_flush_index:
+            self._flush_deposited_indices(
+                pending=pending,
+                receivers=receivers,
+                time_indices=range(next_flush_index, final_stop),
+                writer_active=writer_active,
+            )
+        return final_stop
 
     def _flush_deposited_indices(
         self,
