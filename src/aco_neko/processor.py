@@ -377,15 +377,21 @@ class AcousticStreamingProcessor:
                 previous_step = current_step
                 pair_count += 1
 
+            local_final_stop = next_flush_index
             if pending:
-                final_stop = max(key[0] for key in pending) + 1
-                if final_stop > next_flush_index:
-                    self._flush_deposited_indices(
-                        pending=pending,
-                        receivers=receivers,
-                        time_indices=range(next_flush_index, final_stop),
-                        writer_active=writer_active,
-                    )
+                local_final_stop = max(local_final_stop, max(key[0] for key in pending) + 1)
+            if self.mpi_context.is_mpi:
+                final_stop = int(max(self.mpi_context.allgather(local_final_stop)))
+            else:
+                final_stop = int(local_final_stop)
+            if final_stop > next_flush_index:
+                self._progress_stream(f"final flush output_before={final_stop}")
+                self._flush_deposited_indices(
+                    pending=pending,
+                    receivers=receivers,
+                    time_indices=range(next_flush_index, final_stop),
+                    writer_active=writer_active,
+                )
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
