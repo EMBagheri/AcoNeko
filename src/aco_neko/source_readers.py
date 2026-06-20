@@ -533,6 +533,13 @@ class Adios2StreamSourceReader(SourceReader):
             fallback_write_step += 1
             meta = self._read_full_1d("meta")
             time_value, dt_value, step_index, write_step = _parse_meta(meta, fallback_write_step)
+            # Negative step numbers in meta mark the end of the stream
+            if step_index < 0 or write_step < 0:
+                if self._should_print():
+                    print("[aco_neko] received final ADIOS2 stream marker.", flush=True)
+                self.engine.EndStep()
+                break
+
             handle = StepHandle(
                 step_index=step_index,
                 write_step=write_step,
