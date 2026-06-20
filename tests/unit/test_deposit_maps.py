@@ -80,6 +80,7 @@ def test_rotating_deposit_map_matches_slow_reference() -> None:
         current_loading=current,
     )
     expected = slow_deposit(t0, t1, previous, current, 0.0, 0.5)
+
     assert set(actual) == set(expected)
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=1.0e-12, atol=1.0e-12)
