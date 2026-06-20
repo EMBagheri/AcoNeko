@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -16,17 +17,13 @@ import pytest
         "plot_spectrum",
         "plot_csv",
         "concatenate_sources",
-        "run_aco_neko",
-        "convert_to_wav",
-        "plot_spectrum",
-        "plot_csv",
-        "create_xdmf",
-        "create_xdmf",
-        "create_xdmf",
     ],
 )
-def test_cli_help(command: str) -> None:
+def test_cli_help(command):
     executable = shutil.which(command)
     if executable is None:
         pytest.skip(f"{command} is not installed")
-    subprocess.run([executable, "--help"], check=True)
+
+    env = os.environ.copy()
+    env.setdefault("MPLBACKEND", "Agg")
+    subprocess.run([executable, "--help"], env=env, check=True)
