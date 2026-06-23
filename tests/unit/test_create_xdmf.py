@@ -5,7 +5,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from aco_neko.scripts.create_xdmf import generate_xdmf
+from aconeko.scripts.create_xdmf import generate_xdmf
 
 
 def test_source_xdmf_uses_polyvertex(tmp_path: Path) -> None:

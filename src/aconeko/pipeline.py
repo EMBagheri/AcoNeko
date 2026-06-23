@@ -1,9 +1,13 @@
+"""
+Pipeline of an aconeko run, built from its configuration.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from .acoustic_analogy import CurleAnalogy, FwhAnalogy
-from .data import AcoNekoConfig
+from .data import AconekoConfig
 from .geometry import RotatingReferenceFrameGeometryModel, StationaryGeometryModel
 from .mpi_utils import MpiContext
 from .processor import AcousticStreamingProcessor
@@ -21,7 +25,7 @@ class AcousticPipelineFactory:
     A class to build the reader, receivers, geometry, analogy and writer of a run from its configuration.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
 
     def create_processor(self):
         mpi_context = self.create_mpi_context(self.config)
@@ -45,7 +49,7 @@ class AcousticPipelineFactory:
         )
 
 
-    def create_mpi_context(self, config: AcoNekoConfig):
+    def create_mpi_context(self, config: AconekoConfig):
         if config.simulation.run_mode == "online" and config.source.mode == "adios2_stream":
             try:
                 from mpi4py import MPI
@@ -55,14 +59,14 @@ class AcousticPipelineFactory:
             return MpiContext(comm=world.Split(1, world.Get_rank()))
         return MpiContext()
 
-    def create_source_reader(self, config: AcoNekoConfig, mpi_context: MpiContext):
+    def create_source_reader(self, config: AconekoConfig, mpi_context: MpiContext):
         if config.source.mode == "hdf5_batch":
             return Hdf5BatchSourceReader(config, comm=mpi_context.comm)
         if config.source.mode == "adios2_stream":
             return Adios2StreamSourceReader(config, comm=mpi_context.comm)
         raise ValueError(f"Unsupported source mode: {config.source.mode}")
 
-    def create_geometry_model(self, config: AcoNekoConfig):
+    def create_geometry_model(self, config: AconekoConfig):
         if config.rotating_frame.enabled:
             return RotatingReferenceFrameGeometryModel(config.acoustic_parameters, config.rotating_frame)
         return StationaryGeometryModel(config.acoustic_parameters)
@@ -70,14 +74,14 @@ class AcousticPipelineFactory:
     def create_temporal_scheme(self):
         return FixedDtTemporalScheme()
 
-    def create_acoustic_analogy(self, config: AcoNekoConfig):
+    def create_acoustic_analogy(self, config: AconekoConfig):
         if config.acoustic_analogy.model == "curle":
             return CurleAnalogy(config)
         if config.acoustic_analogy.model == "fwh":
             return FwhAnalogy(config)
         raise ValueError(f"Unsupported acoustic model: {config.acoustic_analogy.model}")
 
-    def create_writer(self, config: AcoNekoConfig, mpi_context: MpiContext):
+    def create_writer(self, config: AconekoConfig, mpi_context: MpiContext):
         if config.output.format == "npz":
             return NpzSignalWriter(config)
         if config.output.format == "hdf5" and config.parallel.parallel_io:

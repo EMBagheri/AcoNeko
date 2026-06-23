@@ -10,7 +10,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from .data import AcoNekoConfig, Hdf5SourceConfig, SourceConfig
+from .data import AconekoConfig, Hdf5SourceConfig, SourceConfig
 from .mpi_utils import MpiContext
 
 
@@ -23,7 +23,7 @@ class Hdf5Preprocessor:
     A class to write a processed copy of the HDF5 source if filter or time_interpolation is enabled.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     mpi_context: MpiContext
 
     def run_if_needed(self):

@@ -75,7 +75,7 @@ def concatenate_sources(source_files: list[str], output_file: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Concatenate aco_neko source HDF5 files.")
+    parser = argparse.ArgumentParser(description="Concatenate aconeko source HDF5 files.")
     parser.add_argument("config_file", help="YAML file with concatenate_source settings")
     args = parser.parse_args()
 

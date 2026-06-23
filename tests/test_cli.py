@@ -10,8 +10,7 @@ import pytest
 @pytest.mark.parametrize(
     "command",
     [
-        "run_aco_neko",
-        "aco_neko",
+        "run_aconeko",
         "create_xdmf",
         "convert_to_wav",
         "plot_spectrum",

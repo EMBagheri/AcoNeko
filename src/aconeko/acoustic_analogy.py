@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from .data import AcousticBlock, AcoNekoConfig, SourceGeometry, SourceStep, SourceStepPair
+from .data import AcousticBlock, AconekoConfig, SourceGeometry, SourceStep, SourceStepPair
 from .geometry import GeometryBatch, RotatingReferenceFrameGeometryModel
 
 
@@ -144,7 +144,7 @@ class CurleAnalogy(AcousticAnalogy):
     Only the loading term is computed.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
 
     def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}
@@ -493,7 +493,7 @@ class FwhAnalogy(AcousticAnalogy):
     The thickness term is computed if rotating_frame.thickness_noise is set.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
 
     def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}

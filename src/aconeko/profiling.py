@@ -133,10 +133,10 @@ class TimeProfiler:
 
         rows.sort(reverse=True)
 
-        print("\n[aco_neko] profiling summary")
-        print("[aco_neko] times are accumulated wall-clock seconds and MPI columns are over ranks")
-        print("[aco_neko] inc = inclusive time, exc = exclusive time")
-        print("[aco_neko] percent columns are mean/rank divided by total run mean/rank")
+        print("\n[aconeko] profiling summary")
+        print("[aconeko] times are accumulated wall-clock seconds and MPI columns are over ranks")
+        print("[aconeko] inc = inclusive time, exc = exclusive time")
+        print("[aconeko] percent columns are mean/rank divided by total run mean/rank")
         header = (
             f"{'section':45s} {'calls(sum)':>10s} {'calls(max)':>10s} "
             f"{'inc_sum':>12s} {'inc_mean':>12s} {'inc%':>8s} "

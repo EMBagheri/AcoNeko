@@ -3,24 +3,21 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aco-neko"
+name = "aconeko"
 version = "0.2.0"
-description = "Source-parallel in-situ/offline aeroacoustic post-processing for Neko"
+description = "Aeroacoustic package for Neko"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 license = "MIT"
 authors = [
   { name = "Eman Bagheri", email = "eman.m.bagheri@fau.de" }
 ]
 keywords = [
   "aeroacoustics",
+  "SEM",
   "Neko",
   "Curle",
-  "FWH",
-  "Farassat",
-  "ADIOS2",
-  "HDF5",
-  "MPI"
+  "FWH"
 ]
 classifiers = [
   "Programming Language :: Python :: 3",
@@ -34,15 +31,13 @@ dependencies = [
   "PyYAML",
   "scipy",
   "mpi4py",
-]
+  ]
 
 [project.optional-dependencies]
 adios2 = [
   "adios2",
 ]
 tools = [
-  "matplotlib",
-  "pandas",
 ]
 dev = [
   "pytest",
@@ -50,33 +45,23 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/EMBagheri/aco-neko"
-Repository = "https://github.com/EMBagheri/aco-neko"
+Homepage = "https://github.com/EMBagheri/aconeko"
+Repository = "https://github.com/EMBagheri/aconeko"
 
 [project.scripts]
-run_aco_neko = "aco_neko.run_aco_neko:main"
-aco_neko = "aco_neko.run_aco_neko:main"
-create_xdmf = "aco_neko.scripts.create_xdmf:main"
-convert_to_wav = "aco_neko.scripts.convert_to_wav:main"
-plot_spectrum = "aco_neko.scripts.plot_spectrum:main"
-plot_csv = "aco_neko.scripts.plot_csv:main"
-concatenate_sources = "aco_neko.scripts.concatenate_sources:main"
-
-"run_aco-Neko" = "aco_neko.run_aco_neko:main"
-convert2wav = "aco_neko.scripts.convert_to_wav:main"
-spec_plot = "aco_neko.scripts.plot_spectrum:main"
-csv_plotter = "aco_neko.scripts.plot_csv:main"
-mic_array_2_xdmf = "aco_neko.scripts.create_xdmf:main"
-create_source_xdmf = "aco_neko.scripts.create_xdmf:main"
-create_sourceXDMF = "aco_neko.scripts.create_xdmf:main"
+run_aconeko = "aconeko.run_aconeko:main"
+create_xdmf = "aconeko.scripts.create_xdmf:main"
+convert_to_wav = "aconeko.scripts.convert_to_wav:main"
+plot_spectrum = "aconeko.scripts.plot_spectrum:main"
+plot_csv = "aconeko.scripts.plot_csv:main"
+concatenate_sources = "aconeko.scripts.concatenate_sources:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["aco_neko*"]
-
+include = ["aconeko*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

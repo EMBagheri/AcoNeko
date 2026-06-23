@@ -13,7 +13,7 @@ import time
 import h5py
 import numpy as np
 
-from .data import AcoNekoConfig, SourceGeometry, SourceLayout, SourceStep
+from .data import AconekoConfig, SourceGeometry, SourceLayout, SourceStep
 
 try: 
     import adios2.bindings as adios2
@@ -36,7 +36,7 @@ class StepHandle:
 
 class SourceReader(ABC):
 
-    def __init__(self, config: AcoNekoConfig, comm=None):
+    def __init__(self, config: AconekoConfig, comm=None):
         self.config = config
         self.comm = comm
         self._local_region_mask: Array | None = None
@@ -101,7 +101,7 @@ class Hdf5BatchSourceReader(SourceReader):
     Steps for the permeable FW-H model also have u, u_dot and the attribute DT.
     """
 
-    def __init__(self, config: AcoNekoConfig, comm=None):
+    def __init__(self, config: AconekoConfig, comm=None):
         super().__init__(config, comm=comm)
         if config.source.hdf5 is None:
             raise ValueError("Hdf5BatchSourceReader requires source.hdf5 config.")
@@ -252,7 +252,7 @@ class Hdf5BatchSourceReader(SourceReader):
             else:
                 complete_text = "[nan, nan] (no complete observer-time samples)"
             print(
-                "[aco_neko] complete observer-time range "
+                "[aconeko] complete observer-time range "
                 f"time_complete={complete_text} "
                 f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
             )
@@ -264,7 +264,7 @@ class Hdf5BatchSourceReader(SourceReader):
                     sides.append("after the last available step")
                 side_text = " and ".join(sides) if sides else "at the selected boundary"
                 print(
-                    "[aco_neko] WARNING: requested observer-time window needs source data "
+                    "[aconeko] WARNING: requested observer-time window needs source data "
                     f"from t={needed_source_start:.6e} to t={needed_source_end:.6e}, "
                     f"missing {side_text}."
                 )
@@ -412,7 +412,7 @@ class Adios2StreamSourceReader(SourceReader):
     Permeable FW-H steps also hold the velocity in u_x, u_y, u_z and u_dot_x, u_dot_y, u_dot_z.
     """
 
-    def __init__(self, config: AcoNekoConfig, comm=None):
+    def __init__(self, config: AconekoConfig, comm=None):
         super().__init__(config, comm=comm)
         if config.source.adios2 is None:
             raise ValueError("Adios2StreamSourceReader requires source.adios2 config.")
@@ -452,7 +452,7 @@ class Adios2StreamSourceReader(SourceReader):
             except Exception as exc:
                 if self._should_print():
                     print(
-                        f"[aco_neko] ADIOS2 stream '{self.adios_config.stream_name}' "
+                        f"[aconeko] ADIOS2 stream '{self.adios_config.stream_name}' "
                         f"not ready ({exc}), retrying ...",
                         flush=True,
                     )
@@ -536,7 +536,7 @@ class Adios2StreamSourceReader(SourceReader):
             # Negative step numbers in meta mark the end of the stream
             if step_index < 0 or write_step < 0:
                 if self._should_print():
-                    print("[aco_neko] received final ADIOS2 stream marker.", flush=True)
+                    print("[aconeko] received final ADIOS2 stream marker.", flush=True)
                 self.engine.EndStep()
                 break
 

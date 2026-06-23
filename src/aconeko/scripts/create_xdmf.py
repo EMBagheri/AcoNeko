@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+"""
+Create XDMF files for aconeko source and microphone HDF5 files.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -216,7 +220,7 @@ def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path 
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Create XDMF for aco_neko HDF5 files.")
+    parser = argparse.ArgumentParser(description="Create XDMF for aconeko HDF5 files.")
     parser.add_argument("hdf5_file", help="Input HDF5 file")
     parser.add_argument("--kind", default="auto", help="auto, source, source-file, mic_array, mic-array, or micarray")
     parser.add_argument("--output", default=None, help="Output XDMF file")

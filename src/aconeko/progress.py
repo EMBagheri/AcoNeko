@@ -1,18 +1,27 @@
+"""
+Progress lines of an aconeko run on stdout.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
 
-from .data import AcoNekoConfig
+from .data import AconekoConfig
 
 
 @dataclass
 class ProgressReporter:
     """
     A class to print the progress of an offline or a streaming run.
+
+    Parameters
+    ----------
+    config : AconekoConfig
+        Settings, of which display.show_progress and display.refresh_interval are used.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     _last_print: float = field(default=0.0, init=False)
     _start_time: float = field(default_factory=time.time, init=False)
 
@@ -35,7 +44,7 @@ class ProgressReporter:
         elapsed = _format_seconds(time.time() - self._start_time)
         suffix = f" | {message}" if message else ""
         print(
-            f"[aco_neko] progress {pct:6.2f}% | {completed}/{total} "
+            f"[aconeko] progress {pct:6.2f}% | {completed}/{total} "
             f"| elapsed {elapsed}{suffix}",
             flush=True,
         )
@@ -48,7 +57,7 @@ class ProgressReporter:
         if not self._enabled() or not self._should_print_now(force=force):
             return
         elapsed = _format_seconds(time.time() - self._start_time)
-        print(f"[aco_neko] {message} | elapsed {elapsed}", flush=True)
+        print(f"[aconeko] {message} | elapsed {elapsed}", flush=True)
 
     def received_step(self, *, write_step: int, time_value: float, dt: float):
         self.stream_event(
@@ -67,7 +76,7 @@ class ProgressReporter:
         if not self._enabled():
             return
         elapsed = _format_seconds(time.time() - self._start_time)
-        print(f"[aco_neko] {message} | elapsed {elapsed}", flush=True)
+        print(f"[aconeko] {message} | elapsed {elapsed}", flush=True)
 
     def _enabled(self):
         return bool(self.config.display.show_progress)

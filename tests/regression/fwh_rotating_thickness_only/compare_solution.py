@@ -68,7 +68,7 @@ if np.max(np.abs(p_thickness_num)) <= 1.0e-8:
 print(f"reference rel_l2_error={relative_l2_error(p_num, p_reference):.6e}")
 
 fig = plt.figure()
-plt.plot(time, p_num, "o:", color="blue", markersize=6, linewidth=1.2, label="aco_neko p_acou")
+plt.plot(time, p_num, "o:", color="blue", markersize=6, linewidth=1.2, label="aconeko p_acou")
 plt.plot(time, p_reference, "-", color="red", linewidth=1.8, label="reference")
 plt.xlabel("time")
 plt.ylabel("acoustic pressure")

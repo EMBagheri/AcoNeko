@@ -10,7 +10,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from .data import AcoNekoConfig, ReceiverConfig, ReceiverSet
+from .data import AconekoConfig, ReceiverConfig, ReceiverSet
 from .mesh import generate_plane_grid_with_topology
 
 
@@ -23,7 +23,7 @@ class ReceiverProvider:
     A class to build the receivers from the configuration.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
 
     def get_receivers(self):
 

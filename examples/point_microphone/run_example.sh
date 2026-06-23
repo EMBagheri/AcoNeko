@@ -4,4 +4,4 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PYTHONPATH="$(cd ../.. && pwd)/src:${PYTHONPATH:-}"
 python ../create_artificial_source.py --output synthetic_source.h5 --xdmf synthetic_source.xdmf --n-steps 1000 --dt 0.001 --n-theta 96 --n-z 48
-python -m aco_neko.run_aco_neko point_microphone.yml
+python -m aconeko.run_aconeko point_microphone.yml

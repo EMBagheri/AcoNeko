@@ -12,12 +12,12 @@ fi
 
 python generate_input.py
 
-if command -v run_aco_neko >/dev/null 2>&1; then
-  run_aco_neko config.yml
-elif command -v run_aco_neko >/dev/null 2>&1; then
-  run_aco_neko config.yml
+if command -v run_aconeko >/dev/null 2>&1; then
+  run_aconeko config.yml
+elif command -v run_aconeko >/dev/null 2>&1; then
+  run_aconeko config.yml
 else
-  python -m aco_neko.run_aco_neko config.yml
+  python -m aconeko.run_aconeko config.yml
 fi
 
 if [[ "${show_plots}" == true ]]; then

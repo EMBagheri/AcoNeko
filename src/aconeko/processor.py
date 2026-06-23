@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .data import AcousticBlock, AcoNekoConfig, ReceiverSet, SourceStep, SourceStepPair
+from .data import AcousticBlock, AconekoConfig, ReceiverSet, SourceStep, SourceStepPair
 from .receivers import observer_batch_slices
 
 
@@ -22,7 +22,7 @@ class AcousticStreamingProcessor:
     A class to compute the pressure signals of the receivers from the source timesteps of HDF5 files or an ADIOS2 stream.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     source_reader: object
     source_reader_factory: object | None
     receiver_provider: object

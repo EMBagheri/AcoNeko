@@ -180,7 +180,8 @@ class ProfilingConfig:
 
 
 @dataclass(frozen=True)
-class AcoNekoConfig:
+class AconekoConfig:
+
     simulation: SimulationConfig
     source: SourceConfig
     source_region: SourceRegionConfig

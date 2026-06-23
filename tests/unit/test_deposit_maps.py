@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from aco_neko.acoustic_analogy import FwhAnalogy
-from aco_neko.data import (
+from aconeko.acoustic_analogy import FwhAnalogy
+from aconeko.data import (
     AcousticAnalogyConfig,
     AcousticParameters,
-    AcoNekoConfig,
+    AconekoConfig,
     DisplayConfig,
     OutputConfig,
     ParallelConfig,
@@ -23,8 +23,8 @@ from aco_neko.data import (
 )
 
 
-def make_config() -> AcoNekoConfig:
-    return AcoNekoConfig(
+def make_config() -> AconekoConfig:
+    return AconekoConfig(
         simulation=SimulationConfig(),
         source=SourceConfig(mode="hdf5_batch"),
         source_region=SourceRegionConfig(),

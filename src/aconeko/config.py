@@ -1,3 +1,7 @@
+"""
+YAML configuration of an aconeko run.
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,7 +13,7 @@ import yaml
 from .data import (
     AcousticAnalogyConfig,
     AcousticParameters,
-    AcoNekoConfig,
+    AconekoConfig,
     Adios2SourceConfig,
     CornersReceiverConfig,
     DisplayConfig,
@@ -75,6 +79,15 @@ class ConfigError(ValueError):
 
 
 class ConfigLoader:
+    """
+    A class to read the YAML configuration file into an AconekoConfig.
+
+    Parameters
+    ----------
+    config_file : str or Path
+        Path of the YAML file.
+    """
+
     def __init__(self, config_file: str | Path):
         self.config_file = Path(config_file)
 
@@ -85,6 +98,13 @@ class ConfigLoader:
     def read(self):
         """
         Reads the sections of the YAML file and checks the rules between them.
+
+        The sections source, acoustic_parameters, receiver and output are required.
+
+        Returns
+        -------
+        AconekoConfig
+            Settings of all sections.
         """
         with self.config_file.open("r", encoding="utf-8") as file:
             raw = yaml.safe_load(file) or {}
@@ -96,7 +116,7 @@ class ConfigLoader:
         self._reject_unknown_top_level(raw)
         self._reject_removed_options(raw)
 
-        config = AcoNekoConfig(
+        config = AconekoConfig(
             simulation=self._parse_simulation(raw.get("simulation", {})),
             source=self._parse_source(_required_section(raw, "source")),
             source_region=self._parse_source_region(raw.get("source_region", {})),
@@ -346,7 +366,7 @@ class ConfigLoader:
     def _parse_profiling(self, raw: dict[str, Any]):
         return ProfilingConfig(enabled=bool(raw.get("enabled", False)))
 
-    def _validate_cross_section_rules(self, config: AcoNekoConfig):
+    def _validate_cross_section_rules(self, config: AconekoConfig):
         if config.source.mode == "hdf5_batch" and config.simulation.run_mode != "offline":
             raise ConfigError("source.mode='hdf5_batch' requires simulation.run_mode='offline'.")
         if config.source.mode == "adios2_stream" and config.simulation.run_mode != "online":

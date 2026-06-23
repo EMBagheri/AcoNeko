@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aco_neko.config import ConfigError, ConfigLoader
+from aconeko.config import ConfigError, ConfigLoader
 
 
 def write_yaml(path: Path, data: dict) -> Path:

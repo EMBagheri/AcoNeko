@@ -19,5 +19,5 @@ REGRESSION_CASES = [
 def test_regression_case(case_name: str, regression_tree: Path, command_runner) -> None:
     case_dir = regression_tree / case_name
     command_runner([sys.executable, "generate_input.py"], cwd=case_dir)
-    command_runner([sys.executable, "-m", "aco_neko.run_aco_neko", "config.yml"], cwd=case_dir)
+    command_runner([sys.executable, "-m", "aconeko.run_aconeko", "config.yml"], cwd=case_dir)
     command_runner([sys.executable, "compare_solution.py", "--no-show"], cwd=case_dir)

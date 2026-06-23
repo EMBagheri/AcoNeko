@@ -12,7 +12,7 @@ import os
 import h5py
 import numpy as np
 
-from .data import AcousticBlock, AcoNekoConfig, ReceiverSet
+from .data import AcousticBlock, AconekoConfig, ReceiverSet
 from .mpi_utils import MpiContext, split_range
 from .xdmf import write_mic_array_xdmf
 
@@ -62,7 +62,7 @@ class NpzSignalWriter(AcousticWriter):
     NPZ writer with time_vector, p_acou, p_loading, p_thickness and time_complete.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     time_values: Array | None = None
     time_complete: Array | None = None
     n_receivers: int = 0
@@ -157,7 +157,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
     Serial HDF5 writer, one group timestep_N with time, DT and p_acou per output time.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     h5: h5py.File | None = None
     time_values: Array | None = None
     time_complete: Array | None = None
@@ -255,7 +255,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
     Parallel HDF5 writer, all ranks write p_acou into one file through h5py with MPI.
     """
 
-    config: AcoNekoConfig
+    config: AconekoConfig
     mpi_context: MpiContext = field(default_factory=MpiContext)
     h5: h5py.File | None = None
     time_values: Array | None = None
@@ -385,10 +385,10 @@ def _archive_existing_run_output(output_file: str | Path):
     output_archive, xdmf_archive = _next_archive_pair(output_path, xdmf_path)
     if output_path.exists():
         output_path.rename(output_archive)
-        print(f"[aco_neko] archived existing output {output_path} as {output_archive}")
+        print(f"[aconeko] archived existing output {output_path} as {output_archive}")
     if xdmf_path.exists():
         xdmf_path.rename(xdmf_archive)
-        print(f"[aco_neko] archived existing output {xdmf_path} as {xdmf_archive}")
+        print(f"[aconeko] archived existing output {xdmf_path} as {xdmf_archive}")
 
 
 def _next_archive_pair(output_path: Path, xdmf_path: Path):

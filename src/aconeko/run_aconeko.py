@@ -1,3 +1,7 @@
+"""
+Command line run_aconeko for the solver and the tools of the package.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -9,7 +13,7 @@ from .config import ConfigError, ConfigLoader
 from .pipeline import AcousticPipelineFactory
 
 
-_DESCRIPTION = "Run aco_neko from a YAML configuration file."
+_DESCRIPTION = "Run aconeko from a YAML configuration file."
 
 
 def build_parser():
@@ -21,7 +25,7 @@ def build_parser():
     parser.add_argument(
         "config_file",
         type=Path,
-        help="Path to the aco_neko YAML configuration file.",
+        help="Path to the aconeko YAML configuration file",
     )
     parser.add_argument(
         "--check-config",
@@ -52,27 +56,27 @@ def main(argv: list[str] | None = None):
         config = ConfigLoader.load(args.config_file)
 
         if args.check_config:
-            _print_root(f"[aco_neko] config OK: {args.config_file}")
+            _print_root(f"[aconeko] config OK: {args.config_file}")
             return 0
 
         factory = AcousticPipelineFactory(config)
         processor = factory.create_processor()
 
         if args.dry_run:
-            _print_root(f"[aco_neko] dry run OK: {args.config_file}")
+            _print_root(f"[aconeko] dry run OK: {args.config_file}")
             return 0
 
         processor.run()
         return 0
 
     except (ConfigError, FileNotFoundError, KeyError, ValueError, RuntimeError) as exc:
-        _print_root(f"[aco_neko] ERROR: {exc}", file=sys.stderr)
+        _print_root(f"[aconeko] ERROR: {exc}", file=sys.stderr)
         if args.show_traceback:
             traceback.print_exc()
         _abort_mpi_if_needed()
         return 1
     except KeyboardInterrupt:
-        _print_root("[aco_neko] interrupted by user", file=sys.stderr)
+        _print_root("[aconeko] interrupted by user", file=sys.stderr)
         _abort_mpi_if_needed()
         return 130
 
