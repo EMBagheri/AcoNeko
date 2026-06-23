@@ -209,7 +209,7 @@ class Hdf5BatchSourceReader(SourceReader):
         dt_values = np.diff(requested_times)
         dt = float(np.mean(dt_values))
         if dt <= 0.0 or not np.allclose(dt_values, dt, rtol=1.0e-8, atol=1.0e-12):
-            raise ValueError("Requested HDF5 timesteps are not fixed-dt.")
+            raise ValueError("Requested HDF5 timesteps are not sampled equidistantly in time. Enable time_interpolation")
 
         shift = 0.5 * (float(bounds.t_max_delay) + float(bounds.t_min_delay) - dt)
         output_times = requested_times[1:] + shift
