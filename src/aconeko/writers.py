@@ -79,8 +79,8 @@ class NpzSignalWriter(AcousticWriter):
         time_complete: tuple[float, float] | Array | None = None,
     ):
         self.n_receivers = int(receivers.count)
-        self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
-        self.time_complete = _normalize_time_complete(time_complete)
+        self.time_values = _dimensional_time_array(self.config, time_values)
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
         _ensure_parent(self.config.output.output_file)
 
     def write_block(self, block: AcousticBlock):
@@ -95,7 +95,7 @@ class NpzSignalWriter(AcousticWriter):
         self._assign(self._p_loading, block.time_index, receiver_slice, _as_1d(loading, "block.p_loading"))
         self._assign(self._p_thickness, block.time_index, receiver_slice, _as_1d(thickness, "block.p_thickness"))
 
-        self._times[int(block.time_index)] = float(block.time_value)
+        self._times[int(block.time_index)] = _dimensional_time_value(self.config, block.time_value)
         self._write_count += 1
         if self.config.output.update.enabled and _is_flush_step(self._write_count, self.config.output.update.flush_interval_steps):
             self.flush()
@@ -175,8 +175,8 @@ class Hdf5MicArrayWriter(AcousticWriter):
         output_file = Path(self.config.output.output_file)
         _ensure_parent(output_file)
         _archive_existing_run_output(output_file)
-        self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
-        self.time_complete = _normalize_time_complete(time_complete)
+        self.time_values = _dimensional_time_array(self.config, time_values)
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
         self.n_receivers = int(receivers.count)
         self.topology_shape = None if receivers.topology is None else tuple(np.asarray(receivers.topology).shape)
         self.h5 = h5py.File(output_file, "a")
@@ -192,12 +192,13 @@ class Hdf5MicArrayWriter(AcousticWriter):
 
         step_number = _hdf5_step_number(block.time_index)
         group = h5.require_group(f"timestep_{step_number}")
-        group.attrs["time"] = float(block.time_value)
-        group.attrs["DT"] = self._dt_for_step(block.time_index, block.time_value)
+        time_value = _dimensional_time_value(self.config, block.time_value)
+        group.attrs["time"] = time_value
+        group.attrs["DT"] = self._dt_for_step(block.time_index, time_value)
         dset = _require_p_acou_dataset(group, self.n_receivers)
         dset[receiver_slice] = values.astype(dset.dtype, copy=False)
 
-        self.written_times[step_number] = float(block.time_value)
+        self.written_times[step_number] = time_value
         self._write_count += 1
         self._maybe_flush_and_update_xdmf()
 
@@ -278,8 +279,8 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         if self.mpi_context.is_root:
             _archive_existing_run_output(output_file)
         self.mpi_context.barrier()
-        self.time_values = None if time_values is None else np.asarray(time_values, dtype=float)
-        self.time_complete = _normalize_time_complete(time_complete)
+        self.time_values = _dimensional_time_array(self.config, time_values)
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
         self.n_receivers = int(receivers.count)
         self.topology_shape = None if receivers.topology is None else tuple(np.asarray(receivers.topology).shape)
         self.h5 = h5py.File(output_file, "a", **self.mpi_context.hdf5_file_kwargs(parallel_io=True))
@@ -309,8 +310,9 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
 
         step_number = _hdf5_step_number(block.time_index)
         group = h5.require_group(f"timestep_{step_number}")
-        group.attrs["time"] = float(block.time_value)
-        group.attrs["DT"] = self._dt_for_step(block.time_index, block.time_value)
+        time_value = _dimensional_time_value(self.config, block.time_value)
+        group.attrs["time"] = time_value
+        group.attrs["DT"] = self._dt_for_step(block.time_index, time_value)
         dset = _require_p_acou_dataset(group, self.n_receivers)
 
         local_start, local_count = split_range(batch_count, self.mpi_context.rank, self.mpi_context.size)
@@ -319,7 +321,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             global_stop = global_start + local_count
             dset[global_start:global_stop] = values[local_start:local_start + local_count].astype(dset.dtype, copy=False)
 
-        self.written_times[step_number] = float(block.time_value)
+        self.written_times[step_number] = time_value
         self._write_count += 1
 
     def flush(self):
@@ -414,6 +416,28 @@ def _time_complete_array(time_complete: Array | None):
     if time_complete is None:
         return np.array([np.nan, np.nan], dtype=float)
     return np.asarray(time_complete, dtype=float)
+
+
+def _time_scale(config: AconekoConfig):
+    params = config.acoustic_parameters
+    return float(params.length_scale) / float(params.velocity_scale)
+
+
+def _dimensional_time_value(config: AconekoConfig, value: float):
+    return float(value) * _time_scale(config)
+
+
+def _dimensional_time_array(config: AconekoConfig, values: Array | None):
+    if values is None:
+        return None
+    return np.asarray(values, dtype=float) * _time_scale(config)
+
+
+def _dimensional_time_complete(config: AconekoConfig, time_complete: tuple[float, float] | Array | None):
+    arr = _normalize_time_complete(time_complete)
+    if arr is None:
+        return None
+    return arr * _time_scale(config)
 
 
 def _write_time_complete_attr(h5: h5py.File, time_complete: Array | None):
