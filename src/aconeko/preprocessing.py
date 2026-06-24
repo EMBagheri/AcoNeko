@@ -41,13 +41,15 @@ class Hdf5Preprocessor:
 
         processed_file = _processed_file_name(hdf5_cfg.source_file)
 
-        if self.mpi_context.is_root:
-            self._run_hdf5_preprocessing(hdf5_cfg, processed_file)
+        if self.mpi_context.is_parallel:
+            self._run_hdf5_preprocessing_parallel(hdf5_cfg, processed_file)
+        else:
+            self._run_hdf5_preprocessing_serial(hdf5_cfg, processed_file)
 
         self.mpi_context.barrier()
         return self._config_with_processed_source(processed_file)
 
-    def _run_hdf5_preprocessing(self, hdf5_cfg: Hdf5SourceConfig, processed_file: Path):
+    def _run_hdf5_preprocessing_serial(self, hdf5_cfg: Hdf5SourceConfig, processed_file: Path):
         source_file = Path(hdf5_cfg.source_file)
         if not source_file.exists():
             raise FileNotFoundError(f"Source HDF5 file not found: {source_file}")
@@ -67,28 +69,80 @@ class Hdf5Preprocessor:
         dt = _validate_and_get_dt(tau)
 
         if hdf5_cfg.filter.enabled:
-            cutoff = hdf5_cfg.filter.cutoff_frequency
-            if cutoff is None:
-                raise ValueError("source.hdf5.filter.cutoff_frequency is required when filtering is enabled.")
-            pressures = _butter_lowpass_filter(
-                data=pressures,
-                cutoff_frequency=float(cutoff),
-                sampling_frequency=1.0 / dt,
-                order=int(hdf5_cfg.filter.order),
-            )
-            pressure_derivatives = _butter_lowpass_filter(
-                data=pressure_derivatives,
-                cutoff_frequency=float(cutoff),
-                sampling_frequency=1.0 / dt,
-                order=int(hdf5_cfg.filter.order),
+            pressures, pressure_derivatives = _filter_pressure_pair(
+                hdf5_cfg=hdf5_cfg,
+                dt=dt,
+                pressures=pressures,
+                pressure_derivatives=pressure_derivatives,
             )
 
-        _write_processed_hdf5(
+        _write_processed_hdf5_serial(
             output_file=processed_file,
             static_data=static_data,
             step_indices=step_indices,
             tau=tau,
             dt=dt,
+            pressures=pressures,
+            pressure_derivatives=pressure_derivatives,
+        )
+
+    def _run_hdf5_preprocessing_parallel(self, hdf5_cfg: Hdf5SourceConfig, processed_file: Path):
+        if not h5py.get_config().mpi:
+            raise RuntimeError(
+                "MPI-parallel HDF5 preprocessing requires h5py built with MPI support."
+            )
+
+        source_file = Path(hdf5_cfg.source_file)
+        if not source_file.exists():
+            raise FileNotFoundError(f"Source HDF5 file not found: {source_file}")
+
+        step_indices, tau, source_shape, static_data = _read_hdf5_source_metadata(hdf5_cfg)
+        tau = np.asarray(tau, dtype=float)
+        if len(source_shape) != 1:
+            raise ValueError(
+                "MPI-parallel HDF5 preprocessing currently expects 1D p and p_dot datasets. "
+                f"Got shape={source_shape}."
+            )
+
+        n_points = int(source_shape[0])
+        layout = self.mpi_context.split_source_range(n_points)
+        start = int(layout.local_start)
+        stop = int(layout.local_start + layout.local_count)
+
+        pressures, pressure_derivatives = _read_hdf5_source_series_slab(
+            hdf5_cfg=hdf5_cfg,
+            step_indices=step_indices,
+            start=start,
+            stop=stop,
+        )
+
+        if hdf5_cfg.time_interpolation.enabled:
+            tau, pressures, pressure_derivatives = _interpolate_to_uniform_tau(
+                tau=tau,
+                pressures=pressures,
+                pressure_derivatives=pressure_derivatives,
+            )
+
+        dt = _validate_and_get_dt(tau)
+
+        if hdf5_cfg.filter.enabled:
+            pressures, pressure_derivatives = _filter_pressure_pair(
+                hdf5_cfg=hdf5_cfg,
+                dt=dt,
+                pressures=pressures,
+                pressure_derivatives=pressure_derivatives,
+            )
+
+        _write_processed_hdf5_parallel(
+            output_file=processed_file,
+            mpi_context=self.mpi_context,
+            static_data=static_data,
+            step_indices=step_indices,
+            tau=tau,
+            dt=dt,
+            source_shape=source_shape,
+            local_start=start,
+            local_stop=stop,
             pressures=pressures,
             pressure_derivatives=pressure_derivatives,
         )
@@ -102,12 +156,15 @@ class Hdf5Preprocessor:
         return replace(self.config, source=new_source)
 
 
+Hdf5Preprocessor._run_hdf5_preprocessing = Hdf5Preprocessor._run_hdf5_preprocessing_serial
+
+
 def _processed_file_name(source_file: str | Path):
     source_path = Path(source_file)
     return source_path.with_name("processed_" + source_path.name)
 
 
-def _read_hdf5_source_series(hdf5_cfg: Hdf5SourceConfig):
+def _read_hdf5_source_metadata(hdf5_cfg: Hdf5SourceConfig):
     source_file = Path(hdf5_cfg.source_file)
     with h5py.File(source_file, "r") as h5:
         if "static" not in h5:
@@ -132,8 +189,7 @@ def _read_hdf5_source_series(hdf5_cfg: Hdf5SourceConfig):
             raise ValueError("HDF5 preprocessing requires at least two selected timesteps.")
 
         tau: list[float] = []
-        pressures: list[Array] = []
-        pressure_derivatives: list[Array] = []
+        source_shape = None
         for step in step_indices:
             group_name = f"timestep_{step}"
             group = h5[group_name]
@@ -141,15 +197,55 @@ def _read_hdf5_source_series(hdf5_cfg: Hdf5SourceConfig):
                 raise KeyError(f"{group_name} must contain p and p_dot datasets.")
             if "time" not in group.attrs:
                 raise KeyError(f"{group_name} must have a time attribute.")
-            p = np.asarray(group["p"][:], dtype=float)
-            p_dot = np.asarray(group["p_dot"][:], dtype=float)
-            if p.shape != p_dot.shape:
+            if group["p"].shape != group["p_dot"].shape:
                 raise ValueError(f"{group_name}: p and p_dot shapes do not match.")
+            if source_shape is None:
+                source_shape = tuple(group["p"].shape)
+            elif tuple(group["p"].shape) != source_shape:
+                raise ValueError(f"{group_name}: p shape differs from the first selected timestep.")
             tau.append(float(group.attrs["time"]))
+
+    if source_shape is None:
+        raise ValueError("No valid HDF5 source shape found.")
+    return step_indices, tau, source_shape, static_data
+
+
+def _read_hdf5_source_series(hdf5_cfg: Hdf5SourceConfig):
+    step_indices, tau, source_shape, static_data = _read_hdf5_source_metadata(hdf5_cfg)
+    pressures, pressure_derivatives = _read_hdf5_source_series_slab(
+        hdf5_cfg=hdf5_cfg,
+        step_indices=step_indices,
+        start=0,
+        stop=int(source_shape[0]),
+    )
+    return step_indices, tau, pressures, pressure_derivatives, static_data
+
+
+def _read_hdf5_source_series_slab(
+    *,
+    hdf5_cfg: Hdf5SourceConfig,
+    step_indices: list[int],
+    start: int,
+    stop: int,
+):
+    source_file = Path(hdf5_cfg.source_file)
+    local_count = int(stop) - int(start)
+    pressures = []
+    pressure_derivatives = []
+
+    with h5py.File(source_file, "r") as h5:
+        for step in step_indices:
+            group = h5[f"timestep_{step}"]
+            if local_count > 0:
+                p = np.asarray(group["p"][start:stop], dtype=float)
+                p_dot = np.asarray(group["p_dot"][start:stop], dtype=float)
+            else:
+                p = np.empty((0,), dtype=float)
+                p_dot = np.empty((0,), dtype=float)
             pressures.append(p)
             pressure_derivatives.append(p_dot)
 
-    return step_indices, tau, pressures, pressure_derivatives, static_data
+    return np.asarray(pressures, dtype=float), np.asarray(pressure_derivatives, dtype=float)
 
 
 def _last_valid_step(h5: h5py.File, available: list[int]):
@@ -171,13 +267,48 @@ def _interpolate_to_uniform_tau(tau: Array, pressures: Array, pressure_derivativ
 
 def _interp_time_series(tau: Array, uniform_tau: Array, values: Array):
     flat = values.reshape(values.shape[0], -1)
-    out = np.empty((uniform_tau.size, flat.shape[1]), dtype=float)
-    for i in range(flat.shape[1]):
-        out[:, i] = np.interp(uniform_tau, tau, flat[:, i])
+    if flat.shape[1] == 0:
+        return np.empty((uniform_tau.size,) + values.shape[1:], dtype=float)
+
+    indices = np.searchsorted(tau, uniform_tau, side="right") - 1
+    indices = np.clip(indices, 0, tau.size - 2)
+    t0 = tau[indices]
+    t1 = tau[indices + 1]
+    weights = (uniform_tau - t0) / (t1 - t0)
+
+    out = (1.0 - weights[:, None]) * flat[indices, :] + weights[:, None] * flat[indices + 1, :]
     return out.reshape((uniform_tau.size,) + values.shape[1:])
 
 
+def _filter_pressure_pair(
+    *,
+    hdf5_cfg: Hdf5SourceConfig,
+    dt: float,
+    pressures: Array,
+    pressure_derivatives: Array,
+):
+    cutoff = hdf5_cfg.filter.cutoff_frequency
+    if cutoff is None:
+        raise ValueError("source.hdf5.filter.cutoff_frequency is required when filtering is enabled.")
+    pressures = _butter_lowpass_filter(
+        data=pressures,
+        cutoff_frequency=float(cutoff),
+        sampling_frequency=1.0 / dt,
+        order=int(hdf5_cfg.filter.order),
+    )
+    pressure_derivatives = _butter_lowpass_filter(
+        data=pressure_derivatives,
+        cutoff_frequency=float(cutoff),
+        sampling_frequency=1.0 / dt,
+        order=int(hdf5_cfg.filter.order),
+    )
+    return pressures, pressure_derivatives
+
+
 def _butter_lowpass_filter(data: Array, cutoff_frequency: float, sampling_frequency: float, order: int):
+    if np.asarray(data).size == 0:
+        return np.array(data, copy=True)
+
     try:
         from scipy.signal import butter, filtfilt
     except Exception as exc:  
@@ -213,7 +344,7 @@ def _validate_and_get_dt(tau: Array):
     return dt
 
 
-def _write_processed_hdf5(
+def _write_processed_hdf5_serial(
     *,
     output_file: Path,
     static_data: dict[str, Array],
@@ -237,4 +368,51 @@ def _write_processed_hdf5(
             group.attrs["DT"] = float(dt)
 
         h5.create_dataset("tau", data=np.asarray(tau, dtype=float))
+        h5.attrs["DT"] = float(dt)
+
+
+_write_processed_hdf5 = _write_processed_hdf5_serial
+
+
+def _write_processed_hdf5_parallel(
+    *,
+    output_file: Path,
+    mpi_context: MpiContext,
+    static_data: dict[str, Array],
+    step_indices: list[int],
+    tau: Array,
+    dt: float,
+    source_shape: tuple[int, ...],
+    local_start: int,
+    local_stop: int,
+    pressures: Array,
+    pressure_derivatives: Array,
+):
+    if mpi_context.is_root:
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+    mpi_context.barrier()
+
+    kwargs = mpi_context.hdf5_file_kwargs(parallel_io=True)
+    with h5py.File(output_file, "w", **kwargs) as h5:
+        static = h5.create_group("static")
+        for name, values in static_data.items():
+            values = np.asarray(values)
+            dset = static.create_dataset(name, shape=values.shape, dtype=values.dtype)
+            if mpi_context.is_root:
+                dset[...] = values
+
+        for i, step in enumerate(step_indices):
+            group = h5.create_group(f"timestep_{step}")
+            p_dataset = group.create_dataset("p", shape=source_shape, dtype=float)
+            p_dot_dataset = group.create_dataset("p_dot", shape=source_shape, dtype=float)
+            group.attrs["time"] = float(tau[i])
+            group.attrs["DT"] = float(dt)
+
+            if local_stop > local_start:
+                p_dataset[local_start:local_stop] = pressures[i]
+                p_dot_dataset[local_start:local_stop] = pressure_derivatives[i]
+
+        tau_dataset = h5.create_dataset("tau", shape=np.asarray(tau).shape, dtype=float)
+        if mpi_context.is_root:
+            tau_dataset[...] = np.asarray(tau, dtype=float)
         h5.attrs["DT"] = float(dt)
