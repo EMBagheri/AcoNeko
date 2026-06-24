@@ -150,7 +150,7 @@ class ConfigLoader:
                 if key in _LEGACY_KEYS or "-" in str(key):
                     raise ConfigError(
                         f"Unsupported legacy/non-snake_case key '{key_path}'. "
-                        "Use the new snake_case YAML format only."
+                        "Use the snake_case YAML format only."
                     )
                 self._reject_legacy_keys(value, key_path)
         elif isinstance(raw, list):

@@ -100,7 +100,7 @@ class Hdf5Preprocessor:
         tau = np.asarray(tau, dtype=float)
         if len(source_shape) != 1:
             raise ValueError(
-                "MPI-parallel HDF5 preprocessing currently expects 1D p and p_dot datasets. "
+                "MPI-parallel HDF5 preprocessing expects 1D p and p_dot datasets. "
                 f"Got shape={source_shape}."
             )
 
