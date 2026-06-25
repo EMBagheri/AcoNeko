@@ -57,6 +57,7 @@ class AcousticStreamingProcessor:
                 local_bounds = self.geometry_model.compute_local_bounds(source_geometry, receivers)
             with self.profiler.section("mpi.allreduce_bounds"):
                 global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
+            self._last_time_complete = None
 
             if self.config.source.mode == "hdf5_batch":
                 with self.profiler.section("processor.run_hdf5_total"):
@@ -142,6 +143,7 @@ class AcousticStreamingProcessor:
                 self.temporal_scheme.initialize_from_steps(output_handles, global_bounds)
         time_values = self.temporal_scheme.output_times_for_tau()
         time_complete = self._time_complete_metadata(default_time_values=time_values)
+        self._remember_time_complete(time_complete)
 
         if self._uses_deposit_method():
             self._run_hdf5_deposit(
@@ -304,6 +306,15 @@ class AcousticStreamingProcessor:
                         time_index=output_index,
                     )
 
+                if writer_active:
+                    self._refresh_stream_time_complete(
+                        first_source_time=first_source_time,
+                        last_source_time=current_step.time,
+                        last_output_index=output_index,
+                        global_bounds=global_bounds,
+                        update_writer=True,
+                    )
+
                 self._process_step_pair(
                     source_geometry=source_geometry,
                     receivers=receivers,
@@ -380,6 +391,14 @@ class AcousticStreamingProcessor:
                 ready_stop = max(next_flush_index, ready_stop_candidate)
                 flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
                 if flush_stop > next_flush_index:
+                    if writer_active:
+                        self._refresh_stream_time_complete(
+                            first_source_time=first_source_time,
+                            last_source_time=current_step.time,
+                            last_output_index=flush_stop - 1,
+                            global_bounds=global_bounds,
+                            update_writer=True,
+                        )
                     self._flush_deposited_indices(
                         pending=pending,
                         receivers=receivers,
@@ -687,6 +706,26 @@ class AcousticStreamingProcessor:
             return (float(default_time_values[0]), float(default_time_values[-1]))
         return None
 
+    def _remember_time_complete(self, time_complete):
+        self._last_time_complete = time_complete
+        return time_complete
+
+    def _time_complete_text(self, time_complete=None):
+        if time_complete is None:
+            time_complete = getattr(self, "_last_time_complete", None)
+        if time_complete is None:
+            return "time_complete=[nan, nan]"
+        arr = np.asarray(time_complete, dtype=float).reshape(-1)
+        if arr.size < 2 or not np.all(np.isfinite(arr[:2])):
+            return "time_complete=[nan, nan]"
+        return f"time_complete=[{arr[0]:.6e}, {arr[1]:.6e}]"
+
+    def _append_time_complete_to_message(self, message: str):
+        text = self._time_complete_text()
+        if message:
+            return f"{message} | {text}"
+        return text
+
     def _compute_time_complete(
         self,
         *,
@@ -701,7 +740,6 @@ class AcousticStreamingProcessor:
             or last_source_time is None
             or last_output_index < first_output_index
             or self.temporal_scheme.dt_effective is None
-            or self.temporal_scheme.bounds is None
         ):
             return (float("nan"), float("nan"))
 
@@ -713,13 +751,14 @@ class AcousticStreamingProcessor:
             return (float(complete_start), float(complete_end))
         return (float("nan"), float("nan"))
 
-    def _update_stream_time_complete(
+    def _refresh_stream_time_complete(
         self,
         *,
         first_source_time: float | None,
         last_source_time: float | None,
         last_output_index: int,
         global_bounds,
+        update_writer: bool,
     ):
         time_complete = self._compute_time_complete(
             first_source_time=first_source_time,
@@ -728,13 +767,32 @@ class AcousticStreamingProcessor:
             last_output_index=int(last_output_index),
             global_bounds=global_bounds,
         )
-        if hasattr(self.writer, "set_time_complete"):
+        self._remember_time_complete(time_complete)
+        if update_writer and hasattr(self.writer, "set_time_complete"):
             with self.profiler.section("writer.set_time_complete"):
                 self.writer.set_time_complete(time_complete)
+        return time_complete
+
+    def _update_stream_time_complete(
+        self,
+        *,
+        first_source_time: float | None,
+        last_source_time: float | None,
+        last_output_index: int,
+        global_bounds,
+    ):
+        time_complete = self._refresh_stream_time_complete(
+            first_source_time=first_source_time,
+            last_source_time=last_source_time,
+            last_output_index=last_output_index,
+            global_bounds=global_bounds,
+            update_writer=True,
+        )
         if self.mpi_context.should_print(self.config.display.print_rank):
             print(
                 "[aconeko] complete observer-time range "
-                f"time_complete=[{time_complete[0]:.6e}, {time_complete[1]:.6e}]."
+                f"{self._time_complete_text(time_complete)}.",
+                flush=True,
             )
         return time_complete
 
@@ -751,8 +809,12 @@ class AcousticStreamingProcessor:
 
     def _progress_offline(self, completed: int, total: int, message: str = ""):
         if self.mpi_context.should_print(self.config.display.print_rank):
-            self.progress_reporter.offline_progress(completed, total, message=message)
+            self.progress_reporter.offline_progress(
+                completed,
+                total,
+                message=self._append_time_complete_to_message(message),
+            )
 
     def _progress_stream(self, message: str):
         if self.mpi_context.should_print(self.config.display.print_rank):
-            self.progress_reporter.stream_event(message)
+            self.progress_reporter.stream_event(self._append_time_complete_to_message(message))
