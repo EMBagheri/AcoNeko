@@ -41,6 +41,7 @@ class PSDApp:
         self.font_axis_label_bold = tk.BooleanVar(value=False)
         self.font_axis_numbers_bold = tk.BooleanVar(value=False)
         self.font_legend_bold = tk.BooleanVar(value=False)
+        self.only_complete_signal = tk.BooleanVar(value=False)
 
         self.x_axis_label_text = tk.StringVar(value="Frequency (Hz)")
         self.y_axis_label_text = tk.StringVar(value="SPL (dB)")
@@ -86,6 +87,7 @@ class PSDApp:
         tk.Label(frame, text="Legend Font Size").grid(row=10, column=0, sticky="e")
         tk.Entry(frame, textvariable=self.font_legend, width=10).grid(row=10, column=1)
         tk.Checkbutton(frame, text="Bold", variable=self.font_legend_bold).grid(row=10, column=2)
+        tk.Checkbutton(frame, text="Only take complete signal", variable=self.only_complete_signal).grid(row=11, column=2, sticky="w")
 
         tk.Label(frame, text="X Axis Label").grid(row=11, column=0, sticky="e")
         tk.Entry(frame, textvariable=self.x_axis_label_text, width=15).grid(row=11, column=1)
@@ -241,6 +243,35 @@ class PSDApp:
         else:
             messagebox.showerror("Error", "No file selected")
 
+
+    def _load_npz_time_complete(self, file_path):
+        with np.load(file_path, allow_pickle=True) as data:
+            if "time_complete" not in data.files:
+                return None
+            time_complete = np.asarray(data["time_complete"], dtype=float).reshape(-1)
+        if time_complete.size < 2 or not np.all(np.isfinite(time_complete[:2])):
+            return None
+        if time_complete[0] > time_complete[1]:
+            return None
+        return time_complete[:2]
+
+    def _apply_complete_signal_mask(self, file_path, filetype, t, p, t_scale):
+        if not self.only_complete_signal.get():
+            return t, p, True
+        if filetype != "npz":
+            messagebox.showerror("Error", "Complete-signal masking is only available for NPZ files with time_complete.")
+            return t, p, False
+        time_complete = self._load_npz_time_complete(file_path)
+        if time_complete is None:
+            messagebox.showerror("Error", f"No valid time_complete found in file {file_path}")
+            return t, p, False
+        time_complete = time_complete * t_scale
+        mask = (t >= time_complete[0]) & (t <= time_complete[1])
+        if np.count_nonzero(mask) < 2:
+            messagebox.showerror("Error", f"Complete signal interval has fewer than two samples in file {file_path}")
+            return t, p, False
+        return t[mask], p[mask], True
+
     def apply_settings(self):
         if not self.datasets:
             messagebox.showerror("Error", "No files loaded")
@@ -290,6 +321,10 @@ class PSDApp:
                 p = p[:,col] * p_scale
             else:
                 p = p.flatten() * p_scale
+
+            t, p, ok = self._apply_complete_signal_mask(file_path, filetype, t, p, t_scale)
+            if not ok:
+                continue
 
             if len(t) < 2 or len(p) < 2:
                 messagebox.showerror("Error", f"Insufficient data in file {file_path}")
@@ -403,6 +438,7 @@ class PSDApp:
             "font_axis_numbers_bold": self.font_axis_numbers_bold.get(),
             "font_legend": self.font_legend.get(),
             "font_legend_bold": self.font_legend_bold.get(),
+            "only_complete_signal": self.only_complete_signal.get(),
             "x_axis_label_text": self.x_axis_label_text.get(),
             "y_axis_label_text": self.y_axis_label_text.get(),
             "datasets": self.datasets
@@ -437,6 +473,7 @@ class PSDApp:
                 self.font_axis_numbers_bold.set(state.get("font_axis_numbers_bold", False))
                 self.font_legend.set(state.get("font_legend", 10.0))
                 self.font_legend_bold.set(state.get("font_legend_bold", False))
+                self.only_complete_signal.set(state.get("only_complete_signal", False))
                 self.x_axis_label_text.set(state.get("x_axis_label_text", "Frequency (Hz)"))
                 self.y_axis_label_text.set(state.get("y_axis_label_text", "SPL (dB)"))
                 self.datasets = state.get("datasets", [])
