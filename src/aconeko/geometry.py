@@ -186,6 +186,17 @@ class RotatingReferenceFrameGeometryModel:
         observers = _as_points(receivers.points, "receivers.points")
         c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
 
+        if np.linalg.norm(self.omega_vector) <= 0.0:
+            local_min = np.inf
+            local_max = 0.0
+            for observer_point in observers:
+                r_mag = np.linalg.norm(source - observer_point[None, :], axis=1)
+                if r_mag.size == 0:
+                    continue
+                local_min = min(local_min, float(np.min(r_mag) / c))
+                local_max = max(local_max, float(np.max(r_mag) / c))
+            return _finalize_bounds(local_min, local_max)
+
         # Axial and radial position of each source point
         xi_s = source - self.center[None, :]
         z_s = xi_s @ self.axis

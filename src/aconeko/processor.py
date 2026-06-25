@@ -274,6 +274,8 @@ class AcousticStreamingProcessor:
                 self.writer.open(receivers, time_values=None, time_complete=None)
 
         previous_step: SourceStep | None = None
+        first_source_time: float | None = None
+        last_source_time: float | None = None
         output_index = 0
 
         try:
@@ -283,6 +285,10 @@ class AcousticStreamingProcessor:
                 self._progress_stream(
                     f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
                 )
+
+                if first_source_time is None:
+                    first_source_time = float(current_step.time)
+                last_source_time = float(current_step.time)
 
                 if previous_step is None:
                     previous_step = current_step
@@ -312,6 +318,13 @@ class AcousticStreamingProcessor:
 
                 previous_step = current_step
                 output_index += 1
+            if writer_active:
+                self._update_stream_time_complete(
+                    first_source_time=first_source_time,
+                    last_source_time=last_source_time,
+                    last_output_index=output_index - 1,
+                    global_bounds=global_bounds,
+                )
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
@@ -325,6 +338,8 @@ class AcousticStreamingProcessor:
 
         pending: dict[PendingKey, AcousticBlock] = {}
         previous_step: SourceStep | None = None
+        first_source_time: float | None = None
+        last_source_time: float | None = None
         next_flush_index = 0
         pair_count = 0
 
@@ -335,6 +350,10 @@ class AcousticStreamingProcessor:
                 self._progress_stream(
                     f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
                 )
+
+                if first_source_time is None:
+                    first_source_time = float(current_step.time)
+                last_source_time = float(current_step.time)
 
                 if previous_step is None:
                     previous_step = current_step
@@ -382,6 +401,13 @@ class AcousticStreamingProcessor:
                 writer_active=writer_active,
             )
             self._progress_stream(f"final flush output_before={next_flush_index}")
+            if writer_active:
+                self._update_stream_time_complete(
+                    first_source_time=first_source_time,
+                    last_source_time=last_source_time,
+                    last_output_index=next_flush_index - 1,
+                    global_bounds=global_bounds,
+                )
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
@@ -660,6 +686,57 @@ class AcousticStreamingProcessor:
         if default_time_values is not None and len(default_time_values) > 0:
             return (float(default_time_values[0]), float(default_time_values[-1]))
         return None
+
+    def _compute_time_complete(
+        self,
+        *,
+        first_source_time: float | None,
+        last_source_time: float | None,
+        first_output_index: int,
+        last_output_index: int,
+        global_bounds,
+    ):
+        if (
+            first_source_time is None
+            or last_source_time is None
+            or last_output_index < first_output_index
+            or self.temporal_scheme.dt_effective is None
+            or self.temporal_scheme.bounds is None
+        ):
+            return (float("nan"), float("nan"))
+
+        first_output_time = self.temporal_scheme.output_time_for_index(int(first_output_index))
+        last_output_time = self.temporal_scheme.output_time_for_index(int(last_output_index))
+        complete_start = max(float(first_output_time), float(first_source_time) + float(global_bounds.t_max_delay))
+        complete_end = min(float(last_output_time), float(last_source_time) + float(global_bounds.t_min_delay))
+        if complete_start <= complete_end:
+            return (float(complete_start), float(complete_end))
+        return (float("nan"), float("nan"))
+
+    def _update_stream_time_complete(
+        self,
+        *,
+        first_source_time: float | None,
+        last_source_time: float | None,
+        last_output_index: int,
+        global_bounds,
+    ):
+        time_complete = self._compute_time_complete(
+            first_source_time=first_source_time,
+            last_source_time=last_source_time,
+            first_output_index=0,
+            last_output_index=int(last_output_index),
+            global_bounds=global_bounds,
+        )
+        if hasattr(self.writer, "set_time_complete"):
+            with self.profiler.section("writer.set_time_complete"):
+                self.writer.set_time_complete(time_complete)
+        if self.mpi_context.should_print(self.config.display.print_rank):
+            print(
+                "[aconeko] complete observer-time range "
+                f"time_complete=[{time_complete[0]:.6e}, {time_complete[1]:.6e}]."
+            )
+        return time_complete
 
     def _uses_deposit_method(self):
         return (

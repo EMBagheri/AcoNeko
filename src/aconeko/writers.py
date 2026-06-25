@@ -46,6 +46,11 @@ class AcousticWriter(ABC):
         for block in blocks:
             self.write_block(block)
 
+    def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
+        """
+        Updates the time_complete interval, no action in the base class.
+        """
+
     def flush(self):
         """
         Flushes buffered data to the output file.
@@ -99,6 +104,9 @@ class NpzSignalWriter(AcousticWriter):
         self._write_count += 1
         if self.config.output.update.enabled and _is_flush_step(self._write_count, self.config.output.update.flush_interval_steps):
             self.flush()
+
+    def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
 
     def flush(self):
         self._require_open()
@@ -201,6 +209,11 @@ class Hdf5MicArrayWriter(AcousticWriter):
         self.written_times[step_number] = time_value
         self._write_count += 1
         self._maybe_flush_and_update_xdmf()
+
+    def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
+        if self.h5 is not None:
+            _write_time_complete_attr(self.h5, self.time_complete)
 
     def flush(self):
         if self.h5 is not None:
@@ -323,6 +336,12 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
 
         self.written_times[step_number] = time_value
         self._write_count += 1
+
+    def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
+        self.time_complete = _dimensional_time_complete(self.config, time_complete)
+        if self.h5 is not None:
+            _write_time_complete_attr(self.h5, self.time_complete)
+            self.mpi_context.barrier()
 
     def flush(self):
         if self.h5 is not None:
