@@ -236,19 +236,43 @@ class Hdf5BatchSourceReader(SourceReader):
 
         read_start_time = float(aligned_times[start_pos])
         read_end_time = float(aligned_times[end_pos])
-        complete_start = read_start_time + float(bounds.t_max_delay)
-        complete_end = read_end_time + float(bounds.t_min_delay)
-        output_complete_start = max(output_start, complete_start)
-        output_complete_end = min(output_end, complete_end)
-        has_complete_range = output_complete_start <= output_complete_end
-        if has_complete_range:
-            self._time_complete = (float(output_complete_start), float(output_complete_end))
+        receiver_min = getattr(bounds, "receiver_min_delay", None)
+        receiver_max = getattr(bounds, "receiver_max_delay", None)
+        # Complete range of each receiver, nan where it has none
+        if receiver_min is not None and receiver_max is not None:
+            receiver_min = np.asarray(receiver_min, dtype=float)
+            receiver_max = np.asarray(receiver_max, dtype=float)
+            complete_start = np.maximum(float(output_start), read_start_time + receiver_max)
+            complete_end = np.minimum(float(output_end), read_end_time + receiver_min)
+            self._time_complete = np.column_stack((complete_start, complete_end))
+            invalid = self._time_complete[:, 0] > self._time_complete[:, 1]
+            self._time_complete[invalid, :] = np.nan
+            finite_rows = np.isfinite(self._time_complete).all(axis=1)
+            has_complete_range = bool(np.any(finite_rows))
+            if has_complete_range:
+                common_start = float(np.nanmax(self._time_complete[:, 0]))
+                common_end = float(np.nanmin(self._time_complete[:, 1]))
+            else:
+                common_start = float("nan")
+                common_end = float("nan")
         else:
-            self._time_complete = (float("nan"), float("nan"))
+            complete_start = read_start_time + float(bounds.t_max_delay)
+            complete_end = read_end_time + float(bounds.t_min_delay)
+            output_complete_start = max(output_start, complete_start)
+            output_complete_end = min(output_end, complete_end)
+            has_complete_range = output_complete_start <= output_complete_end
+            if has_complete_range:
+                self._time_complete = (float(output_complete_start), float(output_complete_end))
+                common_start = float(output_complete_start)
+                common_end = float(output_complete_end)
+            else:
+                self._time_complete = (float("nan"), float("nan"))
+                common_start = float("nan")
+                common_end = float("nan")
 
         if self._should_print():
             if has_complete_range:
-                complete_text = f"[{output_complete_start:.6e}, {output_complete_end:.6e}]"
+                complete_text = f"[{common_start:.6e}, {common_end:.6e}]"
             else:
                 complete_text = "[nan, nan] (no complete observer-time samples)"
             print(
@@ -256,11 +280,11 @@ class Hdf5BatchSourceReader(SourceReader):
                 f"time_complete={complete_text} "
                 f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
             )
-            if clamped_before or clamped_after or output_complete_start > output_start or output_complete_end < output_end:
+            if clamped_before or clamped_after or common_start > output_start or common_end < output_end:
                 sides = []
-                if clamped_before or output_complete_start > output_start:
+                if clamped_before or common_start > output_start:
                     sides.append("before the first available step")
-                if clamped_after or output_complete_end < output_end:
+                if clamped_after or common_end < output_end:
                     sides.append("after the last available step")
                 side_text = " and ".join(sides) if sides else "at the selected boundary"
                 print(

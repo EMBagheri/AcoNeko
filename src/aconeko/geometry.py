@@ -70,17 +70,17 @@ class StationaryGeometryModel:
         observers = _as_points(receivers.points, "receivers.points")
         c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
 
-        local_min = np.inf
-        local_max = 0.0
+        receiver_min = np.full(observers.shape[0], np.inf, dtype=float)
+        receiver_max = np.zeros(observers.shape[0], dtype=float)
 
-        for observer_point in observers:
+        for i, observer_point in enumerate(observers):
             r_mag = np.linalg.norm(source - observer_point[None, :], axis=1)
             if r_mag.size == 0:
                 continue
-            local_min = min(local_min, float(np.min(r_mag) / c))
-            local_max = max(local_max, float(np.max(r_mag) / c))
+            receiver_min[i] = float(np.min(r_mag) / c)
+            receiver_max[i] = float(np.max(r_mag) / c)
 
-        return _finalize_bounds(local_min, local_max)
+        return _finalize_receiver_bounds(receiver_min, receiver_max)
 
     def compute_batch_geometry(
         self,
@@ -186,26 +186,24 @@ class RotatingReferenceFrameGeometryModel:
         observers = _as_points(receivers.points, "receivers.points")
         c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
 
+        receiver_min = np.full(observers.shape[0], np.inf, dtype=float)
+        receiver_max = np.zeros(observers.shape[0], dtype=float)
+
         if np.linalg.norm(self.omega_vector) <= 0.0:
-            local_min = np.inf
-            local_max = 0.0
-            for observer_point in observers:
+            for i, observer_point in enumerate(observers):
                 r_mag = np.linalg.norm(source - observer_point[None, :], axis=1)
                 if r_mag.size == 0:
                     continue
-                local_min = min(local_min, float(np.min(r_mag) / c))
-                local_max = max(local_max, float(np.max(r_mag) / c))
-            return _finalize_bounds(local_min, local_max)
+                receiver_min[i] = float(np.min(r_mag) / c)
+                receiver_max[i] = float(np.max(r_mag) / c)
+            return _finalize_receiver_bounds(receiver_min, receiver_max)
 
         # Axial and radial position of each source point
         xi_s = source - self.center[None, :]
         z_s = xi_s @ self.axis
         rho_s = np.linalg.norm(xi_s - z_s[:, None] * self.axis[None, :], axis=1)
 
-        local_min = np.inf
-        local_max = 0.0
-
-        for observer_point in observers:
+        for i, observer_point in enumerate(observers):
             xi_o = observer_point - self.center
             z_o = float(xi_o @ self.axis)
             rho_o = float(np.linalg.norm(xi_o - z_o * self.axis))
@@ -216,10 +214,10 @@ class RotatingReferenceFrameGeometryModel:
 
             if r_min.size == 0:
                 continue
-            local_min = min(local_min, float(np.min(r_min) / c))
-            local_max = max(local_max, float(np.max(r_max) / c))
+            receiver_min[i] = float(np.min(r_min) / c)
+            receiver_max[i] = float(np.max(r_max) / c)
 
-        return _finalize_bounds(local_min, local_max)
+        return _finalize_receiver_bounds(receiver_min, receiver_max)
 
     def rotate_observers_to_body_frame(self, observer_points: Array, time: float):
         """
@@ -386,6 +384,27 @@ def _positive_sound_speed(sound_speed: float):
     if c <= 0.0:
         raise ValueError("acoustic_parameters.sound_speed must be positive.")
     return c
+
+
+def _finalize_receiver_bounds(receiver_min: Array, receiver_max: Array):
+    receiver_min = np.asarray(receiver_min, dtype=float)
+    receiver_max = np.asarray(receiver_max, dtype=float)
+    finite = np.isfinite(receiver_min)
+    if not np.any(finite):
+        return PropagationBounds(
+            t_min_delay=float("inf"),
+            t_max_delay=0.0,
+            receiver_min_delay=receiver_min,
+            receiver_max_delay=receiver_max,
+        )
+    if np.any(receiver_max[finite] < receiver_min[finite]):
+        raise ValueError("Invalid propagation bounds: max delay is smaller than min delay.")
+    return PropagationBounds(
+        t_min_delay=float(np.min(receiver_min[finite])),
+        t_max_delay=float(np.max(receiver_max[finite])),
+        receiver_min_delay=receiver_min,
+        receiver_max_delay=receiver_max,
+    )
 
 
 def _finalize_bounds(local_min: float, local_max: float):

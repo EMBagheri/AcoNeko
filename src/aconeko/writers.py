@@ -425,10 +425,14 @@ def _next_archive_pair(output_path: Path, xdmf_path: Path):
 def _normalize_time_complete(time_complete: tuple[float, float] | Array | None):
     if time_complete is None:
         return None
-    arr = np.asarray(time_complete, dtype=float).reshape(-1)
-    if arr.size != 2:
-        raise ValueError(f"time_complete must contain two values, got shape {arr.shape}.")
-    return arr
+    arr = np.asarray(time_complete, dtype=float)
+    if arr.ndim == 1:
+        if arr.size != 2:
+            raise ValueError(f"1D time_complete must contain two values, got shape {arr.shape}.")
+        return arr
+    if arr.ndim == 2 and arr.shape[1] == 2:
+        return arr
+    raise ValueError(f"time_complete must have shape (2,) or (n_receivers, 2), got {arr.shape}.")
 
 
 def _time_complete_array(time_complete: Array | None):

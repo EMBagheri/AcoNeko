@@ -273,10 +273,13 @@ class ReceiverSet:
 class PropagationBounds:
     """
     Smallest and largest propagation delay over all receivers.
+    receiver_min_delay and receiver_max_delay hold them for each receiver, shape (n_receivers,).
     """
 
     t_min_delay: float
     t_max_delay: float
+    receiver_min_delay: Array | None = None
+    receiver_max_delay: Array | None = None
 
 
 @dataclass

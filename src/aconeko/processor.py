@@ -721,10 +721,7 @@ class AcousticStreamingProcessor:
         return f"time_complete=[{arr[0]:.6e}, {arr[1]:.6e}]"
 
     def _append_time_complete_to_message(self, message: str):
-        text = self._time_complete_text()
-        if message:
-            return f"{message} | {text}"
-        return text
+        return message
 
     def _compute_time_complete(
         self,
@@ -745,6 +742,18 @@ class AcousticStreamingProcessor:
 
         first_output_time = self.temporal_scheme.output_time_for_index(int(first_output_index))
         last_output_time = self.temporal_scheme.output_time_for_index(int(last_output_index))
+        receiver_min = getattr(global_bounds, "receiver_min_delay", None)
+        receiver_max = getattr(global_bounds, "receiver_max_delay", None)
+        if receiver_min is not None and receiver_max is not None:
+            receiver_min = np.asarray(receiver_min, dtype=float)
+            receiver_max = np.asarray(receiver_max, dtype=float)
+            complete_start = np.maximum(float(first_output_time), float(first_source_time) + receiver_max)
+            complete_end = np.minimum(float(last_output_time), float(last_source_time) + receiver_min)
+            time_complete = np.column_stack((complete_start, complete_end))
+            invalid = time_complete[:, 0] > time_complete[:, 1]
+            time_complete[invalid, :] = np.nan
+            return time_complete
+
         complete_start = max(float(first_output_time), float(first_source_time) + float(global_bounds.t_max_delay))
         complete_end = min(float(last_output_time), float(last_source_time) + float(global_bounds.t_min_delay))
         if complete_start <= complete_end:
@@ -788,12 +797,6 @@ class AcousticStreamingProcessor:
             global_bounds=global_bounds,
             update_writer=True,
         )
-        if self.mpi_context.should_print(self.config.display.print_rank):
-            print(
-                "[aconeko] complete observer-time range "
-                f"{self._time_complete_text(time_complete)}.",
-                flush=True,
-            )
         return time_complete
 
     def _uses_deposit_method(self):

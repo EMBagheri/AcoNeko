@@ -103,6 +103,24 @@ class MpiContext:
                 raise ValueError("No source points remain after applying source_region.")
             return local_bounds
 
+        # Delay bounds of each receiver if given
+        if local_bounds.receiver_min_delay is not None and local_bounds.receiver_max_delay is not None:
+            local_min = np.asarray(local_bounds.receiver_min_delay, dtype=float)
+            local_max = np.asarray(local_bounds.receiver_max_delay, dtype=float)
+            receiver_min = np.empty_like(local_min)
+            receiver_max = np.empty_like(local_max)
+            self.comm.Allreduce(local_min, receiver_min, op=MPI.MIN)
+            self.comm.Allreduce(local_max, receiver_max, op=MPI.MAX)
+            finite = np.isfinite(receiver_min)
+            if not np.any(finite):
+                raise ValueError("No source points remain after applying source_region on any rank.")
+            return PropagationBounds(
+                t_min_delay=float(np.min(receiver_min[finite])),
+                t_max_delay=float(np.max(receiver_max[finite])),
+                receiver_min_delay=receiver_min,
+                receiver_max_delay=receiver_max,
+            )
+
         t_min = self.comm.allreduce(float(local_bounds.t_min_delay), op=MPI.MIN)
         t_max = self.comm.allreduce(float(local_bounds.t_max_delay), op=MPI.MAX)
         if not np.isfinite(t_min):

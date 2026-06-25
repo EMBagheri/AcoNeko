@@ -256,11 +256,27 @@ class PSDApp:
             messagebox.showerror("Error", "No file selected")
 
 
-    def _load_npz_time_complete(self, file_path):
+    def _load_npz_time_complete(self, file_path, column=0):
         with np.load(file_path, allow_pickle=True) as data:
             if "time_complete" not in data.files:
                 return None
-            time_complete = np.asarray(data["time_complete"], dtype=float).reshape(-1)
+            arr = np.asarray(data["time_complete"], dtype=float)
+
+        if arr.ndim == 1:
+            if arr.size < 2:
+                return None
+            time_complete = arr[:2]
+        elif arr.ndim == 2 and arr.shape[1] == 2:
+            if column < 0 or column >= arr.shape[0]:
+                return None
+            time_complete = arr[column, :]
+        elif arr.ndim == 2 and arr.shape[0] == 2:
+            if column < 0 or column >= arr.shape[1]:
+                return None
+            time_complete = arr[:, column]
+        else:
+            return None
+
         if time_complete.size < 2 or not np.all(np.isfinite(time_complete[:2])):
             return None
         if time_complete[0] > time_complete[1]:
@@ -276,7 +292,7 @@ class PSDApp:
         if filetype != "npz":
             messagebox.showerror("Error", "Complete-signal masking is only available for NPZ files with time_complete.")
             return t, p, False
-        time_complete = self._load_npz_time_complete(file_path)
+        time_complete = self._load_npz_time_complete(file_path, column=dataset.get("col", 0))
         if time_complete is None:
             messagebox.showerror("Error", f"No valid time_complete found in file {file_path}")
             return t, p, False
