@@ -41,7 +41,6 @@ class PSDApp:
         self.font_axis_label_bold = tk.BooleanVar(value=False)
         self.font_axis_numbers_bold = tk.BooleanVar(value=False)
         self.font_legend_bold = tk.BooleanVar(value=False)
-        self.only_complete_signal = tk.BooleanVar(value=False)
 
         self.x_axis_label_text = tk.StringVar(value="Frequency (Hz)")
         self.y_axis_label_text = tk.StringVar(value="SPL (dB)")
@@ -87,7 +86,6 @@ class PSDApp:
         tk.Label(frame, text="Legend Font Size").grid(row=10, column=0, sticky="e")
         tk.Entry(frame, textvariable=self.font_legend, width=10).grid(row=10, column=1)
         tk.Checkbutton(frame, text="Bold", variable=self.font_legend_bold).grid(row=10, column=2)
-        tk.Checkbutton(frame, text="Only take complete signal", variable=self.only_complete_signal).grid(row=11, column=2, sticky="w")
 
         tk.Label(frame, text="X Axis Label").grid(row=11, column=0, sticky="e")
         tk.Entry(frame, textvariable=self.x_axis_label_text, width=15).grid(row=11, column=1)
@@ -119,6 +117,7 @@ class PSDApp:
         self.context_menu.add_command(label="Edit X Scale", command=self.edit_x_scale)
         self.context_menu.add_command(label="Edit Y Scale", command=self.edit_y_scale)
         self.context_menu.add_command(label="Edit Column Number", command=self.edit_column_number)
+        self.context_menu.add_command(label="Toggle Complete Signal", command=self.toggle_complete_signal)
 
     def load_file(self, filetype):
         file_path = filedialog.askopenfilename(filetypes=[(filetype.upper() + " files", f"*.{filetype}")])
@@ -138,7 +137,8 @@ class PSDApp:
                 "marker": None,
                 "linestyle": '-',
                 "linewidth": 1.0,
-                "filetype": filetype
+                "filetype": filetype,
+                "only_complete_signal": False
             })
             self.file_listbox.insert(tk.END, legend)
             self.update_file_listbox()
@@ -154,7 +154,10 @@ class PSDApp:
     def update_file_listbox(self):
         self.file_listbox.delete(0, tk.END)
         for dataset in self.datasets:
-            self.file_listbox.insert(tk.END, dataset["legend"])
+            label = dataset["legend"]
+            if dataset.get("only_complete_signal", False):
+                label += " [complete]"
+            self.file_listbox.insert(tk.END, label)
 
     def show_context_menu(self, event):
         try:
@@ -243,6 +246,15 @@ class PSDApp:
         else:
             messagebox.showerror("Error", "No file selected")
 
+    def toggle_complete_signal(self):
+        selected_index = self.file_listbox.curselection()
+        if selected_index:
+            dataset = self.datasets[selected_index[0]]
+            dataset["only_complete_signal"] = not dataset.get("only_complete_signal", False)
+            self.update_file_listbox()
+        else:
+            messagebox.showerror("Error", "No file selected")
+
 
     def _load_npz_time_complete(self, file_path):
         with np.load(file_path, allow_pickle=True) as data:
@@ -255,9 +267,12 @@ class PSDApp:
             return None
         return time_complete[:2]
 
-    def _apply_complete_signal_mask(self, file_path, filetype, t, p, t_scale):
-        if not self.only_complete_signal.get():
+    def _apply_complete_signal_mask(self, dataset, t, p):
+        if not dataset.get("only_complete_signal", False):
             return t, p, True
+        file_path = dataset["file_path"]
+        filetype = dataset["filetype"]
+        t_scale = dataset["t_scale"]
         if filetype != "npz":
             messagebox.showerror("Error", "Complete-signal masking is only available for NPZ files with time_complete.")
             return t, p, False
@@ -322,7 +337,7 @@ class PSDApp:
             else:
                 p = p.flatten() * p_scale
 
-            t, p, ok = self._apply_complete_signal_mask(file_path, filetype, t, p, t_scale)
+            t, p, ok = self._apply_complete_signal_mask(dataset, t, p)
             if not ok:
                 continue
 
@@ -438,7 +453,6 @@ class PSDApp:
             "font_axis_numbers_bold": self.font_axis_numbers_bold.get(),
             "font_legend": self.font_legend.get(),
             "font_legend_bold": self.font_legend_bold.get(),
-            "only_complete_signal": self.only_complete_signal.get(),
             "x_axis_label_text": self.x_axis_label_text.get(),
             "y_axis_label_text": self.y_axis_label_text.get(),
             "datasets": self.datasets
@@ -473,10 +487,12 @@ class PSDApp:
                 self.font_axis_numbers_bold.set(state.get("font_axis_numbers_bold", False))
                 self.font_legend.set(state.get("font_legend", 10.0))
                 self.font_legend_bold.set(state.get("font_legend_bold", False))
-                self.only_complete_signal.set(state.get("only_complete_signal", False))
                 self.x_axis_label_text.set(state.get("x_axis_label_text", "Frequency (Hz)"))
                 self.y_axis_label_text.set(state.get("y_axis_label_text", "SPL (dB)"))
+                old_global_complete = state.get("only_complete_signal", False)
                 self.datasets = state.get("datasets", [])
+                for dataset in self.datasets:
+                    dataset.setdefault("only_complete_signal", old_global_complete)
                 self.update_file_listbox()
                 messagebox.showinfo("State Loaded", f"State loaded from {file_path}")
             except Exception as e:
