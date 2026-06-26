@@ -464,7 +464,28 @@ def _dimensional_time_complete(config: AconekoConfig, time_complete: tuple[float
 
 
 def _write_time_complete_attr(h5: h5py.File, time_complete: Array | None):
-    h5.attrs["time_complete"] = _time_complete_array(time_complete)
+    h5.attrs["time_complete"] = _shared_time_complete_array(time_complete)
+    if "time_complete_path" in h5.attrs:
+        del h5.attrs["time_complete_path"]
+    if "time_complete" in h5:
+        del h5["time_complete"]
+
+
+def _shared_time_complete_array(time_complete: Array | None):
+    arr = _time_complete_array(time_complete).astype(float, copy=False)
+    if arr.ndim == 1:
+        if arr.size < 2 or not np.all(np.isfinite(arr[:2])) or arr[0] > arr[1]:
+            return np.array([np.nan, np.nan], dtype=float)
+        return arr[:2]
+    if arr.ndim == 2 and arr.shape[1] == 2:
+        if arr.shape[0] == 0 or not np.all(np.isfinite(arr)):
+            return np.array([np.nan, np.nan], dtype=float)
+        start = float(np.max(arr[:, 0]))
+        end = float(np.min(arr[:, 1]))
+        if start > end:
+            return np.array([np.nan, np.nan], dtype=float)
+        return np.array([start, end], dtype=float)
+    raise ValueError(f"time_complete must have shape (2,) or (n_receivers, 2), got {arr.shape}.")
 
 
 def _ensure_parent(path: str | Path):
