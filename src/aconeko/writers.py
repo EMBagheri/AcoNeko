@@ -328,11 +328,14 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         group.attrs["DT"] = self._dt_for_step(block.time_index, time_value)
         dset = _require_p_acou_dataset(group, self.n_receivers)
 
-        local_start, local_count = split_range(batch_count, self.mpi_context.rank, self.mpi_context.size)
-        if local_count > 0:
-            global_start = receiver_slice.start + local_start
-            global_stop = global_start + local_count
-            dset[global_start:global_stop] = values[local_start:local_start + local_count].astype(dset.dtype, copy=False)
+        if self.config.parallel.decomposition == "receiver":
+            dset[receiver_slice] = values.astype(dset.dtype, copy=False)
+        else:
+            local_start, local_count = split_range(batch_count, self.mpi_context.rank, self.mpi_context.size)
+            if local_count > 0:
+                global_start = receiver_slice.start + local_start
+                global_stop = global_start + local_count
+                dset[global_start:global_stop] = values[local_start:local_start + local_count].astype(dset.dtype, copy=False)
 
         self.written_times[step_number] = time_value
         self._write_count += 1

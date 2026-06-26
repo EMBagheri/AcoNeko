@@ -284,8 +284,7 @@ class ConfigLoader:
 
     def _parse_parallel(self, raw: dict[str, Any]):
         decomposition = str(raw.get("decomposition", "source")).lower()
-        if decomposition != "source":
-            raise ConfigError("Only parallel.decomposition='source' is supported in v1.")
+        _ensure_choice("parallel.decomposition", decomposition, {"source", "receiver"})
         return ParallelConfig(
             decomposition=decomposition,
             parallel_io=bool(raw.get("parallel_io", False)),
@@ -384,6 +383,15 @@ class ConfigLoader:
 
         if config.output.format == "npz" and config.parallel.parallel_io:
             raise ConfigError("parallel.parallel_io=true is only valid for HDF5 output.")
+
+        # Receiver decomposition writes parallel HDF5
+        if config.parallel.decomposition == "receiver":
+            if config.acoustic_analogy.model != "curle":
+                raise ConfigError("parallel.decomposition='receiver' is currently supported only for acoustic_analogy.model='curle'.")
+            if config.output.format != "hdf5":
+                raise ConfigError("parallel.decomposition='receiver' requires output.format='hdf5'.")
+            if not config.parallel.parallel_io:
+                raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
 
 
 def _required_section(raw: dict[str, Any], key: str, parent: str | None = None):

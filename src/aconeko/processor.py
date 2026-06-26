@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .data import AcousticBlock, AconekoConfig, ReceiverSet, SourceStep, SourceStepPair
+from .data import AcousticBlock, AconekoConfig, PropagationBounds, ReceiverSet, SourceLayout, SourceStep, SourceStepPair
 from .receivers import observer_batch_slices
 
 
@@ -46,7 +46,7 @@ class AcousticStreamingProcessor:
             with self.profiler.section("source_reader.get_global_source_size"):
                 global_source_size = int(self.source_reader.get_global_source_size())
             with self.profiler.section("mpi.split_source_range"):
-                source_layout = self.mpi_context.split_source_range(global_source_size)
+                source_layout = self._source_layout(global_source_size)
             with self.profiler.section("source_reader.read_static_geometry"):
                 source_geometry = self.source_reader.read_static_geometry(source_layout)
             with self.profiler.section("receiver_provider.get_receivers"):
@@ -54,7 +54,9 @@ class AcousticStreamingProcessor:
 
             # Propagation delay bounds over all ranks
             with self.profiler.section("geometry.compute_local_bounds"):
-                local_bounds = self.geometry_model.compute_local_bounds(source_geometry, receivers)
+                bounds_receivers = self._receiver_bounds_set(receivers)
+                local_bounds = self.geometry_model.compute_local_bounds(source_geometry, bounds_receivers)
+                local_bounds = self._local_bounds_for_decomposition(local_bounds)
             with self.profiler.section("mpi.allreduce_bounds"):
                 global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
             self._last_time_complete = None
@@ -114,6 +116,46 @@ class AcousticStreamingProcessor:
 
         self.config = effective_config
         self.source_reader = self.source_reader_factory(effective_config)
+
+
+    def _uses_receiver_decomposition(self):
+        return self.config.parallel.decomposition == "receiver"
+
+    def _source_layout(self, global_source_size: int):
+        if self._uses_receiver_decomposition():
+            return SourceLayout(
+                global_size=int(global_source_size),
+                local_start=0,
+                local_count=int(global_source_size),
+            )
+        return self.mpi_context.split_source_range(global_source_size)
+
+    def _receiver_owned_slice(self, receivers: ReceiverSet):
+        if not self._uses_receiver_decomposition():
+            return slice(0, receivers.count)
+        start, count = self.mpi_context.split_receiver_range(receivers.count)
+        if count <= 0:
+            raise ValueError("receiver decomposition requires at least one receiver per MPI rank.")
+        return slice(start, start + count)
+
+    def _receiver_bounds_set(self, receivers: ReceiverSet):
+        if not self._uses_receiver_decomposition():
+            return receivers
+        receiver_slice = self._receiver_owned_slice(receivers)
+        return ReceiverSet(points=receivers.points[receiver_slice], topology=None)
+
+    def _local_bounds_for_decomposition(self, local_bounds):
+        if not self._uses_receiver_decomposition():
+            return local_bounds
+        return PropagationBounds(
+            t_min_delay=float(local_bounds.t_min_delay),
+            t_max_delay=float(local_bounds.t_max_delay),
+        )
+
+    def _owned_observer_slices(self, receivers: ReceiverSet):
+        if self._uses_receiver_decomposition():
+            return [self._receiver_owned_slice(receivers)]
+        return observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size)
 
 
     def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
@@ -443,7 +485,7 @@ class AcousticStreamingProcessor:
         time_value: float,
         writer_active: bool,
     ):
-        for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
+        for observer_slice in self._owned_observer_slices(receivers):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_partial"):
                 local_block = self.acoustic_analogy.compute_partial(
@@ -472,7 +514,7 @@ class AcousticStreamingProcessor:
         output_index_min: int,
         output_index_max: int | None,
     ):
-        for observer_slice in observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size):
+        for observer_slice in self._owned_observer_slices(receivers):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_deposited_partials"):
                 local_blocks = self.acoustic_analogy.compute_deposited_partials(
@@ -576,7 +618,7 @@ class AcousticStreamingProcessor:
             )
             return
 
-        observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
+        observer_slices = list(self._owned_observer_slices(receivers))
         for time_index in time_indices:
             with self.profiler.section("temporal_scheme.output_time_for_index"):
                 time_value = self.temporal_scheme.output_time_for_index(int(time_index))
@@ -603,7 +645,7 @@ class AcousticStreamingProcessor:
     ):
         time_indices = list(time_indices)
         block_size = int(self.config.output.update.reduction_block_size)
-        observer_slices = list(observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size))
+        observer_slices = list(self._owned_observer_slices(receivers))
 
         for observer_slice in observer_slices:
             receiver_slice = self._normalized_observer_slice(observer_slice)
@@ -627,8 +669,11 @@ class AcousticStreamingProcessor:
                     local_values[row, :] = values
 
                 with self.profiler.section("processor.reduce_block"):
-                    with self.profiler.section("mpi.allreduce_sum.p_acou"):
-                        reduced_values = self.mpi_context.allreduce_sum(local_values)
+                    if self._uses_receiver_decomposition():
+                        reduced_values = local_values
+                    else:
+                        with self.profiler.section("mpi.allreduce_sum.p_acou"):
+                            reduced_values = self.mpi_context.allreduce_sum(local_values)
 
                 if writer_active:
                     blocks = [
@@ -663,6 +708,13 @@ class AcousticStreamingProcessor:
 
     def _reduce_block(self, block: AcousticBlock):
         if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+            if self._uses_receiver_decomposition():
+                return AcousticBlock(
+                    time_index=block.time_index,
+                    time_value=block.time_value,
+                    observer_slice=block.observer_slice,
+                    p_acou=np.asarray(block.p_acou, dtype=float),
+                )
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
                 p_acou = self.mpi_context.allreduce_sum(block.p_acou)
             return AcousticBlock(
