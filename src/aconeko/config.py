@@ -376,6 +376,15 @@ class ConfigLoader:
         if config.acoustic_analogy.model == "fwh" and not config.rotating_frame.enabled:
             raise ConfigError("acoustic_analogy.model='fwh' requires rotating_frame.enabled=true.")
 
+        # Receiver decomposition writes parallel HDF5
+        if config.parallel.decomposition == "receiver":
+            if config.acoustic_analogy.model not in {"curle", "fwh"}:
+                raise ConfigError("parallel.decomposition='receiver' supports acoustic_analogy.model='curle' or 'fwh'.")
+            if config.output.format != "hdf5":
+                raise ConfigError("parallel.decomposition='receiver' requires output.format='hdf5'.")
+            if not config.parallel.parallel_io:
+                raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
+
         if config.receiver.type == "point" and config.output.format != "npz":
             raise ConfigError("receiver.type='point' requires output.format='npz' in v1.")
         if config.receiver.type == "mic_array" and config.output.format != "hdf5":
@@ -383,15 +392,6 @@ class ConfigLoader:
 
         if config.output.format == "npz" and config.parallel.parallel_io:
             raise ConfigError("parallel.parallel_io=true is only valid for HDF5 output.")
-
-        # Receiver decomposition writes parallel HDF5
-        if config.parallel.decomposition == "receiver":
-            if config.acoustic_analogy.model != "curle":
-                raise ConfigError("parallel.decomposition='receiver' is currently supported only for acoustic_analogy.model='curle'.")
-            if config.output.format != "hdf5":
-                raise ConfigError("parallel.decomposition='receiver' requires output.format='hdf5'.")
-            if not config.parallel.parallel_io:
-                raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
 
 
 def _required_section(raw: dict[str, Any], key: str, parent: str | None = None):

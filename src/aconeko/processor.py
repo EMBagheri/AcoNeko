@@ -153,9 +153,22 @@ class AcousticStreamingProcessor:
         )
 
     def _owned_observer_slices(self, receivers: ReceiverSet):
-        if self._uses_receiver_decomposition():
-            return [self._receiver_owned_slice(receivers)]
-        return observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size)
+        if not self._uses_receiver_decomposition():
+            return observer_batch_slices(receivers.count, self.config.streaming.observer_batch_size)
+
+        owned = self._receiver_owned_slice(receivers)
+        batch_size = self.config.streaming.observer_batch_size
+        if batch_size is None:
+            return [owned]
+
+        batch_size = int(batch_size)
+        if batch_size <= 0:
+            raise ValueError("streaming.observer_batch_size must be positive when set.")
+
+        slices = []
+        for start in range(owned.start, owned.stop, batch_size):
+            slices.append(slice(start, min(start + batch_size, owned.stop)))
+        return slices
 
 
     def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
