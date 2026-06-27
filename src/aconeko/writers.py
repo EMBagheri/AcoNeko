@@ -173,6 +173,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
     topology_shape: tuple[int, ...] | None = None
     written_times: dict[int, float] = field(default_factory=dict)
     _write_count: int = 0
+    _time_complete_dirty: bool = False
 
     def open(
         self,
@@ -190,6 +191,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
         self.h5 = h5py.File(output_file, "a")
         _ensure_static_structure(self.h5, receivers)
         _write_time_complete_attr(self.h5, self.time_complete)
+        self._time_complete_dirty = False
 
     def write_block(self, block: AcousticBlock):
         h5 = self._require_file()
@@ -212,8 +214,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
 
     def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
         self.time_complete = _dimensional_time_complete(self.config, time_complete)
-        if self.h5 is not None:
-            _write_time_complete_attr(self.h5, self.time_complete)
+        self._time_complete_dirty = True
 
     def flush(self):
         if self.h5 is not None:
@@ -221,11 +222,17 @@ class Hdf5MicArrayWriter(AcousticWriter):
 
     def close(self):
         if self.h5 is not None:
+            self._write_time_complete_if_dirty()
             self.flush()
             if self.config.output.write_xdmf:
                 self._write_xdmf()
             self.h5.close()
             self.h5 = None
+
+    def _write_time_complete_if_dirty(self):
+        if self.h5 is not None and self._time_complete_dirty:
+            _write_time_complete_attr(self.h5, self.time_complete)
+            self._time_complete_dirty = False
 
     def _dt_for_step(self, time_index: int, time_value: float):
         previous_index = int(time_index) - 1
@@ -278,6 +285,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
     topology_shape: tuple[int, ...] | None = None
     written_times: dict[int, float] = field(default_factory=dict)
     _write_count: int = 0
+    _time_complete_dirty: bool = False
 
     def open(
         self,
@@ -299,6 +307,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         self.h5 = h5py.File(output_file, "a", **self.mpi_context.hdf5_file_kwargs(parallel_io=True))
         _ensure_static_structure(self.h5, receivers)
         _write_time_complete_attr(self.h5, self.time_complete)
+        self._time_complete_dirty = False
         self.mpi_context.barrier()
 
     def write_block(self, block: AcousticBlock):
@@ -342,9 +351,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
 
     def set_time_complete(self, time_complete: tuple[float, float] | Array | None):
         self.time_complete = _dimensional_time_complete(self.config, time_complete)
-        if self.h5 is not None:
-            _write_time_complete_attr(self.h5, self.time_complete)
-            self.mpi_context.barrier()
+        self._time_complete_dirty = True
 
     def flush(self):
         if self.h5 is not None:
@@ -353,12 +360,19 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
 
     def close(self):
         if self.h5 is not None:
+            self._write_time_complete_if_dirty()
             self.flush()
             if self.config.output.write_xdmf and self.mpi_context.is_root:
                 self._write_xdmf()
             self.mpi_context.barrier()
             self.h5.close()
             self.h5 = None
+
+    def _write_time_complete_if_dirty(self):
+        if self.h5 is not None and self._time_complete_dirty:
+            _write_time_complete_attr(self.h5, self.time_complete)
+            self._time_complete_dirty = False
+            self.mpi_context.barrier()
 
     def _dt_for_step(self, time_index: int, time_value: float):
         previous_index = int(time_index) - 1
@@ -543,6 +557,8 @@ def _time_from_vector(time_values: Array | None, time_index: int):
     return float(time_index)
 
 
-def _is_flush_step(write_count: int, interval: int):
+def _is_flush_step(write_count: int, interval: int | None):
+    if interval is None:
+        return False
     interval = max(1, int(interval))
     return int(write_count) % interval == 0

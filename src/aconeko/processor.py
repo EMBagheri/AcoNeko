@@ -51,6 +51,7 @@ class AcousticStreamingProcessor:
                 source_geometry = self.source_reader.read_static_geometry(source_layout)
             with self.profiler.section("receiver_provider.get_receivers"):
                 receivers = self.receiver_provider.get_receivers()
+            self._print_run_recommendations(global_source_size, receivers)
 
             # Propagation delay bounds over all ranks
             with self.profiler.section("geometry.compute_local_bounds"):
@@ -169,6 +170,65 @@ class AcousticStreamingProcessor:
         for start in range(owned.start, owned.stop, batch_size):
             slices.append(slice(start, min(start + batch_size, owned.stop)))
         return slices
+
+
+    def _print_run_recommendations(self, global_source_size: int, receivers: ReceiverSet):
+        if not self.mpi_context.should_print(self.config.display.print_rank):
+            return
+
+        n_source = max(1, int(global_source_size))
+        n_receivers = int(receivers.count)
+        ratio = float(n_receivers) / float(n_source)
+
+        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+            if ratio >= 10.0 and self.config.parallel.decomposition != "receiver":
+                print(
+                    "[aconeko] INFO: "
+                    f"N_receivers/N_source={ratio:.2f} ({n_receivers}/{n_source}). "
+                    "Receiver decomposition may scale better for this case.",
+                    flush=True,
+                )
+            elif ratio <= 0.1 and self.config.parallel.decomposition != "source":
+                print(
+                    "[aconeko] INFO: "
+                    f"N_source/N_receivers={1.0 / max(ratio, 1.0e-300):.2f} ({n_source}/{n_receivers}). "
+                    "Source decomposition may scale better for this case.",
+                    flush=True,
+                )
+
+        if self.config.acoustic_analogy.model == "fwh":
+            self._print_fwh_memory_estimate(n_source, receivers)
+
+    def _print_fwh_memory_estimate(self, n_source: int, receivers: ReceiverSet):
+        observer_slices = self._owned_observer_slices(receivers)
+        if not observer_slices:
+            return
+
+        max_receiver_batch = max(int(s.stop) - int(s.start) for s in observer_slices)
+        bytes_per_array = int(max_receiver_batch) * int(n_source) * np.dtype(float).itemsize
+        working_array_count = 12 #Arrays of shape (n_receiver_batch, n_source)
+        working_bytes = bytes_per_array * working_array_count
+        print(
+            "[aconeko] INFO: FWH estimated temporary array size per rank: "
+            f"n_receiver_batch={max_receiver_batch}, n_source={int(n_source)}, "
+            f"one_array={self._format_bytes(bytes_per_array)}, "
+            f"rough_{working_array_count}_array_working_set={self._format_bytes(working_bytes)}.",
+            flush=True,
+        )
+        if working_bytes >= 2 * 1024**3 and self.config.streaming.observer_batch_size is None:
+            print(
+                "[aconeko] INFO: FWH temporary memory may be large, "
+                "consider setting streaming.observer_batch_size to 128 or 256.",
+                flush=True,
+            )
+
+    @staticmethod
+    def _format_bytes(nbytes: int):
+        value = float(nbytes)
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if value < 1024.0 or unit == "TB":
+                return f"{value:.2f} {unit}"
+            value /= 1024.0
 
 
     def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):

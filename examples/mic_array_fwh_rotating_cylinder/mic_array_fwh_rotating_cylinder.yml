@@ -37,10 +37,10 @@ rotating_frame:
   thickness_noise: true # adds the thickness term, default is false
 streaming:
   timestep_batch_size: 4 # source steps per batch, default is 2
-  observer_batch_size: null
+  observer_batch_size: 128 # microphones per batch, default is all at once
 parallel:
   decomposition: source # or receiver with parallel_io: true
-  parallel_io: false
+  parallel_io: true
 receiver:
   type: mic_array
   method: from_corners
@@ -57,7 +57,7 @@ receiver:
     n_2: 40
 output:
   format: hdf5
-  output_file: mic_array_fwh_rotating_cylinder.h5
+  output_file: mic_array_fwh_rotating_cylinder_source_newCode_observer_batch_size128_parallelIO.h5
   write_xdmf: true
   update:
     enabled: true
