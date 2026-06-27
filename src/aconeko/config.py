@@ -335,7 +335,7 @@ class ConfigLoader:
         update_raw = raw.get("update", {})
         reduction_block_size_raw = update_raw.get("reduction_block_size", 1)
         reduction_block_size = 1 if reduction_block_size_raw is None else int(reduction_block_size_raw)
-        xdmf_update_raw = update_raw.get("xdmf_update_interval_steps", 10)
+        xdmf_update_raw = update_raw.get("xdmf_update_interval_steps", None)
         xdmf_update_interval_steps = None if xdmf_update_raw is None else int(xdmf_update_raw)
         update = OutputUpdateConfig(
             enabled=bool(update_raw.get("enabled", True)),

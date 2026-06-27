@@ -146,7 +146,7 @@ class OutputUpdateConfig:
 
     enabled: bool = True
     flush_interval_steps: int = 1
-    xdmf_update_interval_steps: int | None = 10
+    xdmf_update_interval_steps: int | None = None
     reduction_block_size: int = 1  # Output timesteps per reduction
     atomic_npz: bool = True
 
