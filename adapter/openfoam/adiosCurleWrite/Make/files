@@ -1,0 +1,3 @@
+adiosCurleWrite.C
+
+LIB = $(FOAM_USER_LIBBIN)/libadiosCurleWrite

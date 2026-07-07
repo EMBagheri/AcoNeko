@@ -1,0 +1,2 @@
+The OpenFOAM adapter in this folder links against OpenFOAM and is distributed under the GNU General Public License, version 3 (see COPYING).
+The rest of aconeko is distributed under the MIT License (see LICENSE in the repository root).

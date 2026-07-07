@@ -1,0 +1,28 @@
+// Function object for system/controlDict, needs adjustTimeStep no and a constant streamInterval
+
+functions
+{
+    curleSurfaceStream
+    {
+        type            adiosCurleWrite;
+        // Built by adapter/openfoam/Allwmake
+        libs            ("libadiosCurleWrite.so");
+
+        executeControl  timeStep;
+        executeInterval 1;
+
+        patches         (cylinderWall);
+        field           p;
+
+        // Streams every 10th time step
+        streamInterval  10;
+
+        ioName          curle_insitu_io;
+        streamName      CurleStream_wall_2;
+        engine          SST;
+
+        // The kinematic pressure times rhoRef is streamed
+        rhoRef          1.0;
+        pressureIsKinematic true;
+    }
+}

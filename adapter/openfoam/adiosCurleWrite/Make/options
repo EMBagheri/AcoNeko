@@ -1,0 +1,24 @@
+/* MPI flags and libraries of WM_MPLIB: PFLAGS, PINC and PLIBS */
+sinclude $(GENERAL_RULES)/mplib$(WM_MPLIB)
+sinclude $(DEFAULT_RULES)/mplib$(WM_MPLIB)
+sinclude $(RULES)/mplib$(WM_MPLIB)
+
+/* ADIOS2_ROOT is an ADIOS2 installation with MPI */
+
+EXE_INC = \
+    $(PFLAGS) $(PINC) \
+    -DADIOS2_USE_MPI \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude \
+    -I$(ADIOS2_ROOT)/include
+
+LIB_LIBS = \
+    $(PLIBS) \
+    -lfiniteVolume \
+    -lmeshTools \
+    -L$(ADIOS2_ROOT)/lib \
+    -L$(ADIOS2_ROOT)/lib64 \
+    -Wl,-rpath,$(ADIOS2_ROOT)/lib \
+    -Wl,-rpath,$(ADIOS2_ROOT)/lib64 \
+    -ladios2_cxx_mpi \
+    -ladios2_cxx

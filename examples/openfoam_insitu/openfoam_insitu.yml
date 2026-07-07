@@ -1,0 +1,28 @@
+simulation:
+  run_mode: online
+
+# Setup for Curle's analogy with OpenFOAM, see controlDict.functions
+source:
+  mode: adios2_stream
+  adios2:
+    io_name: curle_insitu_io # ioName of the function object
+    stream_name: CurleStream_wall_2 # streamName of the function object
+    open_timeout_secs: 60.0
+
+acoustic_parameters:
+  sound_speed: 343.0 # dimensional, the function object streams pressure in Pa
+
+acoustic_analogy:
+  model: curle
+
+receiver:
+  type: point
+  point:
+    receiver_coords:
+      - [0.0, 5.0, 0.0]
+
+output:
+  format: npz
+  output_file: openfoam_cylinder_curle_point.npz
+  update:
+    flush_interval_steps: 100

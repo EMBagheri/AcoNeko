@@ -1,0 +1,24 @@
+#!/bin/sh
+# Needs a sourced OpenFOAM (openfoam.com) and ADIOS2_ROOT, an MPI build of
+# ADIOS2 with the MPI of OpenFOAM
+
+cd "${0%/*}" || exit                            # Run from this directory
+targetType=libso
+. "${WM_PROJECT_DIR:?}"/wmake/scripts/AllwmakeParseArguments
+
+if [ -z "$ADIOS2_ROOT" ]
+then
+    # Derive ADIOS2_ROOT from adios2-config on the PATH
+    if command -v adios2-config >/dev/null 2>&1
+    then
+        ADIOS2_ROOT="$(cd "$(dirname "$(command -v adios2-config)")/.." && pwd)"
+        export ADIOS2_ROOT
+        echo "Using ADIOS2_ROOT=$ADIOS2_ROOT (derived from adios2-config)"
+    else
+        echo "Error: ADIOS2_ROOT is unset and adios2-config is not on the PATH." >&2
+        echo "Export ADIOS2_ROOT=/path/to/adios2/install and re-run." >&2
+        exit 1
+    fi
+fi
+
+wmake $targetType adiosCurleWrite

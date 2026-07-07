@@ -4,6 +4,8 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+adapter/openfoam/*/Make/linux*/
+adapter/openfoam/*/lnInclude/
 examples/**/*.h5
 examples/**/*.npz
 examples/**/*.wav

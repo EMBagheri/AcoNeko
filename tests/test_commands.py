@@ -3,6 +3,7 @@ Checks the installed commands, the operations of run_aconeko, plot_csv and the W
 """
 
 import re
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,15 @@ def test_the_package_installs_six_commands():
     assert sorted(SCRIPTS) == sorted([
         "run_aconeko", "create_xdmf", "convert_to_wav", "plot_spectrum", "plot_csv", "concatenate_sources",
     ])
+
+
+@pytest.mark.parametrize("command", sorted(SCRIPTS))
+def test_every_command_answers_help(command, capsys):
+    module, function = SCRIPTS[command].split(":")
+    with pytest.raises(SystemExit) as stop:
+        getattr(import_module(module), function)(["--help"])
+    assert stop.value.code == 0
+    assert "usage:" in capsys.readouterr().out
 
 
 def test_an_npz_receiver_becomes_a_wav_file(tmp_path):
