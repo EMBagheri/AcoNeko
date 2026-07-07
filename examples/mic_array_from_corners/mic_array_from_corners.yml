@@ -1,62 +1,36 @@
 simulation:
   run_mode: offline
+
 # Setup for a planar microphone array recording
 source:
   mode: hdf5_batch
   hdf5:
     source_file: synthetic_source.h5
-    start_step: 1
-    end_step: null
-    stride: 1
-    filter:
-      enabled: false
-      cutoff_frequency: 1200.0
-    time_interpolation:
-      enabled: false
-source_region:
-  min_corner: null
-  max_corner: null
+
 acoustic_parameters:
   sound_speed: 343.0
-  length_scale: 1.0
-  velocity_scale: 1.0
-  density_scale: 1.0
+
 acoustic_analogy:
   model: curle
-rotating_frame:
-  enabled: false
-streaming:
-  timestep_batch_size: 2
-  observer_batch_size: null
+
 parallel:
   decomposition: source # split the source points over the MPI ranks
-  parallel_io: true
+  parallel_io: false # parallel HDF5, needs h5py built with MPI
+
 receiver:
   type: mic_array
   method: from_corners # or from_existing_mesh
   from_corners:
-    corner_1:
-    - -200.0
-    - -200.0
-    - 1.0
-    corner_2:
-    - 200.0
-    - 200.0
-    - 1.0
-    n_1: 40
-    n_2: 40
+    corner_1: [-100.0, -100.0, 1.0]
+    corner_2: [100.0, 100.0, 1.0]
+    n_1: 20 # number of points in the first direction
+    n_2: 20 # number of points in the second direction
+
 output:
   format: hdf5
-  output_file: mic_array_from_corners_curle.h5
+  output_file: mic_array_from_corners.h5 # microphone arrays write HDF5
   write_xdmf: true # for ParaView, default is true
-  update:
-    enabled: true
-    flush_interval_steps: 5
-    xdmf_update_interval_steps: 20
-    atomic_npz: true
+
 display:
   show_progress: true
   refresh_interval: 1.0
-  print_rank: 0
-profiling:
-  enabled: false

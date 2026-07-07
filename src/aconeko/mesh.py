@@ -4,10 +4,8 @@ Plane grids of receivers for a mic array.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Iterable
 
-import h5py
 import numpy as np
 
 
@@ -32,9 +30,10 @@ def generate_plane_grid_with_topology(
         raise ValueError("n_1 and n_2 must both be >= 2 for a quadrilateral microphone plane.")
 
     constant_axes = np.where(np.isclose(c1, c2, rtol=0.0, atol=1.0e-14))[0]
-    if constant_axes.size < 1:
+    if constant_axes.size != 1:
         raise ValueError(
-            "Two-corner plane generation requires one unchanged coordinate."
+            "Two-corner plane generation requires exactly one unchanged "
+            "coordinate and two varying coordinates."
         )
 
     for preferred_axis in (2, 1, 0):
@@ -84,68 +83,10 @@ def quadrilateral_topology(n_1: int, n_2: int):
     return topology
 
 
-def source_region_mask(points: Array, min_corner, max_corner):
-    pts = np.asarray(points, dtype=float)
-    if pts.ndim != 2 or pts.shape[1] != 3:
-        raise ValueError(f"points must have shape (n, 3), got {pts.shape}.")
-    min_c = _vector3(min_corner, "min_corner", allow_inf=True)
-    max_c = _vector3(max_corner, "max_corner", allow_inf=True)
-    if np.any(min_c > max_c):
-        raise ValueError("min_corner must be <= max_corner componentwise.")
-    return np.all((pts >= min_c) & (pts <= max_c), axis=1)
-
-
-def save_receiver_mesh_hdf5(
-    filename: str | Path,
-    points: Array,
-    topology: Array | None = None,
-    *,
-    overwrite: bool = True,
-):
-    path = Path(filename)
-    if path.parent and str(path.parent) != ".":
-        path.parent.mkdir(parents=True, exist_ok=True)
-    mode = "w" if overwrite else "a"
-    with h5py.File(path, mode) as h5:
-        static = h5.require_group("static")
-        _replace_dataset(static, "points", _points_array(points, "points"))
-        if topology is not None:
-            _replace_dataset(static, "topology", np.asarray(topology, dtype=np.int64))
-
-
-def load_receiver_mesh_hdf5(filename: str | Path):
-    with h5py.File(filename, "r") as h5:
-        if "static/points" not in h5:
-            raise KeyError(f"{filename} is missing /static/points.")
-        points = _points_array(h5["static/points"][:], "static/points")
-        topology = np.asarray(h5["static/topology"][:], dtype=np.int64) if "static/topology" in h5 else None
-    return points, topology
-
-
-def _replace_dataset(group: h5py.Group, name: str, data: Array):
-    if name in group:
-        del group[name]
-    group.create_dataset(name, data=data)
-
-
-def _points_array(value, name: str):
-    arr = np.asarray(value, dtype=float)
-    if arr.ndim != 2 or arr.shape[1] != 3:
-        raise ValueError(f"{name} must have shape (n, 3), got {arr.shape}.")
-    if arr.shape[0] < 1:
-        raise ValueError(f"{name} must contain at least one point.")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite coordinates.")
-    return arr
-
-
-def _vector3(value, name: str, *, allow_inf: bool = False):
+def _vector3(value, name: str):
     arr = np.asarray(value, dtype=float)
     if arr.shape != (3,):
         raise ValueError(f"{name} must be a vector of length 3, got shape {arr.shape}.")
-    if allow_inf:
-        if np.any(np.isnan(arr)):
-            raise ValueError(f"{name} contains NaN.")
-    elif not np.all(np.isfinite(arr)):
+    if not np.all(np.isfinite(arr)):
         raise ValueError(f"{name} contains non-finite values.")
     return arr

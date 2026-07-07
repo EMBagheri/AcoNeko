@@ -26,6 +26,7 @@ class AcousticPipelineFactory:
     """
 
     config: AconekoConfig
+    force_serial: bool = False
 
     def create_processor(self):
         mpi_context = self.create_mpi_context(self.config)
@@ -48,16 +49,17 @@ class AcousticPipelineFactory:
             profiler=profiler,
         )
 
-
     def create_mpi_context(self, config: AconekoConfig):
-        if config.simulation.run_mode == "online" and config.source.mode == "adios2_stream":
-            try:
-                from mpi4py import MPI
-            except Exception:
-                return MpiContext()
-            world = MPI.COMM_WORLD
+        context = MpiContext(force_serial=self.force_serial)
+        if (
+            context.comm is not None
+            and config.simulation.run_mode == "online"
+            and config.source.mode == "adios2_stream"
+        ):
+            # Own communicator for an online run with an ADIOS2 stream
+            world = context.comm
             return MpiContext(comm=world.Split(1, world.Get_rank()))
-        return MpiContext()
+        return context
 
     def create_source_reader(self, config: AconekoConfig, mpi_context: MpiContext):
         if config.source.mode == "hdf5_batch":
@@ -68,7 +70,10 @@ class AcousticPipelineFactory:
 
     def create_geometry_model(self, config: AconekoConfig):
         if config.rotating_frame.enabled:
-            return RotatingReferenceFrameGeometryModel(config.acoustic_parameters, config.rotating_frame)
+            return RotatingReferenceFrameGeometryModel(
+                config.acoustic_parameters,
+                config.rotating_frame,
+            )
         return StationaryGeometryModel(config.acoustic_parameters)
 
     def create_temporal_scheme(self):

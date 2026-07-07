@@ -6,12 +6,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import h5py
 import numpy as np
 
 from .data import AconekoConfig, Hdf5SourceConfig, SourceConfig
-from .mpi_utils import MpiContext
+
+if TYPE_CHECKING:
+    from .mpi_utils import MpiContext
+else:
+    MpiContext = Any
 
 
 Array = np.ndarray
@@ -156,9 +161,6 @@ class Hdf5Preprocessor:
         return replace(self.config, source=new_source)
 
 
-Hdf5Preprocessor._run_hdf5_preprocessing = Hdf5Preprocessor._run_hdf5_preprocessing_serial
-
-
 def _processed_file_name(source_file: str | Path):
     source_path = Path(source_file)
     return source_path.with_name("processed_" + source_path.name)
@@ -169,6 +171,7 @@ def _read_hdf5_source_metadata(hdf5_cfg: Hdf5SourceConfig):
     with h5py.File(source_file, "r") as h5:
         if "static" not in h5:
             raise KeyError(f"Source file '{source_file}' is missing /static.")
+
         static_data = {name: h5[f"static/{name}"][:] for name in h5["static"].keys()}
 
         available = sorted(
@@ -179,12 +182,25 @@ def _read_hdf5_source_metadata(hdf5_cfg: Hdf5SourceConfig):
         if not available:
             raise ValueError(f"Source file '{source_file}' contains no timestep_i groups.")
 
-        end_step = hdf5_cfg.end_step if hdf5_cfg.end_step is not None else _last_valid_step(h5, available)
-        step_indices = [
-            step for step in available
-            if hdf5_cfg.start_step <= step <= int(end_step)
-            and (step - hdf5_cfg.start_step) % hdf5_cfg.stride == 0
-        ]
+        end_step = (
+            hdf5_cfg.end_step
+            if hdf5_cfg.end_step is not None
+            else available[-1]
+        )
+        step_indices = list(
+            range(
+                int(hdf5_cfg.start_step),
+                int(end_step) + 1,
+                int(hdf5_cfg.stride),
+            )
+        )
+        available_set = set(available)
+        missing = [step for step in step_indices if step not in available_set]
+        if missing:
+            raise KeyError(
+                f"Source file '{source_file.resolve()}' is missing requested "
+                f"group '/timestep_{missing[0]}'."
+            )
         if len(step_indices) < 2:
             raise ValueError("HDF5 preprocessing requires at least two selected timesteps.")
 
@@ -193,17 +209,28 @@ def _read_hdf5_source_metadata(hdf5_cfg: Hdf5SourceConfig):
         for step in step_indices:
             group_name = f"timestep_{step}"
             group = h5[group_name]
-            if "p" not in group or "p_dot" not in group:
-                raise KeyError(f"{group_name} must contain p and p_dot datasets.")
-            if "time" not in group.attrs:
-                raise KeyError(f"{group_name} must have a time attribute.")
-            if group["p"].shape != group["p_dot"].shape:
-                raise ValueError(f"{group_name}: p and p_dot shapes do not match.")
+            from .source_readers import _validate_curle_dynamic_group
+
+            _validate_curle_dynamic_group(
+                group,
+                group_name,
+                n_source=int(h5["static/points"].shape[0]),
+                source_file=source_file,
+            )
             if source_shape is None:
                 source_shape = tuple(group["p"].shape)
             elif tuple(group["p"].shape) != source_shape:
                 raise ValueError(f"{group_name}: p shape differs from the first selected timestep.")
             tau.append(float(group.attrs["time"]))
+
+        from .source_readers import _validate_curle_time_series
+
+        _validate_curle_time_series(
+            step_indices,
+            tau,
+            source_file=source_file,
+            require_fixed_dt=not hdf5_cfg.time_interpolation.enabled,
+        )
 
     if source_shape is None:
         raise ValueError("No valid HDF5 source shape found.")
@@ -246,16 +273,6 @@ def _read_hdf5_source_series_slab(
             pressure_derivatives.append(p_dot)
 
     return np.asarray(pressures, dtype=float), np.asarray(pressure_derivatives, dtype=float)
-
-
-def _last_valid_step(h5: h5py.File, available: list[int]):
-    for step in reversed(available):
-        group = h5.get(f"timestep_{step}")
-        if group is None:
-            continue
-        if "p" in group and "p_dot" in group and group["p"].shape == group["p_dot"].shape:
-            return step
-    raise ValueError("Could not find a valid timestep containing p and p_dot.")
 
 
 def _interpolate_to_uniform_tau(tau: Array, pressures: Array, pressure_derivatives: Array):
@@ -369,9 +386,6 @@ def _write_processed_hdf5_serial(
 
         h5.create_dataset("tau", data=np.asarray(tau, dtype=float))
         h5.attrs["DT"] = float(dt)
-
-
-_write_processed_hdf5 = _write_processed_hdf5_serial
 
 
 def _write_processed_hdf5_parallel(

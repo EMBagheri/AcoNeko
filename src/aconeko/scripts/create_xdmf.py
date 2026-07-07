@@ -7,8 +7,16 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 import h5py
+
+from ..xdmf import (
+    XdmfOutputCollisionError,
+    _atomic_xdmf_text,
+    _relative_hdf5_reference,
+    _validate_xdmf_paths,
+)
 
 
 def timestep_numbers(h5: h5py.File):
@@ -21,23 +29,31 @@ def timestep_numbers(h5: h5py.File):
 
 
 def precision(dataset: h5py.Dataset):
-    return 8 if dataset.dtype.itemsize >= 8 else 4
+    return int(dataset.dtype.itemsize)
 
 
 def topology_type(topology_shape: tuple[int, ...]):
     """
     Returns the XDMF topology type for the shape of static/topology.
     """
+    if len(topology_shape) == 1:
+        return "Mixed"
     if len(topology_shape) != 2:
-        return "Polyvertex"
+        raise ValueError(f"Unsupported topology shape for XDMF: {topology_shape}")
     nodes_per_cell = topology_shape[1]
-    return {
+    known_type = {
         1: "Polyvertex",
         2: "Polyline",
         3: "Triangle",
         4: "Quadrilateral",
         8: "Hexahedron",
-    }.get(nodes_per_cell, "Mixed")
+    }.get(nodes_per_cell)
+    if known_type is None:
+        raise ValueError(
+            "Unsupported fixed-width XDMF topology with "
+            f"{nodes_per_cell} nodes per element."
+        )
+    return known_type
 
 
 def detect_kind(h5: h5py.File):
@@ -56,26 +72,15 @@ def detect_kind(h5: h5py.File):
     return "source"
 
 
-
 def normalize_kind(kind: str):
     """
     Checks that kind is auto, source or mic_array.
     """
-    aliases = {
-        "auto": "auto",
-        "source": "source",
-        "source_file": "source",
-        "source-file": "source",
-        "sourcefile": "source",
-        "mic_array": "mic_array",
-        "mic-array": "mic_array",
-        "micarray": "mic_array",
-        "mic": "mic_array",
-    }
     key = kind.strip().lower()
-    if key not in aliases:
+    if key not in {"auto", "source", "mic_array"}:
         raise ValueError(f"Unknown XDMF kind: {kind}")
-    return aliases[key]
+    return key
+
 
 def write_header(out):
     out.write('<?xml version="1.0" ?>\n')
@@ -103,15 +108,30 @@ def write_source_topology(out, n_points: int):
     out.write(f'        <Topology TopologyType="Polyvertex" NumberOfElements="{n_points}"/>\n')
 
 
-def write_mesh_topology(out, h5_name: str, topology_shape: tuple[int, ...]):
+def write_mesh_topology(
+    out,
+    h5_name: str,
+    topology_shape: tuple[int, ...],
+    topology_precision: int,
+):
     topo_type = topology_type(topology_shape)
-    if topo_type == "Polyvertex":
+    if topo_type == "Polyvertex" and len(topology_shape) == 2:
         out.write(f'        <Topology TopologyType="Polyvertex" NumberOfElements="{topology_shape[0]}"/>\n')
         return
-    out.write(f'        <Topology TopologyType="{topo_type}" NumberOfElements="{topology_shape[0]}">\n')
+    if len(topology_shape) == 1:
+        out.write(
+            f'        <Topology TopologyType="Mixed" NumberOfElements="{topology_shape[0]}">\n'
+        )
+        dimensions = str(topology_shape[0])
+    else:
+        out.write(
+            f'        <Topology TopologyType="{topo_type}" NumberOfElements="{topology_shape[0]}">\n'
+        )
+        dimensions = f"{topology_shape[0]} {topology_shape[1]}"
     out.write(
-        f'          <DataItem Dimensions="{topology_shape[0]} {topology_shape[1]}" '
-        f'DataType="Int" Format="HDF" Precision="8">{h5_name}:/static/topology</DataItem>\n'
+        f'          <DataItem Dimensions="{dimensions}" '
+        f'DataType="Int" Format="HDF" Precision="{topology_precision}">'
+        f'{h5_name}:/static/topology</DataItem>\n'
     )
     out.write('        </Topology>\n')
 
@@ -169,7 +189,7 @@ def write_mic_grid(out, h5: h5py.File, h5_name: str, step: int | None = None):
         out.write(f'        <Time Value="{group.attrs.get("time", step)}"/>\n')
     write_geometry(out, h5_name, n_points, precision(points))
     if topology is not None:
-        write_mesh_topology(out, h5_name, topology.shape)
+        write_mesh_topology(out, h5_name, topology.shape, precision(topology))
     else:
         write_source_topology(out, n_points)
 
@@ -181,16 +201,33 @@ def write_mic_grid(out, h5: h5py.File, h5_name: str, step: int | None = None):
     out.write('      </Grid>\n')
 
 
-def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path | None = None):
+def generate_xdmf(
+    hdf5_file: str | Path,
+    kind: str = "auto",
+    output: str | Path | None = None,
+    *,
+    hdf5_reference_name: str | None = None,
+    overwrite: bool = False,
+):
     """
     Generates an XDMF file from an HDF5 file for visualization in Paraview.
+    This includes points, topology, and the datasets of each timestep if available.
     """
 
     hdf5_file = Path(hdf5_file)
     xdmf_file = Path(output) if output else hdf5_file.with_suffix(".xdmf")
-    h5_name = hdf5_file.name
+    _validate_xdmf_paths(hdf5_file, xdmf_file, overwrite=overwrite)
+    h5_name = (
+        _relative_hdf5_reference(hdf5_file, xdmf_file)
+        if hdf5_reference_name is None
+        else str(hdf5_reference_name)
+    )
 
-    with h5py.File(hdf5_file, "r") as h5, xdmf_file.open("w", encoding="utf-8") as out:
+    with h5py.File(hdf5_file, "r") as h5, _atomic_xdmf_text(
+        hdf5_file,
+        xdmf_file,
+        overwrite=overwrite,
+    ) as out:
         kind = normalize_kind(kind)
         actual_kind = detect_kind(h5) if kind == "auto" else kind
         steps = timestep_numbers(h5)
@@ -219,16 +256,35 @@ def generate_xdmf(hdf5_file: str | Path, kind: str = "auto", output: str | Path 
     return xdmf_file
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create XDMF for aconeko HDF5 files.")
     parser.add_argument("hdf5_file", help="Input HDF5 file")
-    parser.add_argument("--kind", default="auto", help="auto, source, source-file, mic_array, mic-array, or micarray")
+    parser.add_argument(
+        "--kind",
+        default="auto",
+        help="auto, source, or mic_array",
+    )
     parser.add_argument("--output", default=None, help="Output XDMF file")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing XDMF output",
+    )
+    args = parser.parse_args(argv)
 
-    xdmf_file = generate_xdmf(args.hdf5_file, args.kind, args.output)
+    try:
+        xdmf_file = generate_xdmf(
+            args.hdf5_file,
+            args.kind,
+            args.output,
+            overwrite=args.overwrite,
+        )
+    except XdmfOutputCollisionError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     print(f"Wrote {xdmf_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

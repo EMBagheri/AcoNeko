@@ -20,27 +20,24 @@ _EPS: Final[float] = 1.0e-300
 class GeometryBatch:
     """
     Holds the source and receiver geometry for one batch of receivers.
+
+    Parameters
+    ----------
+    source_points, source_normals : ndarray
+        Positions and normals of the source points, shape (n_source, 3).
+    source_area : ndarray
+        Area of each source point, shape (n_source,).
+    r_mag : ndarray
+        Distance from each source point to each receiver, shape (n_observers, n_source).
+    r_hat : ndarray
+        Unit vector from each source point to each receiver, shape (n_observers, n_source, 3).
     """
 
-    observer_points: Array
     source_points: Array
     source_normals: Array
     source_area: Array
-    r_vec: Array
     r_mag: Array
     r_hat: Array
-    cos_theta: Array
-    time: float | None = None
-
-
-@dataclass(frozen=True)
-class RotatingSourceKinematics:
-    omega_vector: Array
-    velocity: Array
-    acceleration: Array
-    mach: Array
-    mach_dot: Array
-    normal_mach: Array
 
 
 @dataclass
@@ -56,6 +53,9 @@ class StationaryGeometryModel:
 
     acoustic_parameters: AcousticParameters
 
+    def propagation_cache_key(self):
+        return (float(self.acoustic_parameters.sound_speed),)
+
     def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet):
         """
         Computes the minimum and maximum propagation delay from the local source points to each receiver.
@@ -70,37 +70,12 @@ class StationaryGeometryModel:
         observers = _as_points(receivers.points, "receivers.points")
         c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
 
-        receiver_min = np.full(observers.shape[0], np.inf, dtype=float)
-        receiver_max = np.zeros(observers.shape[0], dtype=float)
-
-        for i, observer_point in enumerate(observers):
-            r_mag = np.linalg.norm(source - observer_point[None, :], axis=1)
-            if r_mag.size == 0:
-                continue
-            receiver_min[i] = float(np.min(r_mag) / c)
-            receiver_max[i] = float(np.max(r_mag) / c)
-
-        return _finalize_receiver_bounds(receiver_min, receiver_max)
-
-    def compute_batch_geometry(
-        self,
-        source_geometry: SourceGeometry,
-        observer_points: Array,
-        time: float | None = None,
-    ):
-        source = _as_points(source_geometry.points, "source_geometry.points")
-        normals = _as_points(source_geometry.normals, "source_geometry.normals")
-        area = _as_vector(source_geometry.area, "source_geometry.area")
-        observers = _as_points(observer_points, "observer_points")
-        _validate_source_geometry(source, normals, area)
-
-        return _build_geometry_batch(
-            source_points=source,
-            source_normals=normals,
-            source_area=area,
-            observer_points=observers,
-            time=time,
+        receiver_min, receiver_max = _chunked_delay_bounds(
+            source=source,
+            observers=observers,
+            sound_speed=c,
         )
+        return _finalize_receiver_bounds(receiver_min, receiver_max)
 
     def compute_geometry_at_time(
         self,
@@ -126,7 +101,18 @@ class StationaryGeometryModel:
             Distances and directions for each pair of receiver and source point.
         """
 
-        return self.compute_batch_geometry(source_geometry, observer_points, time=time)
+        source = _as_points(source_geometry.points, "source_geometry.points")
+        normals = _as_points(source_geometry.normals, "source_geometry.normals")
+        area = _as_vector(source_geometry.area, "source_geometry.area")
+        observers = _as_points(observer_points, "observer_points")
+        _validate_source_geometry(source, normals, area)
+
+        return _build_geometry_batch(
+            source_points=source,
+            source_normals=normals,
+            source_area=area,
+            observer_points=observers,
+        )
 
 
 @dataclass
@@ -176,6 +162,9 @@ class RotatingReferenceFrameGeometryModel:
 
         return self._omega_vector
 
+    def propagation_cache_key(self):
+        return (float(self.acoustic_parameters.sound_speed),)
+
     def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet):
         """
         Computes propagation delay bounds that hold for any rotation angle.
@@ -186,16 +175,18 @@ class RotatingReferenceFrameGeometryModel:
         observers = _as_points(receivers.points, "receivers.points")
         c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
 
-        receiver_min = np.full(observers.shape[0], np.inf, dtype=float)
-        receiver_max = np.zeros(observers.shape[0], dtype=float)
-
         if np.linalg.norm(self.omega_vector) <= 0.0:
-            for i, observer_point in enumerate(observers):
-                r_mag = np.linalg.norm(source - observer_point[None, :], axis=1)
-                if r_mag.size == 0:
-                    continue
-                receiver_min[i] = float(np.min(r_mag) / c)
-                receiver_max[i] = float(np.max(r_mag) / c)
+            receiver_min, receiver_max = _chunked_delay_bounds(
+                source=source,
+                observers=observers,
+                sound_speed=c,
+            )
+            return _finalize_receiver_bounds(receiver_min, receiver_max)
+
+        n_observers = int(observers.shape[0])
+        receiver_min = np.full(n_observers, np.inf, dtype=float)
+        receiver_max = np.zeros(n_observers, dtype=float)
+        if source.shape[0] == 0:
             return _finalize_receiver_bounds(receiver_min, receiver_max)
 
         # Axial and radial position of each source point
@@ -203,19 +194,21 @@ class RotatingReferenceFrameGeometryModel:
         z_s = xi_s @ self.axis
         rho_s = np.linalg.norm(xi_s - z_s[:, None] * self.axis[None, :], axis=1)
 
-        for i, observer_point in enumerate(observers):
-            xi_o = observer_point - self.center
-            z_o = float(xi_o @ self.axis)
-            rho_o = float(np.linalg.norm(xi_o - z_o * self.axis))
+        # Axial and radial position of each receiver
+        xi_o = observers - self.center[None, :]
+        z_o = xi_o @ self.axis
+        rho_o = np.linalg.norm(xi_o - z_o[:, None] * self.axis[None, :], axis=1)
 
-            dz = z_s - z_o
-            r_min = np.sqrt(dz * dz + (rho_s - rho_o) ** 2)
-            r_max = np.sqrt(dz * dz + (rho_s + rho_o) ** 2)
+        for start, stop in _observer_chunks(n_observers, source.shape[0]):
+            dz = z_s[None, :] - z_o[start:stop, None]
+            drho = rho_s[None, :] - rho_o[start:stop, None]
+            srho = rho_s[None, :] + rho_o[start:stop, None]
+            # Closest and farthest distance over one revolution
+            r_min = np.sqrt(dz * dz + drho * drho)
+            r_max = np.sqrt(dz * dz + srho * srho)
 
-            if r_min.size == 0:
-                continue
-            receiver_min[i] = float(np.min(r_min) / c)
-            receiver_max[i] = float(np.max(r_max) / c)
+            receiver_min[start:stop] = np.min(r_min, axis=1) / c
+            receiver_max[start:stop] = np.max(r_max, axis=1) / c
 
         return _finalize_receiver_bounds(receiver_min, receiver_max)
 
@@ -230,36 +223,16 @@ class RotatingReferenceFrameGeometryModel:
         shifted = observers - self.center[None, :]
         return self.center[None, :] + shifted @ rotation.T
 
-    def compute_source_kinematics(self, source_geometry: SourceGeometry):
-        source = _as_points(source_geometry.points, "source_geometry.points")
-        normals = _as_points(source_geometry.normals, "source_geometry.normals")
-        _validate_source_geometry(source, normals, _as_vector(source_geometry.area, "source_geometry.area"))
-
-        rel = source - self.center[None, :]
-        omega_vec = self.omega_vector
-        velocity = np.cross(omega_vec[None, :], rel)
-        acceleration = np.cross(omega_vec[None, :], velocity)
-
-        c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
-        mach = velocity / c
-        mach_dot = acceleration / c
-        normal_mach = np.einsum("ij,ij->i", mach, normals)
-
-        return RotatingSourceKinematics(
-            omega_vector=omega_vec.copy(),
-            velocity=velocity,
-            acceleration=acceleration,
-            mach=mach,
-            mach_dot=mach_dot,
-            normal_mach=normal_mach,
-        )
-
-    def compute_batch_geometry(
+    def compute_geometry_at_time(
         self,
         source_geometry: SourceGeometry,
         observer_points: Array,
         time: float,
     ):
+        """
+        Builds the source and receiver geometry in the body frame at one source time.
+        """
+
         source = _as_points(source_geometry.points, "source_geometry.points")
         normals = _as_points(source_geometry.normals, "source_geometry.normals")
         area = _as_vector(source_geometry.area, "source_geometry.area")
@@ -271,20 +244,7 @@ class RotatingReferenceFrameGeometryModel:
             source_normals=normals,
             source_area=area,
             observer_points=observers_body,
-            time=float(time),
         )
-
-    def compute_geometry_at_time(
-        self,
-        source_geometry: SourceGeometry,
-        observer_points: Array,
-        time: float,
-    ):
-        """
-        Builds the source and receiver geometry in the body frame at one source time.
-        """
-
-        return self.compute_batch_geometry(source_geometry, observer_points, time=time)
 
 
 
@@ -294,25 +254,57 @@ def _build_geometry_batch(
     source_normals: Array,
     source_area: Array,
     observer_points: Array,
-    time: float | None,
 ):
     r_vec = observer_points[:, None, :] - source_points[None, :, :]
-    r_mag = np.linalg.norm(r_vec, axis=2)
-    safe_r = np.maximum(r_mag, _EPS)
-    r_hat = r_vec / safe_r[:, :, None]
-    cos_theta = np.einsum("osj,sj->os", r_hat, source_normals)
+    r_mag = np.linalg.norm(r_vec, axis=-1)
+    r_hat = r_vec / np.maximum(r_mag, _EPS)[..., None]
 
     return GeometryBatch(
-        observer_points=observer_points,
         source_points=source_points,
         source_normals=source_normals,
         source_area=source_area,
-        r_vec=r_vec,
         r_mag=r_mag,
         r_hat=r_hat,
-        cos_theta=cos_theta,
-        time=time,
     )
+
+
+
+_BOUNDS_CHUNK_ELEMENTS: Final[int] = 4_194_304  # Array elements per chunk
+
+
+def _observer_chunks(n_observers: int, n_source: int):
+    """
+    Yields (start, stop) ranges of receivers that limit the size of temporary arrays.
+    """
+
+    chunk = max(1, _BOUNDS_CHUNK_ELEMENTS // max(1, int(n_source)))
+    for start in range(0, int(n_observers), chunk):
+        yield start, min(start + chunk, int(n_observers))
+
+
+def _chunked_delay_bounds(
+    *,
+    source: Array,
+    observers: Array,
+    sound_speed: float,
+):
+    """
+    Computes the minimum and maximum propagation delay of each receiver over the local source points.
+    """
+
+    n_observers = int(observers.shape[0])
+    receiver_min = np.full(n_observers, np.inf, dtype=float)
+    receiver_max = np.zeros(n_observers, dtype=float)
+    if source.shape[0] == 0:
+        return receiver_min, receiver_max
+
+    for start, stop in _observer_chunks(n_observers, source.shape[0]):
+        r_vec = observers[start:stop, None, :] - source[None, :, :]
+        delay = np.linalg.norm(r_vec, axis=-1) / sound_speed
+        receiver_min[start:stop] = np.min(delay, axis=1)
+        receiver_max[start:stop] = np.max(delay, axis=1)
+
+    return receiver_min, receiver_max
 
 
 def rotation_matrix(axis: Array, angle: float):
@@ -405,11 +397,3 @@ def _finalize_receiver_bounds(receiver_min: Array, receiver_max: Array):
         receiver_min_delay=receiver_min,
         receiver_max_delay=receiver_max,
     )
-
-
-def _finalize_bounds(local_min: float, local_max: float):
-    if not np.isfinite(local_min):
-        return PropagationBounds(t_min_delay=float("inf"), t_max_delay=0.0)
-    if local_max < local_min:
-        raise ValueError("Invalid propagation bounds: max delay is smaller than min delay.")
-    return PropagationBounds(t_min_delay=float(local_min), t_max_delay=float(local_max))

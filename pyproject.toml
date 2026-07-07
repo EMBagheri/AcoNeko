@@ -31,16 +31,15 @@ dependencies = [
   "PyYAML",
   "scipy",
   "mpi4py",
-  ]
+  "matplotlib",
+]
 
 [project.optional-dependencies]
 adios2 = [
   "adios2",
 ]
-tools = [
-]
 dev = [
-  "pytest",
+  "pytest>=7",
   "build",
 ]
 
@@ -65,6 +64,4 @@ include = ["aconeko*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = [
-  "regression: physics regression tests",
-]
+addopts = "-p no:cacheprovider"

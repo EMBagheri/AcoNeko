@@ -1,53 +1,27 @@
 simulation:
   run_mode: offline
+
 # Setup for a general microphone array recording from a pre-existing mesh
 source:
   mode: hdf5_batch
   hdf5:
     source_file: synthetic_source.h5
-    start_step: 1
-    end_step: null
-    stride: 1
-    filter:
-      enabled: false
-      cutoff_frequency: 1200.0
-    time_interpolation:
-      enabled: false
-source_region:
-  min_corner: null
-  max_corner: null
+
 acoustic_parameters:
   sound_speed: 343.0
-  length_scale: 1.0
-  velocity_scale: 1.0
-  density_scale: 1.0
+
 acoustic_analogy:
   model: curle
-rotating_frame:
-  enabled: false
-streaming:
-  timestep_batch_size: 2
-  observer_batch_size: null
-parallel:
-  decomposition: source
-  parallel_io: false
+
 receiver:
   type: mic_array
   method: from_existing_mesh
   from_existing_mesh:
     existing_mesh: existingMesh.h5 # /static/points and /static/topology, relative to this file
+
 output:
   format: hdf5
-  output_file: mic_array_from_mesh_curle.h5
+  output_file: mic_array_from_mesh.h5
   write_xdmf: true
   update:
-    enabled: true
     flush_interval_steps: 5 # flush every 5 output steps, default is 1
-    xdmf_update_interval_steps: 20
-    atomic_npz: true
-display:
-  show_progress: true
-  refresh_interval: 1.0
-  print_rank: 0
-profiling:
-  enabled: false

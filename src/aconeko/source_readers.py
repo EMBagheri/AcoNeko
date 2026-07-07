@@ -7,13 +7,17 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Generator, Iterable
-import time
+import sys
 
 import h5py
 import numpy as np
 
-from .data import AconekoConfig, SourceGeometry, SourceLayout, SourceStep
+from .data import (
+    AconekoConfig,
+    SourceGeometry,
+    SourceLayout,
+    SourceStep,
+)
 
 try: 
     import adios2.bindings as adios2
@@ -113,12 +117,14 @@ class Hdf5BatchSourceReader(SourceReader):
         self._requested_step_indices: list[int] | None = None
         self._output_step_indices: list[int] | None = None
         self._time_complete: tuple[float, float] | None = None
+        self._pressure_reference: float = 0.0
 
     def open(self):
         if not self.source_file.exists():
             raise FileNotFoundError(f"Source HDF5 file not found: {self.source_file}")
         self.file = h5py.File(self.source_file, "r")
         self._validate_static_layout()
+        self._pressure_reference = self._resolve_pressure_reference()
         self._available_step_indices = self._discover_available_step_indices()
         self._requested_step_indices = self._select_requested_step_indices()
         self._output_step_indices = list(self._requested_step_indices)
@@ -170,6 +176,20 @@ class Hdf5BatchSourceReader(SourceReader):
         source_slice = layout.local_slice
         p = np.asarray(group["p"][source_slice], dtype=float)
         p_dot = np.asarray(group["p_dot"][source_slice], dtype=float)
+        # Subtract pressure_reference from p
+        if self._pressure_reference != 0.0:
+            p = p - self._pressure_reference
+
+        if not _all_finite(p):
+            raise ValueError(
+                f"Source file '{self.source_file.resolve()}' dataset "
+                f"'/{group_name}/p' contains non-finite values."
+            )
+        if not _all_finite(p_dot):
+            raise ValueError(
+                f"Source file '{self.source_file.resolve()}' dataset "
+                f"'/{group_name}/p_dot' contains non-finite values."
+            )
 
         return SourceStep(
             step_index=handle.step_index,
@@ -193,13 +213,28 @@ class Hdf5BatchSourceReader(SourceReader):
             Minimum and maximum delay between the source points and the receivers.
         """
 
-        file = self._require_file()
+        self._require_file()
         available = self._require_available_step_indices()
         requested = self._require_requested_step_indices()
         start = int(self.hdf5_config.start_step)
         stride = int(self.hdf5_config.stride)
 
-        aligned = [step for step in available if (step - start) % stride == 0 and self._is_valid_step(step)]
+        aligned = list(range(start, available[-1] + 1, stride))
+        available_set = set(available)
+        missing = [step for step in aligned if step not in available_set]
+        if missing:
+            raise KeyError(
+                f"Source file '{self.source_file.resolve()}' is missing requested "
+                f"group '/timestep_{missing[0]}'."
+            )
+        for step in aligned:
+            self._validate_curle_step(step)
+        _validate_curle_time_series(
+            aligned,
+            [self._time_for_step(step) for step in aligned],
+            source_file=self.source_file,
+            require_fixed_dt=True,
+        )
         if len(aligned) < 2:
             raise ValueError("At least two aligned valid source timesteps are required.")
 
@@ -274,7 +309,7 @@ class Hdf5BatchSourceReader(SourceReader):
             if has_complete_range:
                 complete_text = f"[{common_start:.6e}, {common_end:.6e}]"
             else:
-                complete_text = "[nan, nan] (no complete observer-time samples)"
+                complete_text = "[nan, nan]"
             print(
                 "[aconeko] complete observer-time range "
                 f"time_complete={complete_text} "
@@ -325,6 +360,34 @@ class Hdf5BatchSourceReader(SourceReader):
         if len(area_shape) != 1 or area_shape[0] != points_shape[0]:
             raise ValueError("/static/area must have shape (n_source,).")
 
+    def _resolve_pressure_reference(self) -> float:
+        """
+        Returns the reference pressure that read_step subtracts from p.
+        It is the attribute pressure_reference of / or /static, or 0 with a warning.
+        """
+
+        file = self._require_file()
+        for holder, label in ((file, "/"), (file.get("static"), "/static")):
+            if holder is None or "pressure_reference" not in holder.attrs:
+                continue
+            raw = holder.attrs["pressure_reference"]
+            value = _finite_scalar_attribute(
+                raw,
+                f"Source file '{self.source_file}' attribute "
+                f"'{label}@pressure_reference' must be a finite scalar in Pa, "
+                f"got {raw!r}.",
+            )
+            return float(value)
+
+        if not self._should_print():
+            return 0.0
+        print(
+            f"[aconeko] WARNING: source file '{self.source_file}' declares no "
+            "'pressure_reference' attribute, assuming 0 Pa.",
+            file=sys.stderr,
+        )
+        return 0.0
+
     def _discover_available_step_indices(self):
         file = self._require_file()
         available = sorted(
@@ -345,12 +408,29 @@ class Hdf5BatchSourceReader(SourceReader):
             raise ValueError("source.hdf5.stride must be >= 1.")
 
         if end is None:
-            end = self._last_valid_step(available)
+            end = available[-1]
         end = int(end)
 
-        selected = [step for step in available if start <= step <= end and (step - start) % stride == 0 and self._is_valid_step(step)]
+        available_set = set(available)
+        candidates = list(range(start, end + 1, stride))
+        missing = [step for step in candidates if step not in available_set]
+        if missing:
+            group_path = f"/timestep_{missing[0]}"
+            raise KeyError(
+                f"Source file '{self.source_file.resolve()}' is missing requested "
+                f"group '{group_path}'."
+            )
+        selected = candidates
         if len(selected) < 2:
             raise ValueError("At least two valid requested source timesteps are required.")
+        for step in selected:
+            self._validate_curle_step(step)
+        _validate_curle_time_series(
+            selected,
+            [self._time_for_step(step) for step in selected],
+            source_file=self.source_file,
+            require_fixed_dt=not self.hdf5_config.time_interpolation.enabled,
+        )
         return selected
 
     def _handles_for_steps(self, steps: list[int]):
@@ -374,16 +454,20 @@ class Hdf5BatchSourceReader(SourceReader):
         file = self._require_file()
         return float(file[f"timestep_{int(step)}"].attrs["time"])
 
-    def _is_valid_step(self, step: int):
+    def _validate_curle_step(self, step: int):
         file = self._require_file()
         group_name = f"timestep_{int(step)}"
         if group_name not in file:
-            return False
-        try:
-            _validate_dynamic_layout(file[group_name], group_name)
-        except Exception:
-            return False
-        return file[group_name]["p"].shape == file[group_name]["p_dot"].shape
+            raise KeyError(
+                f"Source file '{self.source_file.resolve()}' is missing "
+                f"/{group_name}."
+            )
+        _validate_curle_dynamic_group(
+            file[group_name],
+            group_name,
+            n_source=int(file["static/points"].shape[0]),
+            source_file=self.source_file,
+        )
 
     def _should_print(self):
         if self.comm is None:
@@ -392,19 +476,6 @@ class Hdf5BatchSourceReader(SourceReader):
             return int(self.comm.Get_rank()) == 0
         except Exception:
             return True
-
-    def _last_valid_step(self, available: list[int]):
-        file = self._require_file()
-        for step in reversed(available):
-            group_name = f"timestep_{step}"
-            group = file[group_name]
-            try:
-                _validate_dynamic_layout(group, group_name)
-            except Exception:
-                continue
-            if group["p"].shape == group["p_dot"].shape:
-                return step
-        raise ValueError("Could not find a valid timestep containing p and p_dot.")
 
     def _require_file(self):
         if self.file is None:
@@ -456,9 +527,10 @@ class Adios2StreamSourceReader(SourceReader):
                 "to use source.mode='adios2_stream'."
             )
 
-        self.ad = adios2.ADIOS(self.comm) if self.comm is not None else adios2.ADIOS()
+        use_comm = self.comm is not None and self.comm.Get_size() > 1
+        self.ad = adios2.ADIOS(self.comm) if use_comm else adios2.ADIOS()
         self.io = self.ad.DeclareIO(self.adios_config.io_name)
-        self.io.SetEngine(self.adios_config.engine.upper())
+        self.io.SetEngine("SST")
 
         if self.adios_config.data_transport:
             self.io.SetParameter("DataTransport", str(self.adios_config.data_transport))
@@ -466,21 +538,23 @@ class Adios2StreamSourceReader(SourceReader):
             self.io.SetParameter("OpenTimeoutSecs", str(self.adios_config.open_timeout_secs))
 
         mode_read = adios2.Mode.Read
-        while True:
-            try:
-                if self.comm is not None:
-                    self.engine = self.io.Open(self.adios_config.stream_name, mode_read, self.comm)
-                else:
-                    self.engine = self.io.Open(self.adios_config.stream_name, mode_read)
-                break
-            except Exception as exc:
-                if self._should_print():
-                    print(
-                        f"[aconeko] ADIOS2 stream '{self.adios_config.stream_name}' "
-                        f"not ready ({exc}), retrying ...",
-                        flush=True,
-                    )
-                time.sleep(1.0)
+        try:
+            if use_comm:
+                self.engine = self.io.Open(
+                    self.adios_config.stream_name, mode_read, self.comm
+                )
+            else:
+                self.engine = self.io.Open(
+                    self.adios_config.stream_name, mode_read
+                )
+        except Exception as exc:
+            raise RuntimeError(
+                "ADIOS2 stream "
+                f"'{self.adios_config.stream_name}' did not open within "
+                f"source.adios2.open_timeout_secs="
+                f"{self.adios_config.open_timeout_secs:g}: "
+                f"{exc}"
+            ) from exc
 
     def close(self):
         if self.engine is not None:
@@ -548,15 +622,13 @@ class Adios2StreamSourceReader(SourceReader):
         if not self._static_step_consumed:
             raise RuntimeError("Call read_static_geometry() before iterating ADIOS2 dynamic steps.")
 
-        fallback_write_step = 0
         while True:
             status = self.engine.BeginStep()
             if status != adios2.StepStatus.OK:
                 break
 
-            fallback_write_step += 1
             meta = self._read_full_1d("meta")
-            time_value, dt_value, step_index, write_step = _parse_meta(meta, fallback_write_step)
+            time_value, dt_value, step_index, write_step = _parse_meta(meta)
             # Negative step numbers in meta mark the end of the stream
             if step_index < 0 or write_step < 0:
                 if self._should_print():
@@ -572,11 +644,13 @@ class Adios2StreamSourceReader(SourceReader):
                 metadata={"meta": meta},
             )
             self._active_handle = handle
+            active_engine = self.engine
             try:
                 yield handle
             finally:
                 self._active_handle = None
-                self.engine.EndStep()
+                if active_engine is not None:
+                    active_engine.EndStep()
 
     def read_step(self, handle: StepHandle, layout: SourceLayout):
         if self._active_handle is None or self._active_handle is not handle:
@@ -605,8 +679,11 @@ class Adios2StreamSourceReader(SourceReader):
             raise RuntimeError("Adios2StreamSourceReader is not open.")
         return self.engine
 
+    def _inquire_variable(self, name: str):
+        return self.io.InquireVariable(name)
+
     def _get_variable_size(self, name: str):
-        var = self.io.InquireVariable(name)
+        var = self._inquire_variable(name)
         if var is None:
             raise RuntimeError(f"ADIOS2 variable '{name}' not found.")
         shape = var.Shape()
@@ -615,7 +692,7 @@ class Adios2StreamSourceReader(SourceReader):
         return int(shape[0])
 
     def _read_1d(self, name: str, source_slice: slice, dtype=np.float64):
-        var = self.io.InquireVariable(name)
+        var = self._inquire_variable(name)
         if var is None:
             raise RuntimeError(f"ADIOS2 variable '{name}' not found in current step.")
 
@@ -632,7 +709,9 @@ class Adios2StreamSourceReader(SourceReader):
         size = self._get_variable_size(name)
         arr = np.empty(size, dtype=dtype)
         if size > 0:
-            var = self.io.InquireVariable(name)
+            var = self._inquire_variable(name)
+            if var is None:
+                raise RuntimeError(f"ADIOS2 variable '{name}' not found in current step.")
             var.SetSelection(([0], [size]))
             self.engine.Get(var, arr, adios2.Mode.Sync)
         return arr
@@ -666,13 +745,123 @@ def _validate_dynamic_layout(group: h5py.Group, group_name: str):
         raise KeyError(f"{group_name} is missing attribute 'time'.")
 
 
-def _parse_meta(meta: Array, fallback_step: int):
+def _validate_curle_dynamic_group(
+    group: h5py.Group,
+    group_name: str,
+    *,
+    n_source: int,
+    source_file: str | Path,
+):
+    """
+    Checks one Curle step, p and p_dot of shape (n_source,) with finite values and a finite time.
+    """
+
+    source_path = Path(source_file).resolve()
+    group_path = f"/{group_name}"
+    for name in ("p", "p_dot"):
+        dataset_path = f"{group_path}/{name}"
+        if name not in group:
+            raise KeyError(
+                f"Source file '{source_path}' is missing dataset "
+                f"'{dataset_path}'."
+            )
+        actual_shape = tuple(group[name].shape)
+        expected_shape = (int(n_source),)
+        if actual_shape != expected_shape:
+            raise ValueError(
+                f"Source file '{source_path}' dataset '{dataset_path}' must "
+                f"have shape {expected_shape}, got {actual_shape}."
+            )
+        values = np.asarray(group[name][...])
+        if not _all_finite(values):
+            raise ValueError(
+                f"Source file '{source_path}' dataset '{dataset_path}' "
+                "contains non-finite values."
+            )
+
+    attribute_path = f"{group_path}@time"
+    if "time" not in group.attrs:
+        raise KeyError(
+            f"Source file '{source_path}' is missing attribute "
+            f"'{attribute_path}'."
+        )
+    _finite_scalar_attribute(
+        group.attrs["time"],
+        f"Source file '{source_path}' attribute '{attribute_path}' must be finite.",
+    )
+
+
+def _validate_curle_time_series(
+    steps: list[int],
+    times: list[float],
+    *,
+    source_file: str | Path,
+    require_fixed_dt: bool,
+) -> None:
+    """
+    Checks that the times of the Curle steps increase.
+    With require_fixed_dt the step must also be fixed.
+    """
+
+    if len(times) < 2:
+        return
+    source_path = Path(source_file).resolve()
+    tau = np.asarray(times, dtype=float)
+    increments = np.diff(tau)
+    invalid = np.flatnonzero(~np.isfinite(increments) | (increments <= 0.0))
+    if invalid.size:
+        step = int(steps[int(invalid[0]) + 1])
+        raise ValueError(
+            f"Source file '{source_path}' attribute '/timestep_{step}@time' "
+            "must be finite and greater than the previous "
+            "time."
+        )
+    if require_fixed_dt and not np.allclose(
+        increments, np.mean(increments), rtol=1.0e-8, atol=1.0e-12
+    ):
+        raise ValueError(
+            f"Source file '{source_path}' selected timestep time attributes "
+            "must have fixed cadence unless "
+            "source.hdf5.time_interpolation.enabled=true, "
+            f"min(dt)={float(np.min(increments)):.16e}, "
+            f"max(dt)={float(np.max(increments)):.16e}."
+        )
+
+
+def _finite_scalar_attribute(value, message: str):
+    array = np.asarray(value)
+    if (
+        array.shape != ()
+        or not np.issubdtype(array.dtype, np.number)
+        or np.issubdtype(array.dtype, np.complexfloating)
+    ):
+        raise ValueError(message)
+    try:
+        scalar = float(array)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not np.isfinite(scalar):
+        raise ValueError(message)
+    return scalar
+
+
+def _all_finite(values):
+    try:
+        return bool(np.all(np.isfinite(values)))
+    except TypeError:
+        return False
+
+
+def _parse_meta(meta: Array):
     """
     Reads the time, dt, step index and write step from meta.
     """
 
     if meta.size < 4:
-        return float(fallback_step), float("nan"), fallback_step, fallback_step
+        raise RuntimeError(
+            "ADIOS2 variable 'meta' must contain at least "
+            f"[time, dt, tstep, write_step], got {meta.size} values."
+        )
 
     if meta.size % 4 != 0:
         raise RuntimeError(f"ADIOS2 variable 'meta' length must be a multiple of 4, got {meta.size}.")

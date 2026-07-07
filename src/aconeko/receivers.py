@@ -61,21 +61,6 @@ def observer_batch_slices(n_observers: int, observer_batch_size: int | None):
     ]
 
 
-def write_receiver_mesh_hdf5(
-    output_file: str | Path,
-    receiver_set: ReceiverSet,
-    *,
-    overwrite: bool = True,
-):
-    output_path = Path(output_file)
-    mode = "w" if overwrite else "a"
-    with h5py.File(output_path, mode) as h5:
-        static = h5.require_group("static")
-        _replace_dataset(static, "points", np.asarray(receiver_set.points))
-        if receiver_set.topology is not None:
-            _replace_dataset(static, "topology", np.asarray(receiver_set.topology))
-
-
 def _point_receivers(config: ReceiverConfig):
     if config.point is None:
         raise ValueError("receiver.type='point' requires receiver.point.")
@@ -99,6 +84,12 @@ def _mesh_receivers(config: ReceiverConfig):
         topology = np.asarray(h5["static/topology"][:]) if "static/topology" in h5 else None
 
     _validate_points(points, f"{mesh_file}:/static/points")
+    if topology is not None:
+        _validate_topology(
+            topology,
+            points.shape[0],
+            f"{mesh_file}:/static/topology",
+        )
     return ReceiverSet(points=points, topology=topology)
 
 
@@ -132,7 +123,30 @@ def _validate_points(points: Array, name: str):
         raise ValueError(f"{name} contains non-finite coordinates.")
 
 
-def _replace_dataset(group: h5py.Group, name: str, data: Array):
-    if name in group:
-        del group[name]
-    group.create_dataset(name, data=data)
+def _validate_topology(topology: Array, n_points: int, name: str):
+    if topology.ndim != 2 or topology.shape[0] < 1 or topology.shape[1] < 1:
+        raise ValueError(
+            f"{name} must have shape (n_cells, nodes_per_cell), got "
+            f"{topology.shape}."
+        )
+    if topology.shape[1] not in {1, 2, 3, 4, 8}:
+        raise ValueError(
+            f"{name} has unsupported nodes_per_cell={topology.shape[1]}, "
+            "expected 1, 2, 3, 4, or 8."
+        )
+    if not np.issubdtype(topology.dtype, np.integer) or np.issubdtype(
+        topology.dtype, np.bool_
+    ):
+        raise ValueError(f"{name} must contain integer point indices.")
+    minimum = int(np.min(topology))
+    maximum = int(np.max(topology))
+    if minimum < 0 or maximum >= n_points:
+        raise ValueError(
+            f"{name} indices must be in 0..{n_points - 1}, got range "
+            f"{minimum}..{maximum}."
+        )
+    for cell_index, cell in enumerate(topology):
+        if np.unique(cell).size != cell.size:
+            raise ValueError(
+                f"{name} cell {cell_index} repeats a point index."
+            )

@@ -21,6 +21,7 @@ class AcousticParameters:
     length_scale: float = 1.0
     velocity_scale: float = 1.0
     density_scale: float = 1.0
+    density: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -56,10 +57,8 @@ class Adios2SourceConfig:
 
     io_name: str = "curle_insitu_io"
     stream_name: str = "CurleStream"
-    engine: str = "sst"
     data_transport: str | None = None
     open_timeout_secs: float = 5.0
-    static_step_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -157,6 +156,7 @@ class OutputConfig:
     format: str
     output_file: Path
     write_xdmf: bool = True
+    hdf5_dtype: str = "float32"  # or float64
     update: OutputUpdateConfig = OutputUpdateConfig()
 
 

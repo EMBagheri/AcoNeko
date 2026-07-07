@@ -1,2 +1,11 @@
 /acoNeko.egg-info/
 /acoNeko/__pycache__/
+__pycache__/
+*.egg-info/
+/build/
+/dist/
+examples/**/*.h5
+examples/**/*.npz
+examples/**/*.wav
+examples/**/*.xdmf
+examples/**/*.sst

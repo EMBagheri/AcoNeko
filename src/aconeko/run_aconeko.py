@@ -9,10 +9,6 @@ import sys
 import traceback
 from pathlib import Path
 
-from .config import ConfigError, ConfigLoader
-from .pipeline import AcousticPipelineFactory
-
-
 _DESCRIPTION = "Run aconeko from a YAML configuration file."
 
 
@@ -38,6 +34,13 @@ def build_parser():
         help="Build the pipeline objects, then exit before processing source data",
     )
     parser.add_argument(
+        "--serial",
+        action="store_true",
+        help=(
+            "Disable MPI and run one serial process"
+        ),
+    )
+    parser.add_argument(
         "--show-traceback",
         action="store_true",
         help="Print the full Python traceback on errors",
@@ -50,16 +53,21 @@ def main(argv: list[str] | None = None):
     Runs the operation named by the first argument, or the solver for a YAML file.
     """
 
+    from .config import ConfigError, ConfigLoader
+    from .mpi_utils import require_working_mpi_if_launched
+    from .pipeline import AcousticPipelineFactory
+
     args = build_parser().parse_args(argv)
 
     try:
+        require_working_mpi_if_launched(force_serial=args.serial)
         config = ConfigLoader.load(args.config_file)
 
         if args.check_config:
             _print_root(f"[aconeko] config OK: {args.config_file}")
             return 0
 
-        factory = AcousticPipelineFactory(config)
+        factory = AcousticPipelineFactory(config, force_serial=args.serial)
         processor = factory.create_processor()
 
         if args.dry_run:

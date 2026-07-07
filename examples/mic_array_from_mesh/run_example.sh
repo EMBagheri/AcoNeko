@@ -2,11 +2,17 @@
 # Runs the microphone array example on a mesh file
 set -euo pipefail
 cd "$(dirname "$0")"
-export PYTHONPATH="$(cd ../.. && pwd)/src:${PYTHONPATH:-}"
-python ../create_artificial_source.py --output synthetic_source.h5 --xdmf synthetic_source.xdmf --n-steps 1000 --dt 0.001 --n-theta 96 --n-z 48
-python - <<'PYCODE'
-from aconeko.mesh import generate_plane_grid_with_topology, save_receiver_mesh_hdf5
-points, topology = generate_plane_grid_with_topology([-200.0, -200.0, 1.0], [200.0, 200.0, 1.0], 40, 40)
-save_receiver_mesh_hdf5('existingMesh.h5', points, topology)
-PYCODE
-python -m aconeko.run_aconeko mic_array_from_mesh.yml
+
+python3 ../create_artificial_source.py --n-steps 400 --dt 0.001 --frequency 20
+# Mesh of 20 x 20 points with its topology in existingMesh.h5
+python3 - <<'PY'
+import h5py
+from aconeko.mesh import generate_plane_grid_with_topology
+
+points, topology = generate_plane_grid_with_topology([-200.0, -200.0, 1.0], [200.0, 200.0, 1.0], 20, 20)
+with h5py.File("existingMesh.h5", "w") as h5:
+    h5.create_dataset("static/points", data=points)
+    h5.create_dataset("static/topology", data=topology)
+PY
+# Microphones on the mesh
+run_aconeko mic_array_from_mesh.yml

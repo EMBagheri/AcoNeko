@@ -11,10 +11,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io import loadmat, wavfile
 
-try:
-    from npz_signal import load_npz_signal
-except ImportError:
-    from .npz_signal import load_npz_signal
+from .npz_signal import load_npz_signal, validate_uniform_time
 
 
 def load_mat_signal(file_path: str | Path, column: int = 0):
@@ -39,14 +36,14 @@ def load_mat_signal(file_path: str | Path, column: int = 0):
     return time, signal
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Convert MAT/NPZ pressure signal to WAV.")
     parser.add_argument("file", help="Input .mat or .npz file")
     # optional amplitude scaling factor
     parser.add_argument("amp_factor", nargs="?", type=float, default=1.0)
     parser.add_argument("--field", default=None, help="NPZ pressure field such as p_acou, p_loading or aco_pressure")
     parser.add_argument("--column", type=int, default=0, help="Receiver/channel column for multi-signal files")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     path = Path(args.file)
     ext = path.suffix.lower()
@@ -59,11 +56,11 @@ def main():
     else:
         raise SystemExit("Unsupported file type. Use .mat or .npz.")
 
-    if time.size < 2:
-        raise SystemExit("Time vector is too short to determine a sampling rate.")
-    dt = float(time[1] - time[0])
-    if dt <= 0.0:
-        raise SystemExit("Invalid time vector: dt must be positive.")
+    # check time vector length and uniform sampling
+    try:
+        dt = validate_uniform_time(time, signal)
+    except ValueError as exc:
+        raise SystemExit(f"Invalid signal cadence: {exc}") from exc
 
     out_file = path.with_suffix(".wav")
     # convert to float32 to preserve spectral content (no normalization)

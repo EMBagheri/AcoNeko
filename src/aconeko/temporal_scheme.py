@@ -9,7 +9,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from .data import PropagationBounds, SourceStep, SourceStepPair
+from .data import PropagationBounds, SourceStep
 
 
 Array = np.ndarray
@@ -19,8 +19,6 @@ Array = np.ndarray
 class OutputTime:
     time_index: int
     time_value: float
-    previous_source_time: float
-    current_source_time: float
     dt: float
 
 
@@ -140,13 +138,6 @@ class FixedDtTemporalScheme:
             )
         return dt
 
-    def output_time_for_current_source_time(self, current_source_time: float):
-        if self.dt_effective is None:
-            raise RuntimeError("Temporal scheme has not been initialized with dt.")
-        if self.bounds is None:
-            raise RuntimeError("Temporal scheme has not been initialized with propagation bounds.")
-        return float(current_source_time) + self._time_shift(self.dt_effective, self.bounds)
-
     def output_time_for_pair(self, previous_step: SourceStep, current_step: SourceStep, time_index: int):
         dt = self.validate_step_pair(previous_step.time, current_step.time)
         if self.bounds is None:
@@ -156,13 +147,8 @@ class FixedDtTemporalScheme:
         return OutputTime(
             time_index=int(time_index),
             time_value=time_value,
-            previous_source_time=float(previous_step.time),
-            current_source_time=float(current_step.time),
             dt=dt,
         )
-
-    def output_time_for_step_pair(self, step_pair: SourceStepPair, time_index: int):
-        return self.output_time_for_pair(step_pair.previous, step_pair.current, time_index=time_index)
 
     def output_times_for_tau(self):
         """
@@ -201,8 +187,20 @@ class FixedDtTemporalScheme:
         if self.bounds is None:
             raise RuntimeError("Temporal scheme has not been initialized with propagation bounds.")
 
+        dt = float(self.dt_effective)
         ready_time = float(current_source_time) + float(self.bounds.t_min_delay)
-        return int(np.floor((ready_time - self.output_time_origin()) / float(self.dt_effective) - self.absolute_tolerance)) + 1
+        eps_seconds = max(
+            float(self.absolute_tolerance),
+            abs(dt) * float(self.relative_tolerance),
+        )
+        return (
+            int(
+                np.floor(
+                    (ready_time - self.output_time_origin() - eps_seconds) / dt
+                )
+            )
+            + 1
+        )
 
     def deposit_and_sum_over_source(
         self,
@@ -229,7 +227,10 @@ class FixedDtTemporalScheme:
 
         origin = self.output_time_origin()
         dt = float(self.dt_effective)
-        eps = max(float(self.absolute_tolerance), abs(dt) * float(self.relative_tolerance))
+        eps_seconds = max(
+            float(self.absolute_tolerance),
+            abs(dt) * float(self.relative_tolerance),
+        )
 
         t0 = np.asarray(previous_advanced_times, dtype=float)
         t1 = np.asarray(current_advanced_times, dtype=float)
@@ -239,8 +240,8 @@ class FixedDtTemporalScheme:
         lower = np.minimum(t0, t1)
         upper = np.maximum(t0, t1)
 
-        k_start = np.ceil((lower - origin) / dt - eps).astype(np.int64)
-        k_end = np.floor((upper - origin - eps) / dt).astype(np.int64)
+        k_start = np.ceil((lower - origin - eps_seconds) / dt).astype(np.int64)
+        k_end = np.floor((upper - origin - eps_seconds) / dt).astype(np.int64)
 
         k_start = np.maximum(k_start, int(output_index_min))
         if output_index_max is not None:

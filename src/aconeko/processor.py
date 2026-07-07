@@ -5,10 +5,20 @@ Processing of the source timesteps into the pressure signals of the receivers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import re
 
 import numpy as np
 
-from .data import AcousticBlock, AconekoConfig, PropagationBounds, ReceiverSet, SourceLayout, SourceStep, SourceStepPair
+from .data import (
+    AcousticBlock,
+    AconekoConfig,
+    PropagationBounds,
+    ReceiverSet,
+    SourceLayout,
+    SourceStep,
+    SourceStepPair,
+)
 from .receivers import observer_batch_slices
 
 
@@ -36,7 +46,6 @@ class AcousticStreamingProcessor:
 
     def run(self):
         success = False
-        writer_open = False
         try:
             with self.profiler.section("preprocessing.run_if_needed"):
                 self._apply_preprocessing_if_needed()
@@ -46,7 +55,7 @@ class AcousticStreamingProcessor:
             with self.profiler.section("source_reader.get_global_source_size"):
                 global_source_size = int(self.source_reader.get_global_source_size())
             with self.profiler.section("mpi.split_source_range"):
-                source_layout = self._source_layout(global_source_size)
+                source_layout = self._source_layout_for_decomposition(global_source_size)
             with self.profiler.section("source_reader.read_static_geometry"):
                 source_geometry = self.source_reader.read_static_geometry(source_layout)
             with self.profiler.section("receiver_provider.get_receivers"):
@@ -55,9 +64,7 @@ class AcousticStreamingProcessor:
 
             # Propagation delay bounds over all ranks
             with self.profiler.section("geometry.compute_local_bounds"):
-                bounds_receivers = self._receiver_bounds_set(receivers)
-                local_bounds = self.geometry_model.compute_local_bounds(source_geometry, bounds_receivers)
-                local_bounds = self._local_bounds_for_decomposition(local_bounds)
+                local_bounds = self._local_bounds_for_decomposition(source_geometry, receivers)
             with self.profiler.section("mpi.allreduce_bounds"):
                 global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
             self._last_time_complete = None
@@ -80,18 +87,12 @@ class AcousticStreamingProcessor:
                     )
             else:
                 raise ValueError(f"Unsupported source mode: {self.config.source.mode}")
-            writer_open = False
             success = True
         finally:
-            try:
-                if writer_open:
-                    with self.profiler.section("writer.close.fallback"):
-                        self.writer.close()
-            finally:
-                with self.profiler.section("source_reader.close"):
-                    self.source_reader.close()
-                if success:
-                    self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
+            with self.profiler.section("source_reader.close"):
+                self.source_reader.close()
+            if success:
+                self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
 
     def _apply_preprocessing_if_needed(self):
         """
@@ -122,36 +123,14 @@ class AcousticStreamingProcessor:
     def _uses_receiver_decomposition(self):
         return self.config.parallel.decomposition == "receiver"
 
-    def _source_layout(self, global_source_size: int):
+    def _source_layout_for_decomposition(self, global_source_size: int):
         if self._uses_receiver_decomposition():
-            return SourceLayout(
-                global_size=int(global_source_size),
-                local_start=0,
-                local_count=int(global_source_size),
-            )
+            return SourceLayout(global_size=int(global_source_size), local_start=0, local_count=int(global_source_size))
         return self.mpi_context.split_source_range(global_source_size)
 
     def _receiver_owned_slice(self, receivers: ReceiverSet):
-        if not self._uses_receiver_decomposition():
-            return slice(0, receivers.count)
         start, count = self.mpi_context.split_receiver_range(receivers.count)
-        if count <= 0:
-            raise ValueError("receiver decomposition requires at least one receiver per MPI rank.")
         return slice(start, start + count)
-
-    def _receiver_bounds_set(self, receivers: ReceiverSet):
-        if not self._uses_receiver_decomposition():
-            return receivers
-        receiver_slice = self._receiver_owned_slice(receivers)
-        return ReceiverSet(points=receivers.points[receiver_slice], topology=None)
-
-    def _local_bounds_for_decomposition(self, local_bounds):
-        if not self._uses_receiver_decomposition():
-            return local_bounds
-        return PropagationBounds(
-            t_min_delay=float(local_bounds.t_min_delay),
-            t_max_delay=float(local_bounds.t_max_delay),
-        )
 
     def _owned_observer_slices(self, receivers: ReceiverSet):
         if not self._uses_receiver_decomposition():
@@ -165,12 +144,32 @@ class AcousticStreamingProcessor:
         batch_size = int(batch_size)
         if batch_size <= 0:
             raise ValueError("streaming.observer_batch_size must be positive when set.")
+        return [slice(start, min(start + batch_size, owned.stop)) for start in range(owned.start, owned.stop, batch_size)]
 
-        slices = []
-        for start in range(owned.start, owned.stop, batch_size):
-            slices.append(slice(start, min(start + batch_size, owned.stop)))
-        return slices
+    def _output_observer_slices(self, receivers: ReceiverSet):
 
+        observer_slices = list(self._owned_observer_slices(receivers))
+        if observer_slices:
+            return observer_slices
+        if (
+            self._uses_receiver_decomposition()
+            and self.config.output.format == "hdf5"
+            and self.config.parallel.parallel_io
+        ):
+            return [self._receiver_owned_slice(receivers)]
+        return observer_slices
+
+    def _local_bounds_for_decomposition(self, source_geometry, receivers: ReceiverSet):
+        if not self._uses_receiver_decomposition():
+            return self.geometry_model.compute_local_bounds(source_geometry, receivers)
+
+        receiver_slice = self._receiver_owned_slice(receivers)
+        local_receivers = ReceiverSet(points=receivers.points[receiver_slice], topology=None)
+        local_bounds = self.geometry_model.compute_local_bounds(source_geometry, local_receivers)
+        return PropagationBounds(
+            t_min_delay=float(local_bounds.t_min_delay),
+            t_max_delay=float(local_bounds.t_max_delay),
+        )
 
     def _print_run_recommendations(self, global_source_size: int, receivers: ReceiverSet):
         if not self.mpi_context.should_print(self.config.display.print_rank):
@@ -212,13 +211,13 @@ class AcousticStreamingProcessor:
             "[aconeko] INFO: FWH estimated temporary array size per rank: "
             f"n_receiver_batch={max_receiver_batch}, n_source={int(n_source)}, "
             f"one_array={self._format_bytes(bytes_per_array)}, "
-            f"rough_{working_array_count}_array_working_set={self._format_bytes(working_bytes)}.",
+            f"roughly {self._format_bytes(working_bytes)}.",
             flush=True,
         )
         if working_bytes >= 2 * 1024**3 and self.config.streaming.observer_batch_size is None:
             print(
-                "[aconeko] INFO: FWH temporary memory may be large, "
-                "consider setting streaming.observer_batch_size to 128 or 256.",
+                "[aconeko] INFO: FWH temporary memory may be too large, "
+                "consider setting streaming.observer_batch_size to smaller values",
                 flush=True,
             )
 
@@ -277,10 +276,10 @@ class AcousticStreamingProcessor:
                 self.writer.open(receivers, time_values=time_values, time_complete=time_complete)
 
         total_pairs = len(handles) - 1
-        with self.profiler.section("source_reader.read_step"):
-            previous_step = self.source_reader.read_step(handles[0], source_layout)
-
+        writer_success = False
         try:
+            with self.profiler.section("source_reader.read_step"):
+                previous_step = self.source_reader.read_step(handles[0], source_layout)
             for pair_index, current_handle in enumerate(handles[1:]):
                 with self.profiler.section("source_reader.read_step"):
                     current_step = self.source_reader.read_step(current_handle, source_layout)
@@ -300,10 +299,11 @@ class AcousticStreamingProcessor:
                 )
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
+            writer_success = True
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
-                    self.writer.close()
+                    self._finish_writer(self.writer, success=writer_success)
 
     def _run_hdf5_deposit(
         self,
@@ -318,15 +318,19 @@ class AcousticStreamingProcessor:
         writer_active = self._should_open_writer()
         if writer_active:
             with self.profiler.section("writer.open"):
-                self.writer.open(receivers, time_values=time_values, time_complete=time_complete)
+                self.writer.open(
+                    receivers,
+                    time_values=time_values,
+                    time_complete=time_complete,
+                )
 
         pending: dict[PendingKey, AcousticBlock] = {}
         next_flush_index = 0
         total_pairs = len(handles) - 1
-        with self.profiler.section("source_reader.read_step"):
-            previous_step = self.source_reader.read_step(handles[0], source_layout)
-
+        writer_success = False
         try:
+            with self.profiler.section("source_reader.read_step"):
+                previous_step = self.source_reader.read_step(handles[0], source_layout)
             for pair_index, current_handle in enumerate(handles[1:]):
                 with self.profiler.section("source_reader.read_step"):
                     current_step = self.source_reader.read_step(current_handle, source_layout)
@@ -337,7 +341,10 @@ class AcousticStreamingProcessor:
                     pending=pending,
                     source_geometry=source_geometry,
                     receivers=receivers,
-                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
+                    step_pair=SourceStepPair(
+                        previous=previous_step,
+                        current=current_step,
+                    ),
                     output_index_min=next_flush_index,
                     output_index_max=None,
                 )
@@ -350,25 +357,41 @@ class AcousticStreamingProcessor:
                     self._flush_deposited_indices(
                         pending=pending,
                         receivers=receivers,
-                        time_indices=range(next_flush_index, flush_stop),
+                        time_indices=range(
+                            next_flush_index, flush_stop
+                        ),
                         writer_active=writer_active,
+                        writer=self.writer,
                     )
                     next_flush_index = flush_stop
 
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
 
-            next_flush_index = self._flush_remaining_deposited_indices(
+            common_final_stop = max(next_flush_index, len(time_values))
+            if pending:
+                common_final_stop = max(
+                    common_final_stop,
+                    max(key[0] for key in pending) + 1,
+                )
+            if self.mpi_context.is_mpi:
+                common_final_stop = int(
+                    max(self.mpi_context.allgather(common_final_stop))
+                )
+
+            self._flush_remaining_deposited_indices(
                 pending=pending,
                 receivers=receivers,
                 next_flush_index=next_flush_index,
                 writer_active=writer_active,
-                minimum_stop=len(time_values),
+                minimum_stop=common_final_stop,
+                writer=self.writer,
             )
+            writer_success = True
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
-                    self.writer.close()
+                    self._finish_writer(self.writer, success=writer_success)
 
 
     def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
@@ -394,9 +417,12 @@ class AcousticStreamingProcessor:
         first_source_time: float | None = None
         last_source_time: float | None = None
         output_index = 0
+        step_count = 0
 
+        writer_success = False
         try:
             for handle in self.source_reader.iter_step_handles():
+                step_count += 1
                 with self.profiler.section("source_reader.read_step"):
                     current_step = self.source_reader.read_step(handle, source_layout)
                 self._progress_stream(
@@ -444,6 +470,7 @@ class AcousticStreamingProcessor:
 
                 previous_step = current_step
                 output_index += 1
+            self._require_two_online_steps(step_count)
             if writer_active:
                 self._update_stream_time_complete(
                     first_source_time=first_source_time,
@@ -451,12 +478,20 @@ class AcousticStreamingProcessor:
                     last_output_index=output_index - 1,
                     global_bounds=global_bounds,
                 )
+            writer_success = True
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
-                    self.writer.close()
+                    self._finish_writer(self.writer, success=writer_success)
 
-    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
+    def _run_adios2_deposit(
+        self,
+        *,
+        source_layout,
+        source_geometry,
+        receivers: ReceiverSet,
+        global_bounds,
+    ):
         writer_active = self._should_open_writer()
         if writer_active:
             with self.profiler.section("writer.open"):
@@ -468,9 +503,12 @@ class AcousticStreamingProcessor:
         last_source_time: float | None = None
         next_flush_index = 0
         pair_count = 0
+        step_count = 0
 
+        writer_success = False
         try:
             for handle in self.source_reader.iter_step_handles():
+                step_count += 1
                 with self.profiler.section("source_reader.read_step"):
                     current_step = self.source_reader.read_step(handle, source_layout)
                 self._progress_stream(
@@ -528,6 +566,7 @@ class AcousticStreamingProcessor:
                 previous_step = current_step
                 pair_count += 1
 
+            self._require_two_online_steps(step_count)
             next_flush_index = self._flush_remaining_deposited_indices(
                 pending=pending,
                 receivers=receivers,
@@ -542,10 +581,11 @@ class AcousticStreamingProcessor:
                     last_output_index=next_flush_index - 1,
                     global_bounds=global_bounds,
                 )
+            writer_success = True
         finally:
             if writer_active:
                 with self.profiler.section("writer.close"):
-                    self.writer.close()
+                    self._finish_writer(self.writer, success=writer_success)
 
 
     def _process_step_pair(
@@ -558,6 +598,7 @@ class AcousticStreamingProcessor:
         time_value: float,
         writer_active: bool,
     ):
+        reduced_blocks = []
         for observer_slice in self._owned_observer_slices(receivers):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_partial"):
@@ -574,8 +615,24 @@ class AcousticStreamingProcessor:
             with self.profiler.section("processor.reduce_block"):
                 reduced_block = self._reduce_block(local_block)
             if writer_active and reduced_block is not None:
-                with self.profiler.section("writer.write_block"):
-                    self.writer.write_block(reduced_block)
+                reduced_blocks.append(reduced_block)
+        if (
+            writer_active
+            and not reduced_blocks
+            and self._uses_receiver_decomposition()
+            and self.config.output.format == "hdf5"
+            and self.config.parallel.parallel_io
+        ):
+            reduced_blocks.append(
+                self._zero_block(
+                    time_index=time_index,
+                    time_value=time_value,
+                    receiver_slice=self._receiver_owned_slice(receivers),
+                )
+            )
+        if writer_active and reduced_blocks:
+            with self.profiler.section("writer.write_block"):
+                self.writer.write_blocks(reduced_blocks)
 
     def _deposit_step_pair(
         self,
@@ -637,9 +694,12 @@ class AcousticStreamingProcessor:
         )
 
     def _ready_flush_stop(self, next_flush_index: int, ready_stop: int):
-        if not self._uses_batched_parallel_flush():
-            return int(ready_stop)
-        block_size = int(self.config.output.update.reduction_block_size)
+        block_size = int(self.config.streaming.timestep_batch_size)
+        if self._uses_batched_parallel_flush():
+            block_size = math.lcm(
+                block_size,
+                int(self.config.output.update.reduction_block_size),
+            )
         ready_count = int(ready_stop) - int(next_flush_index)
         if ready_count < block_size:
             return int(next_flush_index)
@@ -653,6 +713,7 @@ class AcousticStreamingProcessor:
         next_flush_index: int,
         writer_active: bool,
         minimum_stop: int | None = None,
+        writer=None,
     ):
         local_final_stop = int(next_flush_index)
         if minimum_stop is not None:
@@ -671,6 +732,7 @@ class AcousticStreamingProcessor:
                 receivers=receivers,
                 time_indices=range(next_flush_index, final_stop),
                 writer_active=writer_active,
+                writer=writer,
             )
         return final_stop
 
@@ -681,6 +743,7 @@ class AcousticStreamingProcessor:
         receivers: ReceiverSet,
         time_indices,
         writer_active: bool,
+        writer=None,
     ):
         if self._uses_batched_parallel_flush():
             self._flush_deposited_indices_batched(
@@ -688,13 +751,15 @@ class AcousticStreamingProcessor:
                 receivers=receivers,
                 time_indices=time_indices,
                 writer_active=writer_active,
+                writer=writer,
             )
             return
 
-        observer_slices = list(self._owned_observer_slices(receivers))
+        observer_slices = self._output_observer_slices(receivers)
         for time_index in time_indices:
             with self.profiler.section("temporal_scheme.output_time_for_index"):
                 time_value = self.temporal_scheme.output_time_for_index(int(time_index))
+            reduced_blocks = []
             for observer_slice in observer_slices:
                 receiver_slice = self._normalized_observer_slice(observer_slice)
                 key = (int(time_index), receiver_slice.start, receiver_slice.stop)
@@ -705,8 +770,11 @@ class AcousticStreamingProcessor:
                 with self.profiler.section("processor.reduce_block"):
                     reduced_block = self._reduce_block(block)
                 if writer_active and reduced_block is not None:
-                    with self.profiler.section("writer.write_block"):
-                        self.writer.write_block(reduced_block)
+                    reduced_blocks.append(reduced_block)
+            if writer_active and reduced_blocks:
+                with self.profiler.section("writer.write_block"):
+                    target_writer = self.writer if writer is None else writer
+                    target_writer.write_blocks(reduced_blocks)
 
     def _flush_deposited_indices_batched(
         self,
@@ -715,16 +783,18 @@ class AcousticStreamingProcessor:
         receivers: ReceiverSet,
         time_indices,
         writer_active: bool,
+        writer=None,
     ):
         time_indices = list(time_indices)
         block_size = int(self.config.output.update.reduction_block_size)
-        observer_slices = list(self._owned_observer_slices(receivers))
+        observer_slices = self._output_observer_slices(receivers)
 
-        for observer_slice in observer_slices:
-            receiver_slice = self._normalized_observer_slice(observer_slice)
-            receiver_count = receiver_slice.stop - receiver_slice.start
-            for start in range(0, len(time_indices), block_size):
-                block_indices = time_indices[start:start + block_size]
+        for start in range(0, len(time_indices), block_size):
+            output_blocks = []
+            block_indices = time_indices[start:start + block_size]
+            for observer_slice in observer_slices:
+                receiver_slice = self._normalized_observer_slice(observer_slice)
+                receiver_count = receiver_slice.stop - receiver_slice.start
                 local_values = np.zeros((len(block_indices), receiver_count), dtype=float)
                 block_times = []
 
@@ -749,7 +819,8 @@ class AcousticStreamingProcessor:
                             reduced_values = self.mpi_context.allreduce_sum(local_values)
 
                 if writer_active:
-                    blocks = [
+                    output_blocks.extend(
+                        [
                         AcousticBlock(
                             time_index=int(time_index),
                             time_value=block_times[row],
@@ -757,9 +828,12 @@ class AcousticStreamingProcessor:
                             p_acou=np.asarray(reduced_values[row], dtype=float),
                         )
                         for row, time_index in enumerate(block_indices)
-                    ]
-                    with self.profiler.section("writer.write_block"):
-                        self.writer.write_blocks(blocks)
+                        ]
+                    )
+            if writer_active and output_blocks:
+                with self.profiler.section("writer.write_block"):
+                    target_writer = self.writer if writer is None else writer
+                    target_writer.write_blocks(output_blocks)
 
     def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice):
         count = receiver_slice.stop - receiver_slice.start
@@ -782,12 +856,7 @@ class AcousticStreamingProcessor:
     def _reduce_block(self, block: AcousticBlock):
         if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
             if self._uses_receiver_decomposition():
-                return AcousticBlock(
-                    time_index=block.time_index,
-                    time_value=block.time_value,
-                    observer_slice=block.observer_slice,
-                    p_acou=np.asarray(block.p_acou, dtype=float),
-                )
+                return block
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
                 p_acou = self.mpi_context.allreduce_sum(block.p_acou)
             return AcousticBlock(
@@ -846,7 +915,16 @@ class AcousticStreamingProcessor:
         return f"time_complete=[{arr[0]:.6e}, {arr[1]:.6e}]"
 
     def _append_time_complete_to_message(self, message: str):
-        return message
+        return f"{message} | {self._time_complete_text()}"
+
+    @staticmethod
+    def _require_two_online_steps(step_count: int):
+        if int(step_count) < 2:
+            raise RuntimeError(
+                "Source stream ended after "
+                f"{int(step_count)} dynamic timestep(s), at least two "
+                "are required."
+            )
 
     def _compute_time_complete(
         self,
@@ -893,6 +971,7 @@ class AcousticStreamingProcessor:
         last_output_index: int,
         global_bounds,
         update_writer: bool,
+        writer=None,
     ):
         time_complete = self._compute_time_complete(
             first_source_time=first_source_time,
@@ -902,9 +981,10 @@ class AcousticStreamingProcessor:
             global_bounds=global_bounds,
         )
         self._remember_time_complete(time_complete)
-        if update_writer and hasattr(self.writer, "set_time_complete"):
+        target_writer = self.writer if writer is None else writer
+        if update_writer and hasattr(target_writer, "set_time_complete"):
             with self.profiler.section("writer.set_time_complete"):
-                self.writer.set_time_complete(time_complete)
+                target_writer.set_time_complete(time_complete)
         return time_complete
 
     def _update_stream_time_complete(
@@ -914,6 +994,7 @@ class AcousticStreamingProcessor:
         last_source_time: float | None,
         last_output_index: int,
         global_bounds,
+        writer=None,
     ):
         time_complete = self._refresh_stream_time_complete(
             first_source_time=first_source_time,
@@ -921,6 +1002,7 @@ class AcousticStreamingProcessor:
             last_output_index=last_output_index,
             global_bounds=global_bounds,
             update_writer=True,
+            writer=writer,
         )
         return time_complete
 
@@ -935,6 +1017,13 @@ class AcousticStreamingProcessor:
             return True
         return self.mpi_context.is_root
 
+    @staticmethod
+    def _finish_writer(writer, *, success: bool):
+        if success:
+            writer.close()
+            return
+        writer.abort()
+
     def _progress_offline(self, completed: int, total: int, message: str = ""):
         if self.mpi_context.should_print(self.config.display.print_rank):
             self.progress_reporter.offline_progress(
@@ -945,4 +1034,25 @@ class AcousticStreamingProcessor:
 
     def _progress_stream(self, message: str):
         if self.mpi_context.should_print(self.config.display.print_rank):
-            self.progress_reporter.stream_event(self._append_time_complete_to_message(message))
+            stage = "stream-event"
+            current = 0
+            patterns = (
+                ("step-received", r"^received write_step=(\d+)"),
+                ("step-processed", r"^processed output_step=(\d+)"),
+                ("source-pair-processed", r"^processed source_pair=(\d+)"),
+                ("output-flushed", r"^final flush output_before=(\d+)"),
+            )
+            for candidate_stage, pattern in patterns:
+                match = re.match(pattern, message)
+                if match is not None:
+                    stage = candidate_stage
+                    current = int(match.group(1))
+                    if stage == "step-received":
+                        current += 1
+                    break
+            self.progress_reporter.stream_event(
+                self._append_time_complete_to_message(message),
+                stage=stage,
+                current=current,
+                total=0,
+            )

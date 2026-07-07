@@ -4,6 +4,7 @@ YAML configuration of an aconeko run.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -49,28 +50,6 @@ _ALLOWED_TOP_LEVEL = {
     "profiling",
 }
 
-_LEGACY_KEYS = {
-    "source-file-name",
-    "startstep",
-    "endStep",
-    "sound-speed",
-    "length-scale",
-    "velocity-scale",
-    "density-scale",
-    "time-interpolation",
-    "filter-source",
-    "parallel-IO",
-    "receiver-coords",
-    "output-name",
-    "from-existing-mesh",
-    "from-corners",
-    "corner-1",
-    "corner-2",
-    "rotation-axis",
-    "rotation-center",
-    "thickness-noise",
-}
-
 
 class ConfigError(ValueError):
     """
@@ -112,27 +91,25 @@ class ConfigLoader:
         if not isinstance(raw, dict):
             raise ConfigError("Configuration root must be a mapping.")
 
-        self._reject_legacy_keys(raw)
         self._reject_unknown_top_level(raw)
-        self._reject_removed_options(raw)
 
         config = AconekoConfig(
-            simulation=self._parse_simulation(raw.get("simulation", {})),
+            simulation=self._parse_simulation(_optional_section(raw, "simulation")),
             source=self._parse_source(_required_section(raw, "source")),
-            source_region=self._parse_source_region(raw.get("source_region", {})),
+            source_region=self._parse_source_region(_optional_section(raw, "source_region")),
             acoustic_parameters=self._parse_acoustic_parameters(
                 _required_section(raw, "acoustic_parameters")
             ),
             acoustic_analogy=self._parse_acoustic_analogy(
-                raw.get("acoustic_analogy", {})
+                _optional_section(raw, "acoustic_analogy")
             ),
-            rotating_frame=self._parse_rotating_frame(raw.get("rotating_frame", {})),
-            streaming=self._parse_streaming(raw.get("streaming", {})),
-            parallel=self._parse_parallel(raw.get("parallel", {})),
+            rotating_frame=self._parse_rotating_frame(_optional_section(raw, "rotating_frame")),
+            streaming=self._parse_streaming(_optional_section(raw, "streaming")),
+            parallel=self._parse_parallel(_optional_section(raw, "parallel")),
             receiver=self._parse_receiver(_required_section(raw, "receiver")),
             output=self._parse_output(_required_section(raw, "output")),
-            display=self._parse_display(raw.get("display", {})),
-            profiling=self._parse_profiling(raw.get("profiling", {})),
+            display=self._parse_display(_optional_section(raw, "display")),
+            profiling=self._parse_profiling(_optional_section(raw, "profiling")),
             config_file=self.config_file,
         )
         self._validate_cross_section_rules(config)
@@ -143,54 +120,69 @@ class ConfigLoader:
         if unknown:
             raise ConfigError(f"Unknown top-level config section(s): {unknown}")
 
-    def _reject_legacy_keys(self, raw: Any, path: str = ""):
-        if isinstance(raw, dict):
-            for key, value in raw.items():
-                key_path = f"{path}.{key}" if path else str(key)
-                if key in _LEGACY_KEYS or "-" in str(key):
-                    raise ConfigError(
-                        f"Unsupported legacy/non-snake_case key '{key_path}'. "
-                        "Use the snake_case YAML format only."
-                    )
-                self._reject_legacy_keys(value, key_path)
-        elif isinstance(raw, list):
-            for i, value in enumerate(raw):
-                self._reject_legacy_keys(value, f"{path}[{i}]")
-
-    def _reject_removed_options(self, raw: dict[str, Any]):
-        if "temporal_scheme" in raw:
-            raise ConfigError("Do not use a temporal_scheme section.")
-        if raw.get("simulation", {}).get("fixed_dt") is not None:
-            raise ConfigError("Do not set simulation.fixed_dt.")
-        if raw.get("output", {}).get("subtract_mean") is not None:
-            raise ConfigError("Do not set output.subtract_mean.")
-        if raw.get("display", {}).get("mode") is not None:
-            raise ConfigError("Do not set display.mode.")
-
     def _parse_simulation(self, raw: dict[str, Any]):
+        _reject_unknown_keys(raw, {"run_mode"}, "simulation")
         run_mode = str(raw.get("run_mode", "offline")).lower()
         _ensure_choice("simulation.run_mode", run_mode, {"offline", "online"})
         return SimulationConfig(run_mode=run_mode)
 
     def _parse_source(self, raw: dict[str, Any]):
+        _reject_unknown_keys(raw, {"mode", "hdf5", "adios2"}, "source")
         mode = str(_required_value(raw, "mode", "source")).lower()
         _ensure_choice("source.mode", mode, {"hdf5_batch", "adios2_stream"})
 
+        # Check the hdf5 and the adios2 section, whichever mode is active
+        parsed_hdf5 = (
+            self._parse_hdf5_source(_optional_section(raw, "hdf5", "source"))
+            if "hdf5" in raw
+            else None
+        )
+        parsed_adios2 = (
+            self._parse_adios2_source(_optional_section(raw, "adios2", "source"))
+            if "adios2" in raw
+            else None
+        )
         hdf5 = None
         adios2 = None
         if mode == "hdf5_batch":
-            hdf5 = self._parse_hdf5_source(_required_section(raw, "hdf5", "source"))
+            if parsed_hdf5 is None:
+                _required_section(raw, "hdf5", "source")
+            hdf5 = parsed_hdf5
         if mode == "adios2_stream":
-            adios2 = self._parse_adios2_source(_required_section(raw, "adios2", "source"))
+            if parsed_adios2 is None:
+                _required_section(raw, "adios2", "source")
+            adios2 = parsed_adios2
 
         return SourceConfig(mode=mode, hdf5=hdf5, adios2=adios2)
 
     def _parse_hdf5_source(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {
+                "source_file",
+                "start_step",
+                "end_step",
+                "stride",
+                "filter",
+                "time_interpolation",
+            },
+            "source.hdf5",
+        )
         source_file = Path(_required_value(raw, "source_file", "source.hdf5"))
-        start_step = int(raw.get("start_step", 1))
+        start_step = _parse_strict_integer(
+            raw.get("start_step", 1), "source.hdf5.start_step"
+        )
         end_step_raw = raw.get("end_step", None)
-        end_step = None if end_step_raw is None else int(end_step_raw)
-        stride = int(raw.get("stride", 1))
+        end_step = (
+            None
+            if end_step_raw is None
+            else _parse_strict_integer(
+                end_step_raw, "source.hdf5.end_step"
+            )
+        )
+        stride = _parse_strict_integer(
+            raw.get("stride", 1), "source.hdf5.stride"
+        )
         # Source steps are counted from 1
         if start_step < 1:
             raise ConfigError("source.hdf5.start_step must be >= 1.")
@@ -200,17 +192,41 @@ class ConfigLoader:
             raise ConfigError("source.hdf5.stride must be >= 1.")
 
         filter_raw = raw.get("filter", {})
+        if not isinstance(filter_raw, dict):
+            raise ConfigError("Section 'source.hdf5.filter' must be a mapping.")
+        _reject_unknown_keys(
+            filter_raw,
+            {"enabled", "cutoff_frequency", "order"},
+            "source.hdf5.filter",
+        )
         filter_config = Hdf5FilterConfig(
-            enabled=bool(filter_raw.get("enabled", False)),
+            enabled=_parse_bool(
+                filter_raw.get("enabled", False),
+                "source.hdf5.filter.enabled",
+            ),
             cutoff_frequency=_optional_float(filter_raw.get("cutoff_frequency", None)),
-            order=int(filter_raw.get("order", 5)),
+            order=_parse_strict_integer(
+                filter_raw.get("order", 5), "source.hdf5.filter.order"
+            ),
         )
         if filter_config.enabled and filter_config.cutoff_frequency is None:
             raise ConfigError("source.hdf5.filter.cutoff_frequency is required when filtering is enabled.")
 
         interpolation_raw = raw.get("time_interpolation", {})
+        if not isinstance(interpolation_raw, dict):
+            raise ConfigError(
+                "Section 'source.hdf5.time_interpolation' must be a mapping."
+            )
+        _reject_unknown_keys(
+            interpolation_raw,
+            {"enabled"},
+            "source.hdf5.time_interpolation",
+        )
         time_interpolation = Hdf5TimeInterpolationConfig(
-            enabled=bool(interpolation_raw.get("enabled", False))
+            enabled=_parse_bool(
+                interpolation_raw.get("enabled", False),
+                "source.hdf5.time_interpolation.enabled",
+            )
         )
 
         return Hdf5SourceConfig(
@@ -223,56 +239,117 @@ class ConfigLoader:
         )
 
     def _parse_adios2_source(self, raw: dict[str, Any]):
-        engine = str(raw.get("engine", "sst")).lower()
-        if engine != "sst":
-            raise ConfigError("Only source.adios2.engine='sst' is supported in v1.")
+        _reject_unknown_keys(
+            raw,
+            {
+                "io_name",
+                "stream_name",
+                "data_transport",
+                "open_timeout_secs",
+            },
+            "source.adios2",
+        )
         data_transport = raw.get("data_transport", None)
         if data_transport is not None:
             data_transport = str(data_transport).strip()
             if not data_transport:
                 data_transport = None
+        try:
+            open_timeout_secs = float(raw.get("open_timeout_secs", 5.0))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ConfigError(
+                "source.adios2.open_timeout_secs must be positive and finite."
+            ) from error
+        if not np.isfinite(open_timeout_secs) or open_timeout_secs <= 0.0:
+            raise ConfigError(
+                "source.adios2.open_timeout_secs must be positive and finite."
+            )
+
         return Adios2SourceConfig(
             io_name=str(raw.get("io_name", "curle_insitu_io")),
             stream_name=str(raw.get("stream_name", "CurleStream")),
-            engine=engine,
             data_transport=data_transport,
-            open_timeout_secs=float(raw.get("open_timeout_secs", 5.0)),
-            static_step_index=int(raw.get("static_step_index", 0)),
+            open_timeout_secs=open_timeout_secs,
         )
 
     def _parse_source_region(self, raw: dict[str, Any]):
+        _reject_unknown_keys(raw, {"min_corner", "max_corner"}, "source_region")
         return SourceRegionConfig(
             min_corner=_parse_optional_vector3(raw.get("min_corner"), (-np.inf, -np.inf, -np.inf), "source_region.min_corner"),
             max_corner=_parse_optional_vector3(raw.get("max_corner"), (np.inf, np.inf, np.inf), "source_region.max_corner"),
         )
 
     def _parse_acoustic_parameters(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {
+                "sound_speed",
+                "length_scale",
+                "velocity_scale",
+                "density_scale",
+                "density",
+            },
+            "acoustic_parameters",
+        )
         return AcousticParameters(
-            sound_speed=float(_required_value(raw, "sound_speed", "acoustic_parameters")),
+            sound_speed=float(
+                _required_value(raw, "sound_speed", "acoustic_parameters")
+            ),
             length_scale=float(raw.get("length_scale", 1.0)),
             velocity_scale=float(raw.get("velocity_scale", 1.0)),
             density_scale=float(raw.get("density_scale", 1.0)),
+            density=float(raw.get("density", 1.0)),
         )
 
     def _parse_acoustic_analogy(self, raw: dict[str, Any]):
+        _reject_unknown_keys(raw, {"model"}, "acoustic_analogy")
         model = str(raw.get("model", "curle")).lower()
         _ensure_choice("acoustic_analogy.model", model, {"curle", "fwh"})
         return AcousticAnalogyConfig(model=model)
 
     def _parse_rotating_frame(self, raw: dict[str, Any]):
-        enabled = bool(raw.get("enabled", False))
+        _reject_unknown_keys(
+            raw,
+            {
+                "enabled",
+                "omega",
+                "rotation_axis",
+                "rotation_center",
+                "thickness_noise",
+            },
+            "rotating_frame",
+        )
+        enabled = _parse_bool(raw.get("enabled", False), "rotating_frame.enabled")
         return RotatingFrameConfig(
             enabled=enabled,
             omega=float(raw.get("omega", 0.0)),
             rotation_axis=_parse_optional_vector3(raw.get("rotation_axis"), (0.0, 0.0, 1.0), "rotating_frame.rotation_axis"),
             rotation_center=_parse_optional_vector3(raw.get("rotation_center"), (0.0, 0.0, 0.0), "rotating_frame.rotation_center"),
-            thickness_noise=bool(raw.get("thickness_noise", False)),
+            thickness_noise=_parse_bool(
+                raw.get("thickness_noise", False),
+                "rotating_frame.thickness_noise",
+            ),
         )
 
     def _parse_streaming(self, raw: dict[str, Any]):
-        timestep_batch_size = int(raw.get("timestep_batch_size", 2))
+        _reject_unknown_keys(
+            raw,
+            {"timestep_batch_size", "observer_batch_size"},
+            "streaming",
+        )
+        timestep_batch_size = _parse_strict_integer(
+            raw.get("timestep_batch_size", 2),
+            "streaming.timestep_batch_size",
+        )
         observer_batch_size_raw = raw.get("observer_batch_size", None)
-        observer_batch_size = None if observer_batch_size_raw is None else int(observer_batch_size_raw)
+        observer_batch_size = (
+            None
+            if observer_batch_size_raw is None
+            else _parse_strict_integer(
+                observer_batch_size_raw,
+                "streaming.observer_batch_size",
+            )
+        )
         if timestep_batch_size < 2:
             raise ConfigError("streaming.timestep_batch_size must be >= 2.")
         if observer_batch_size is not None and observer_batch_size < 1:
@@ -283,66 +360,207 @@ class ConfigLoader:
         )
 
     def _parse_parallel(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {"decomposition", "parallel_io"},
+            "parallel",
+        )
         decomposition = str(raw.get("decomposition", "source")).lower()
         _ensure_choice("parallel.decomposition", decomposition, {"source", "receiver"})
         return ParallelConfig(
             decomposition=decomposition,
-            parallel_io=bool(raw.get("parallel_io", False)),
-        )
-
-    def _parse_receiver(self, raw: dict[str, Any]):
-        receiver_type = str(_required_value(raw, "type", "receiver")).lower()
-        _ensure_choice("receiver.type", receiver_type, {"point", "mic_array"})
-
-        if receiver_type == "point":
-            point_raw = _required_section(raw, "point", "receiver")
-            coords = _parse_receiver_coords(
-                _required_value(point_raw, "receiver_coords", "receiver.point")
-            )
-            return ReceiverConfig(
-                type=receiver_type,
-                method=None,
-                point=PointReceiverConfig(receiver_coords=coords),
-            )
-
-        method = str(_required_value(raw, "method", "receiver")).lower()
-        _ensure_choice("receiver.method", method, {"from_existing_mesh", "from_corners"})
-        if method == "from_existing_mesh":
-            mesh_raw = _required_section(raw, "from_existing_mesh", "receiver")
-            return ReceiverConfig(
-                type=receiver_type,
-                method=method,
-                from_existing_mesh=ExistingMeshReceiverConfig(
-                    existing_mesh=Path(_required_value(mesh_raw, "existing_mesh", "receiver.from_existing_mesh"))
-                ),
-            )
-
-        corners_raw = _required_section(raw, "from_corners", "receiver")
-        return ReceiverConfig(
-            type=receiver_type,
-            method=method,
-            from_corners=CornersReceiverConfig(
-                corner_1=_parse_optional_vector3(_required_value(corners_raw, "corner_1", "receiver.from_corners"), None, "receiver.from_corners.corner_1"),
-                corner_2=_parse_optional_vector3(_required_value(corners_raw, "corner_2", "receiver.from_corners"), None, "receiver.from_corners.corner_2"),
-                n_1=int(_required_value(corners_raw, "n_1", "receiver.from_corners")),
-                n_2=int(_required_value(corners_raw, "n_2", "receiver.from_corners")),
+            parallel_io=_parse_bool(
+                raw.get("parallel_io", False),
+                "parallel.parallel_io",
             ),
         )
 
+    def _parse_receiver(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {
+                "type",
+                "method",
+                "point",
+                "from_existing_mesh",
+                "from_corners",
+            },
+            "receiver",
+        )
+        receiver_type = str(_required_value(raw, "type", "receiver")).lower()
+        _ensure_choice(
+            "receiver.type", receiver_type, {"point", "mic_array"}
+        )
+        configured_method = None
+        if "method" in raw:
+            configured_method = str(raw["method"]).lower()
+            _ensure_choice(
+                "receiver.method",
+                configured_method,
+                {"from_existing_mesh", "from_corners"},
+            )
+
+        point = None
+        if "point" in raw:
+            point_raw = _optional_section(raw, "point", "receiver")
+            _reject_unknown_keys(
+                point_raw,
+                {"receiver_coords"},
+                "receiver.point",
+            )
+            point = PointReceiverConfig(
+                receiver_coords=_parse_receiver_coords(
+                    _required_value(
+                        point_raw, "receiver_coords", "receiver.point"
+                    )
+                ),
+            )
+
+        existing_mesh = None
+        if "from_existing_mesh" in raw:
+            mesh_raw = _optional_section(
+                raw, "from_existing_mesh", "receiver"
+            )
+            _reject_unknown_keys(
+                mesh_raw,
+                {"existing_mesh"},
+                "receiver.from_existing_mesh",
+            )
+            mesh_path = Path(
+                _required_value(
+                    mesh_raw,
+                    "existing_mesh",
+                    "receiver.from_existing_mesh",
+                )
+            ).expanduser()
+            # A relative mesh path starts at the folder of the YAML file
+            if not mesh_path.is_absolute():
+                mesh_path = self.config_file.resolve().parent / mesh_path
+            existing_mesh = ExistingMeshReceiverConfig(
+                existing_mesh=mesh_path.resolve(strict=False)
+            )
+
+        corners = None
+        if "from_corners" in raw:
+            corners_raw = _optional_section(raw, "from_corners", "receiver")
+            _reject_unknown_keys(
+                corners_raw,
+                {"corner_1", "corner_2", "n_1", "n_2"},
+                "receiver.from_corners",
+            )
+            corners = CornersReceiverConfig(
+                corner_1=_parse_optional_vector3(
+                    _required_value(
+                        corners_raw, "corner_1", "receiver.from_corners"
+                    ),
+                    None,
+                    "receiver.from_corners.corner_1",
+                ),
+                corner_2=_parse_optional_vector3(
+                    _required_value(
+                        corners_raw, "corner_2", "receiver.from_corners"
+                    ),
+                    None,
+                    "receiver.from_corners.corner_2",
+                ),
+                n_1=_parse_strict_integer(
+                    _required_value(
+                        corners_raw, "n_1", "receiver.from_corners"
+                    ),
+                    "receiver.from_corners.n_1",
+                ),
+                n_2=_parse_strict_integer(
+                    _required_value(
+                        corners_raw, "n_2", "receiver.from_corners"
+                    ),
+                    "receiver.from_corners.n_2",
+                ),
+            )
+
+        if receiver_type == "point":
+            if point is None:
+                _required_section(raw, "point", "receiver")
+            return ReceiverConfig(
+                type=receiver_type,
+                method=None,
+                point=point,
+            )
+
+        if configured_method is None:
+            _required_value(raw, "method", "receiver")
+        method = configured_method
+        if method == "from_existing_mesh":
+            if existing_mesh is None:
+                _required_section(raw, "from_existing_mesh", "receiver")
+            return ReceiverConfig(
+                type=receiver_type,
+                method=method,
+                from_existing_mesh=existing_mesh,
+            )
+
+        if corners is None:
+            _required_section(raw, "from_corners", "receiver")
+        return ReceiverConfig(
+            type=receiver_type,
+            method=method,
+            from_corners=corners,
+        )
+
     def _parse_output(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {"format", "output_file", "write_xdmf", "hdf5_dtype", "update"},
+            "output",
+        )
         output_format = str(_required_value(raw, "format", "output")).lower()
         _ensure_choice("output.format", output_format, {"npz", "hdf5"})
+        hdf5_dtype = str(raw.get("hdf5_dtype", "float32")).lower()
+        _ensure_choice("output.hdf5_dtype", hdf5_dtype, {"float32", "float64"})
         update_raw = raw.get("update", {})
+        if not isinstance(update_raw, dict):
+            raise ConfigError("Section 'output.update' must be a mapping.")
+        _reject_unknown_keys(
+            update_raw,
+            {
+                "enabled",
+                "flush_interval_steps",
+                "xdmf_update_interval_steps",
+                "reduction_block_size",
+                "atomic_npz",
+            },
+            "output.update",
+        )
         reduction_block_size_raw = update_raw.get("reduction_block_size", 1)
-        reduction_block_size = 1 if reduction_block_size_raw is None else int(reduction_block_size_raw)
+        reduction_block_size = (
+            1
+            if reduction_block_size_raw is None
+            else _parse_strict_integer(
+                reduction_block_size_raw,
+                "output.update.reduction_block_size",
+            )
+        )
         xdmf_update_raw = update_raw.get("xdmf_update_interval_steps", None)
-        xdmf_update_interval_steps = None if xdmf_update_raw is None else int(xdmf_update_raw)
+        xdmf_update_interval_steps = (
+            None
+            if xdmf_update_raw is None
+            else _parse_strict_integer(
+                xdmf_update_raw,
+                "output.update.xdmf_update_interval_steps",
+            )
+        )
         update = OutputUpdateConfig(
-            enabled=bool(update_raw.get("enabled", True)),
-            flush_interval_steps=int(update_raw.get("flush_interval_steps", 1)),
+            enabled=_parse_bool(
+                update_raw.get("enabled", True), "output.update.enabled"
+            ),
+            flush_interval_steps=_parse_strict_integer(
+                update_raw.get("flush_interval_steps", 1),
+                "output.update.flush_interval_steps",
+            ),
             xdmf_update_interval_steps=xdmf_update_interval_steps,
             reduction_block_size=reduction_block_size,
-            atomic_npz=bool(update_raw.get("atomic_npz", True)),
+            atomic_npz=_parse_bool(
+                update_raw.get("atomic_npz", True), "output.update.atomic_npz"
+            ),
         )
         if update.flush_interval_steps < 1:
             raise ConfigError("output.update.flush_interval_steps must be >= 1.")
@@ -353,19 +571,34 @@ class ConfigLoader:
         return OutputConfig(
             format=output_format,
             output_file=Path(_required_value(raw, "output_file", "output")),
-            write_xdmf=bool(raw.get("write_xdmf", True)),
+            write_xdmf=_parse_bool(
+                raw.get("write_xdmf", True), "output.write_xdmf"
+            ),
+            hdf5_dtype=hdf5_dtype,
             update=update,
         )
 
     def _parse_display(self, raw: dict[str, Any]):
+        _reject_unknown_keys(
+            raw,
+            {"show_progress", "refresh_interval", "print_rank"},
+            "display",
+        )
         return DisplayConfig(
-            show_progress=bool(raw.get("show_progress", True)),
+            show_progress=_parse_bool(
+                raw.get("show_progress", True), "display.show_progress"
+            ),
             refresh_interval=float(raw.get("refresh_interval", 1.0)),
-            print_rank=int(raw.get("print_rank", 0)),
+            print_rank=_parse_strict_integer(
+                raw.get("print_rank", 0), "display.print_rank"
+            ),
         )
 
     def _parse_profiling(self, raw: dict[str, Any]):
-        return ProfilingConfig(enabled=bool(raw.get("enabled", False)))
+        _reject_unknown_keys(raw, {"enabled"}, "profiling")
+        return ProfilingConfig(
+            enabled=_parse_bool(raw.get("enabled", False), "profiling.enabled")
+        )
 
     def _validate_cross_section_rules(self, config: AconekoConfig):
         if config.source.mode == "hdf5_batch" and config.simulation.run_mode != "offline":
@@ -378,22 +611,49 @@ class ConfigLoader:
         if config.acoustic_analogy.model == "fwh" and not config.rotating_frame.enabled:
             raise ConfigError("acoustic_analogy.model='fwh' requires rotating_frame.enabled=true.")
 
+        # Sound speed, scales and density must be positive and finite
+        sound_speed = float(config.acoustic_parameters.sound_speed)
+        if sound_speed <= 0.0:
+            raise ConfigError("acoustic_parameters.sound_speed must be positive.")
+        if not np.isfinite(sound_speed):
+            raise ConfigError("acoustic_parameters.sound_speed must be finite.")
+        for name in ("length_scale", "velocity_scale", "density_scale", "density"):
+            value = float(getattr(config.acoustic_parameters, name))
+            if value <= 0.0:
+                raise ConfigError(f"acoustic_parameters.{name} must be positive.")
+            if not np.isfinite(value):
+                raise ConfigError(f"acoustic_parameters.{name} must be finite.")
+
         # Receiver decomposition writes parallel HDF5
         if config.parallel.decomposition == "receiver":
-            if config.acoustic_analogy.model not in {"curle", "fwh"}:
-                raise ConfigError("parallel.decomposition='receiver' supports acoustic_analogy.model='curle' or 'fwh'.")
             if config.output.format != "hdf5":
                 raise ConfigError("parallel.decomposition='receiver' requires output.format='hdf5'.")
             if not config.parallel.parallel_io:
                 raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
 
         if config.receiver.type == "point" and config.output.format != "npz":
-            raise ConfigError("receiver.type='point' requires output.format='npz' in v1.")
+            raise ConfigError(
+                f"receiver.type='{config.receiver.type}' requires output.format='npz'."
+            )
         if config.receiver.type == "mic_array" and config.output.format != "hdf5":
             raise ConfigError("receiver.type='mic_array' requires output.format='hdf5'.")
 
         if config.output.format == "npz" and config.parallel.parallel_io:
             raise ConfigError("parallel.parallel_io=true is only valid for HDF5 output.")
+
+
+def _optional_section(raw: dict[str, Any], key: str, parent: str | None = None):
+    """
+    Returns an optional section, an empty dict if it is missing or empty.
+    """
+
+    label = f"{parent}.{key}" if parent else key
+    value = raw.get(key, None)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"Section '{label}' must be a mapping.")
+    return value
 
 
 def _required_section(raw: dict[str, Any], key: str, parent: str | None = None):
@@ -412,13 +672,49 @@ def _required_value(raw: dict[str, Any], key: str, parent: str):
     return raw[key]
 
 
+
 def _ensure_choice(name: str, value: str, allowed: set[str]):
     if value not in allowed:
         raise ConfigError(f"{name} must be one of {sorted(allowed)}, got '{value}'.")
 
 
+def _reject_unknown_keys(raw: Mapping[Any, Any], allowed: set[str], path: str):
+    """
+    Raises ConfigError for an unknown entry of a section, named by its full path.
+    """
+
+    unknown = sorted(str(key) for key in raw if str(key) not in allowed)
+    if not unknown:
+        return
+    key_path = f"{path}.{unknown[0]}" if path else unknown[0]
+    raise ConfigError(
+        f"Unknown configuration key '{key_path}'. Allowed keys under "
+        f"'{path}': {', '.join(sorted(allowed))}."
+    )
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+
+    if not isinstance(value, (bool, np.bool_)):
+        raise ConfigError(f"{name} must be a boolean, got {value!r}.")
+    return bool(value)
+
+
 def _optional_float(value: Any):
     return None if value is None else float(value)
+
+
+def _is_strict_integer(value: Any) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.bool_)
+    )
+
+
+def _parse_strict_integer(value: Any, name: str) -> int:
+
+    if not _is_strict_integer(value):
+        raise ConfigError(f"{name} must be an integer, got {value!r}.")
+    return int(value)
 
 
 def _parse_optional_vector3(value: Any, default: tuple[float, float, float] | None, name: str):

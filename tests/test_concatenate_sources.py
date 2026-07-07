@@ -1,0 +1,65 @@
+"""
+Checks the joining of the source files of consecutive runs into one file.
+"""
+
+import h5py
+import numpy as np
+import pytest
+import yaml
+
+from aconeko.scripts.concatenate_sources import (
+    OutputCollisionError, SourceCompatibilityError, concatenate_sources, main,
+)
+from helpers import write_source
+
+
+def part(path, times, shift=0.0, field="p"):
+    points = [[shift, 0.0, 0.0], [shift, 1.0, 0.0]]
+    values = np.repeat(np.asarray(times, dtype=float)[:, None], 2, axis=1)
+    return write_source(path, points, [[0.0, 0.0, 1.0]] * 2, [1.0, 1.0], times, {field: values}, dt=0.1)
+
+
+def step_times(path):
+    with h5py.File(path, "r") as h5:
+        count = sum(name.startswith("timestep_") for name in h5)
+        return [float(h5[f"timestep_{i}"].attrs["time"]) for i in range(1, count + 1)]
+
+
+def test_parts_are_joined_in_time_with_paths_relative_to_the_yaml_file(tmp_path, monkeypatch):
+    case = tmp_path / "case"
+    case.mkdir()
+    part(case / "one.h5", [0.0, 0.1, 0.2])
+    part(case / "two.h5", [0.15, 0.25])
+    config = case / "join.yml"
+    config.write_text(yaml.safe_dump({"concatenate_source": {"source_files": ["one.h5", "two.h5"], "output_file": "all.h5"}}))
+    monkeypatch.chdir(tmp_path)
+
+    main([str(config)])
+    assert step_times(case / "all.h5") == [0.0, 0.1, 0.15, 0.25]
+    with h5py.File(case / "all.h5", "r") as h5:
+        np.testing.assert_array_equal(h5["timestep_3/p"][...], [0.15, 0.15])
+
+
+@pytest.mark.parametrize(
+    "second, message",
+    [({"shift": 1.0}, "static geometry/metadata differs"), ({"field": "q"}, "timestep field schema differs")],
+)
+def test_parts_that_do_not_fit_together_leave_no_output(tmp_path, second, message):
+    part(tmp_path / "one.h5", [0.0])
+    part(tmp_path / "two.h5", [0.1], **second)
+    with pytest.raises(SourceCompatibilityError, match=message):
+        concatenate_sources([tmp_path / "one.h5", tmp_path / "two.h5"], tmp_path / "all.h5")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["one.h5", "two.h5"]
+
+
+def test_existing_files_are_not_overwritten_by_accident(tmp_path):
+    part(tmp_path / "one.h5", [0.0])
+    (tmp_path / "all.h5").write_bytes(b"previous result")
+    with pytest.raises(OutputCollisionError, match="--overwrite"):
+        concatenate_sources([tmp_path / "one.h5"], tmp_path / "all.h5")
+    assert (tmp_path / "all.h5").read_bytes() == b"previous result"
+    with pytest.raises(OutputCollisionError, match="also an input"):
+        concatenate_sources([tmp_path / "one.h5"], tmp_path / "one.h5", overwrite=True)
+
+    concatenate_sources([tmp_path / "one.h5"], tmp_path / "all.h5", overwrite=True)
+    assert step_times(tmp_path / "all.h5") == [0.0]

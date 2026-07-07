@@ -2,6 +2,7 @@
 # Runs the rotating cylinder example with FW-H
 set -euo pipefail
 cd "$(dirname "$0")"
-export PYTHONPATH="$(cd ../.. && pwd)/src:${PYTHONPATH:-}"
-python ../create_artificial_source.py --output synthetic_source.h5 --xdmf synthetic_source.xdmf --n-steps 1000 --dt 0.001 --n-theta 96 --n-z 48
-python -m aconeko.run_aconeko mic_array_fwh_rotating_cylinder.yml
+
+python3 ../create_artificial_source.py --n-steps 400 --dt 0.001 --n-theta 32 --n-z 8 --frequency 20
+# Cylinder spinning at 50 rad/s, 20 x 20 microphones on a plane
+run_aconeko mic_array_fwh_rotating_cylinder.yml

@@ -1,72 +1,43 @@
 simulation:
   run_mode: offline
+
 # Setup for a microphone array and FW-H in a rotating frame
 source:
   mode: hdf5_batch
   hdf5:
     source_file: synthetic_source.h5 # body-frame surface and pressure
-    start_step: 1
-    end_step: null
-    stride: 1
-    filter:
-      enabled: false
-      cutoff_frequency: 1200.0
-    time_interpolation:
-      enabled: false
-source_region:
-  min_corner: null
-  max_corner: null
+
 acoustic_parameters:
   sound_speed: 343.0
-  length_scale: 1.0
-  velocity_scale: 1.0
-  density_scale: 1.0
+
 acoustic_analogy:
   model: fwh # Farassat 1A on a moving surface
+
 rotating_frame:
   enabled: true
   omega: 50.0 # rad/s
-  rotation_axis:
-  - 0.0
-  - 0.0
-  - 1.0
-  rotation_center:
-  - 0.0
-  - 0.0
-  - 0.0
+  rotation_axis: [0.0, 0.0, 1.0]
+  rotation_center: [0.0, 0.0, 0.0]
   thickness_noise: true # adds the thickness term, default is false
+
 streaming:
   timestep_batch_size: 4 # source steps per batch, default is 2
   observer_batch_size: 128 # microphones per batch, default is all at once
+
 parallel:
   decomposition: source # or receiver with parallel_io: true
-  parallel_io: true
+  parallel_io: false
+
 receiver:
   type: mic_array
   method: from_corners
   from_corners:
-    corner_1:
-    - -100.0
-    - -100.0
-    - 1.0
-    corner_2:
-    - 100.0
-    - 100.0
-    - 1.0
-    n_1: 40
-    n_2: 40
+    corner_1: [-100.0, -100.0, 1.0]
+    corner_2: [100.0, 100.0, 1.0]
+    n_1: 20
+    n_2: 20
+
 output:
   format: hdf5
-  output_file: mic_array_fwh_rotating_cylinder_source_newCode_observer_batch_size128_parallelIO.h5
+  output_file: mic_array_fwh_rotating_cylinder.h5
   write_xdmf: true
-  update:
-    enabled: true
-    flush_interval_steps: 5
-    xdmf_update_interval_steps: 20
-    atomic_npz: true
-display:
-  show_progress: true
-  refresh_interval: 1.0
-  print_rank: 0
-profiling:
-  enabled: false

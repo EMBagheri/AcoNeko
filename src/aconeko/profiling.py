@@ -8,7 +8,6 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Iterator
 
 
 @dataclass
@@ -20,10 +19,6 @@ class TimingRecord:
     inclusive: float = 0.0
     exclusive: float = 0.0
     count: int = 0
-
-    @property
-    def average(self):
-        return self.inclusive / self.count if self.count else 0.0
 
 
 @dataclass
