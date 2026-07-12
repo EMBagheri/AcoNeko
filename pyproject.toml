@@ -54,6 +54,7 @@ convert_to_wav = "aconeko.scripts.convert_to_wav:main"
 plot_spectrum = "aconeko.scripts.plot_spectrum:main"
 plot_csv = "aconeko.scripts.plot_csv:main"
 concatenate_sources = "aconeko.scripts.concatenate_sources:main"
+aconeko-stream-source = "aconeko.scripts.stream_source:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

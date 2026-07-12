@@ -2,6 +2,7 @@
 Helper functions of the tests for source files, solver runs and commands.
 """
 
+import functools
 import os
 import shutil
 import subprocess
@@ -131,3 +132,41 @@ def mpiexec(ranks):
     version = subprocess.run([launcher, "--version"], capture_output=True, text=True).stdout
     extra = ["--oversubscribe"] if "Open MPI" in version or "OpenRTE" in version else []
     return [launcher, "-n", str(ranks), *extra]
+
+
+@functools.lru_cache(maxsize=None)
+def _importable(module):
+    probe = [sys.executable, "-c", f"import {module}"]
+    return subprocess.run(probe, env=command_env(), capture_output=True).returncode == 0
+
+
+def require_adios2():
+    if not _importable("adios2.bindings"):
+        pytest.skip("needs the optional ADIOS2 Python bindings")
+
+
+def run_pair(consumer, producer, cwd, timeout=180, stop_producer=False):
+    """
+    Runs a stream reader and a stream writer in one folder and returns their logs.
+
+    With stop_producer only the reader has to finish.
+    """
+
+    processes = []
+    logs = [Path(cwd) / "consumer.log", Path(cwd) / "producer.log"]
+    try:
+        for command, log in zip((consumer, producer), logs):
+            with log.open("w") as handle:
+                processes.append(subprocess.Popen(
+                    [str(a) for a in command], cwd=cwd, env=command_env(),
+                    stdout=handle, stderr=subprocess.STDOUT,
+                ))
+        codes = [process.wait(timeout=timeout) for process in processes[: 1 if stop_producer else 2]]
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    text = "\n".join(f"--- {log.name}\n{log.read_text()}" for log in logs)
+    assert set(codes) == {0}, text
+    return text

@@ -5,8 +5,8 @@ simulation:
 source:
   mode: adios2_stream
   adios2:
-    io_name: curle_insitu_io
-    stream_name: CurleStream
+    io_name: curle_insitu_io # as --io-name of aconeko-stream-source
+    stream_name: CurleStream # as --stream-name of aconeko-stream-source
     open_timeout_secs: 60.0 # timeout in seconds, default is 5
 
 acoustic_parameters:
