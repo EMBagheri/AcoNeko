@@ -14,6 +14,24 @@ import numpy as np
 Array = np.ndarray
 
 
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.bool_)
+    )
+
+
+def _surface_vector3(value: Any, name: str) -> tuple[float, float, float]:
+    if value is None:
+        raise ValueError(f"{name} must contain exactly three finite values")
+    try:
+        vector = tuple(float(component) for component in value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must contain exactly three finite values") from exc
+    if len(vector) != 3 or not all(np.isfinite(component) for component in vector):
+        raise ValueError(f"{name} must contain exactly three finite values")
+    return vector
+
+
 @dataclass(frozen=True)
 class AcousticParameters:
 
@@ -216,10 +234,190 @@ class SourceLayout:
         return slice(self.local_start, self.local_stop)
 
 
+@dataclass(frozen=True)
+class SurfaceMetadata:
+    """
+    Shape and resolution of one permeable surface, a sphere with n_points or a box with n_cells.
+    """
+
+    surface_id: int
+    surface_type: str
+    center: tuple[float, float, float] | None = None
+    radius: float | None = None
+    n_points: int | None = None
+    min_corner: tuple[float, float, float] | None = None
+    max_corner: tuple[float, float, float] | None = None
+    n_cells: tuple[int, int, int] | None = None
+
+    def __post_init__(self):
+        if (
+            not _is_integer(self.surface_id)
+            or not 0 <= int(self.surface_id) <= np.iinfo(np.int32).max
+        ):
+            raise ValueError("surface_id must be a nonnegative int32")
+        object.__setattr__(self, "surface_id", int(self.surface_id))
+
+        if self.surface_type not in {"sphere", "box"}:
+            raise ValueError("surface_type must be one of ['box', 'sphere']")
+
+        if self.surface_type == "sphere":
+            if not _is_integer(self.n_points) or int(self.n_points) < 32:
+                raise ValueError("sphere.n_points must be an integer >= 32")
+            object.__setattr__(self, "n_points", int(self.n_points))
+            object.__setattr__(self, "center", _surface_vector3(self.center, "sphere.center"))
+
+            try:
+                radius = float(self.radius)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("sphere.radius must be finite and positive") from exc
+            if not np.isfinite(radius) or radius <= 0.0:
+                raise ValueError("sphere.radius must be finite and positive")
+            object.__setattr__(self, "radius", radius)
+
+            if any(
+                value is not None
+                for value in (self.min_corner, self.max_corner, self.n_cells)
+            ):
+                raise ValueError("sphere metadata cannot define box fields")
+            return
+
+        if self.center is not None or self.radius is not None or self.n_points is not None:
+            raise ValueError("box metadata cannot define sphere fields")
+
+        min_corner = _surface_vector3(self.min_corner, "box.min_corner")
+        max_corner = _surface_vector3(self.max_corner, "box.max_corner")
+        if any(lower >= upper for lower, upper in zip(min_corner, max_corner)):
+            raise ValueError("box.min_corner must be less than box.max_corner in every direction")
+        object.__setattr__(self, "min_corner", min_corner)
+        object.__setattr__(self, "max_corner", max_corner)
+
+        try:
+            cells = tuple(self.n_cells) if self.n_cells is not None else ()
+        except TypeError as exc:
+            raise ValueError(
+                "box.n_cells must contain exactly three integers >= 1"
+            ) from exc
+        if len(cells) != 3 or any(
+            not _is_integer(value) or int(value) < 1 for value in cells
+        ):
+            raise ValueError("box.n_cells must contain exactly three integers >= 1")
+        object.__setattr__(self, "n_cells", tuple(int(value) for value in cells))
+
+    @property
+    def point_count(self) -> int:
+        """
+        Number of points of the surface, without the open faces of a box.
+        """
+
+        if self.surface_type == "sphere":
+            assert self.n_points is not None
+            return self.n_points
+
+        assert self.n_cells is not None
+        nx, ny, nz = self.n_cells
+        face_counts = (
+            ("x_min", ny * nz),
+            ("x_max", ny * nz),
+            ("y_min", nx * nz),
+            ("y_max", nx * nz),
+            ("z_min", nx * ny),
+            ("z_max", nx * ny),
+        )
+        return sum(count for _, count in face_counts)
+
+
+@dataclass(frozen=True)
+class SurfaceSet:
+    """
+    One to four permeable surfaces and the offsets of their points in the stream.
+    """
+
+    surfaces: tuple[SurfaceMetadata, ...]
+    surface_offsets: tuple[int, ...]
+
+    def __post_init__(self):
+        try:
+            surfaces = tuple(self.surfaces)
+        except TypeError as exc:
+            raise ValueError("surfaces must contain between one and four entries") from exc
+        if not 1 <= len(surfaces) <= 4:
+            raise ValueError("surfaces must contain between one and four entries")
+        if any(not isinstance(surface, SurfaceMetadata) for surface in surfaces):
+            raise ValueError("surfaces must contain SurfaceMetadata values")
+        object.__setattr__(self, "surfaces", surfaces)
+
+        surface_ids = tuple(surface.surface_id for surface in surfaces)
+        if len(set(surface_ids)) != len(surface_ids):
+            raise ValueError("surface_id values must be unique")
+        if surface_ids != tuple(sorted(surface_ids)):
+            raise ValueError("surfaces must be ordered by ascending surface_id")
+        if sum(surface.surface_type == "sphere" for surface in surfaces) > 1:
+            raise ValueError("surfaces may contain at most one sphere")
+        if sum(surface.surface_type == "box" for surface in surfaces) > 3:
+            raise ValueError("surfaces may contain at most three boxes")
+
+        try:
+            offsets = tuple(self.surface_offsets)
+        except TypeError as exc:
+            raise ValueError(
+                "surface_offsets must contain one integer boundary per surface plus one"
+            ) from exc
+        if len(offsets) != len(surfaces) + 1 or any(
+            not _is_integer(value) for value in offsets
+        ):
+            raise ValueError(
+                "surface_offsets must contain one integer boundary per surface plus one"
+            )
+        offsets = tuple(int(value) for value in offsets)
+        object.__setattr__(self, "surface_offsets", offsets)
+
+        expected_offset = 0
+        for index, surface in enumerate(surfaces):
+            if offsets[index] != expected_offset:
+                raise ValueError(
+                    "surface_offsets must form contiguous ranges matching each surface point count"
+                )
+            expected_offset += surface.point_count
+        if offsets[-1] != expected_offset:
+            raise ValueError(
+                "surface_offsets must form contiguous ranges matching each surface point count"
+            )
+
+    @property
+    def global_size(self) -> int:
+        """
+        Total number of surface points.
+        """
+
+        return self.surface_offsets[-1]
+
+    def point_range(self, surface_index: int) -> tuple[int, int]:
+        """
+        Returns the start and stop index of the points of one surface.
+        """
+
+        return self.surface_offsets[surface_index], self.surface_offsets[surface_index + 1]
+
+
 @dataclass
 class SourceGeometry:
     """
     Points, normals and area of the source points on this rank.
+
+    Parameters
+    ----------
+    points, normals : ndarray
+        Shape (n_local, 3).
+    area : ndarray
+        Shape (n_local,).
+    global_size : int
+        Number of source points on all ranks.
+    source_slice : slice
+        Local points in the global point order.
+    surface_set : SurfaceSet, optional
+        Permeable surfaces of the points.
+    surface_ids : ndarray, optional
+        Surface of each point, shape (n_local,).
     """
 
     points: Array
@@ -227,6 +425,8 @@ class SourceGeometry:
     area: Array
     global_size: int
     source_slice: slice
+    surface_set: SurfaceSet | None = None
+    surface_ids: Array | None = None
 
 
 @dataclass

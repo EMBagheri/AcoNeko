@@ -4,8 +4,9 @@ Processing of the source timesteps into the pressure signals of the receivers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+from pathlib import Path
 import re
 
 import numpy as np
@@ -15,15 +16,32 @@ from .data import (
     AconekoConfig,
     PropagationBounds,
     ReceiverSet,
+    SourceGeometry,
     SourceLayout,
     SourceStep,
     SourceStepPair,
+    SurfaceMetadata,
+    SurfaceSet,
 )
 from .receivers import observer_batch_slices
 
 
 Array = np.ndarray
 PendingKey = tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class _SurfacePartition:
+    surface_id: int | None
+    metadata: SurfaceMetadata | None
+    geometry: SourceGeometry
+    local_mask: Array | None
+    source_slice: slice
+
+
+def _surface_output_file(output_file, surface_id: int):
+    path = Path(output_file)
+    return path.with_name(f"{path.stem}_surface_{int(surface_id)}{path.suffix}")
 
 
 @dataclass
@@ -504,7 +522,167 @@ class AcousticStreamingProcessor:
                 with self.profiler.section("writer.close"):
                     self._finish_writer(self.writer, success=writer_success)
 
-    def _run_adios2_deposit(
+    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
+        surface_partitions = self._stream_surface_partitions(
+            source_layout=source_layout,
+            source_geometry=source_geometry,
+        )
+        if len(surface_partitions) == 1:
+            self._run_adios2_single_deposit(
+                source_layout=source_layout,
+                source_geometry=source_geometry,
+                receivers=receivers,
+                global_bounds=global_bounds,
+            )
+            return
+
+        writer_active = self._should_open_writer()
+        surface_writers = self._surface_writers(
+            surface_partitions,
+            writer_active=writer_active,
+        )
+        opened_writers: list[object] = []
+        if writer_active:
+            try:
+                for partition in surface_partitions:
+                    writer = surface_writers[partition.surface_id]
+                    with self.profiler.section("writer.open"):
+                        writer.open(receivers, time_values=None, time_complete=None)
+                    opened_writers.append(writer)
+            except BaseException:
+                self._finish_writers_atomically(
+                    opened_writers, success=False
+                )
+                raise
+
+        pending_by_surface: dict[int | None, dict[PendingKey, AcousticBlock]] = {
+            partition.surface_id: {} for partition in surface_partitions
+        }
+        previous_step: SourceStep | None = None
+        first_source_time: float | None = None
+        last_source_time: float | None = None
+        next_flush_index = 0
+        pair_count = 0
+        step_count = 0
+
+        writer_success = False
+        try:
+            for handle in self.source_reader.iter_step_handles():
+                step_count += 1
+                with self.profiler.section("source_reader.read_step"):
+                    current_step = self.source_reader.read_step(handle, source_layout)
+                self._progress_stream(
+                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
+                )
+
+                if first_source_time is None:
+                    first_source_time = float(current_step.time)
+                last_source_time = float(current_step.time)
+
+                if previous_step is None:
+                    previous_step = current_step
+                    continue
+
+                if self.temporal_scheme.bounds is None:
+                    with self.profiler.section("temporal_scheme.initialize_streaming"):
+                        self.temporal_scheme.initialize_streaming(previous_step, current_step, global_bounds)
+                else:
+                    with self.profiler.section("temporal_scheme.validate_step_pair"):
+                        self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
+
+                for partition in surface_partitions:
+                    surface_id = partition.surface_id
+                    self._deposit_step_pair(
+                        pending=pending_by_surface[surface_id],
+                        source_geometry=partition.geometry,
+                        receivers=receivers,
+                        step_pair=SourceStepPair(
+                            previous=self._surface_step(previous_step, partition),
+                            current=self._surface_step(current_step, partition),
+                        ),
+                        output_index_min=next_flush_index,
+                        output_index_max=None,
+                    )
+
+                with self.profiler.section("temporal_scheme.ready_output_index_stop"):
+                    ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
+                ready_stop = max(next_flush_index, ready_stop_candidate)
+                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
+                if flush_stop > next_flush_index:
+                    if writer_active:
+                        for writer in opened_writers:
+                            self._refresh_stream_time_complete(
+                                first_source_time=first_source_time,
+                                last_source_time=current_step.time,
+                                last_output_index=flush_stop - 1,
+                                global_bounds=global_bounds,
+                                update_writer=True,
+                                writer=writer,
+                            )
+                    for partition in surface_partitions:
+                        surface_id = partition.surface_id
+                        self._flush_deposited_indices(
+                            pending=pending_by_surface[surface_id],
+                            receivers=receivers,
+                            time_indices=range(next_flush_index, flush_stop),
+                            writer_active=writer_active,
+                            writer=surface_writers[surface_id],
+                        )
+                    next_flush_index = flush_stop
+
+                self._progress_stream(
+                    f"processed source_pair={pair_count + 1}, flushed_output_before={next_flush_index}"
+                )
+                previous_step = current_step
+                pair_count += 1
+
+            self._require_two_online_steps(step_count)
+            common_final_stop = int(next_flush_index)
+            for pending in pending_by_surface.values():
+                if pending:
+                    common_final_stop = max(
+                        common_final_stop,
+                        max(key[0] for key in pending) + 1,
+                    )
+            if self.mpi_context.is_mpi:
+                common_final_stop = int(
+                    max(self.mpi_context.allgather(common_final_stop))
+                )
+
+            surface_final_stops = []
+            for partition in surface_partitions:
+                surface_id = partition.surface_id
+                surface_final_stops.append(
+                    self._flush_remaining_deposited_indices(
+                        pending=pending_by_surface[surface_id],
+                        receivers=receivers,
+                        next_flush_index=next_flush_index,
+                        writer_active=writer_active,
+                        minimum_stop=common_final_stop,
+                        writer=surface_writers[surface_id],
+                    )
+                )
+            if surface_final_stops:
+                next_flush_index = surface_final_stops[0]
+            self._progress_stream(f"final flush output_before={next_flush_index}")
+            if writer_active:
+                for writer in opened_writers:
+                    self._update_stream_time_complete(
+                        first_source_time=first_source_time,
+                        last_source_time=last_source_time,
+                        last_output_index=next_flush_index - 1,
+                        global_bounds=global_bounds,
+                        writer=writer,
+                    )
+            writer_success = True
+        finally:
+            if opened_writers:
+                with self.profiler.section("writer.close"):
+                    self._finish_writers_atomically(
+                        opened_writers, success=writer_success
+                    )
+
+    def _run_adios2_single_deposit(
         self,
         *,
         source_layout,
@@ -512,6 +690,10 @@ class AcousticStreamingProcessor:
         receivers: ReceiverSet,
         global_bounds,
     ):
+        """
+        Streams the source steps of one source surface into the output file.
+        """
+
         writer_active = self._should_open_writer()
         if writer_active:
             with self.profiler.section("writer.open"):
@@ -606,6 +788,157 @@ class AcousticStreamingProcessor:
             if writer_active:
                 with self.profiler.section("writer.close"):
                     self._finish_writer(self.writer, success=writer_success)
+
+    def _stream_surface_partitions(
+        self,
+        *,
+        source_layout: SourceLayout,
+        source_geometry: SourceGeometry,
+    ):
+        surface_set = source_geometry.surface_set
+        if (
+            self.config.acoustic_analogy.model != "fwh_permeable"
+            or surface_set is None
+        ):
+            return [
+                _SurfacePartition(
+                    surface_id=None,
+                    metadata=None,
+                    geometry=source_geometry,
+                    local_mask=None,
+                    source_slice=source_geometry.source_slice,
+                )
+            ]
+
+        if len(surface_set.surfaces) == 1:
+            surface = surface_set.surfaces[0]
+            return [
+                _SurfacePartition(
+                    surface_id=surface.surface_id,
+                    metadata=surface,
+                    geometry=source_geometry,
+                    local_mask=None,
+                    source_slice=source_geometry.source_slice,
+                )
+            ]
+
+        if source_geometry.surface_ids is None:
+            raise RuntimeError(
+                "Multi-surface permeable FW-H streaming requires "
+                "SourceGeometry.surface_ids."
+            )
+        local_surface_ids = np.asarray(source_geometry.surface_ids)
+        if local_surface_ids.shape != (source_geometry.points.shape[0],):
+            raise ValueError(
+                "SourceGeometry.surface_ids must have shape (n_local,), got "
+                f"{local_surface_ids.shape}."
+            )
+
+        partitions: list[_SurfacePartition] = []
+        for surface_index, surface in enumerate(surface_set.surfaces):
+            local_mask = local_surface_ids == surface.surface_id
+            global_start, global_stop = surface_set.point_range(surface_index)
+            intersection_start = max(source_layout.local_start, global_start)
+            intersection_stop = min(source_layout.local_stop, global_stop)
+            local_start = max(0, intersection_start - global_start)
+            local_stop = max(local_start, intersection_stop - global_start)
+            surface_slice = slice(local_start, local_stop)
+            single_surface_set = SurfaceSet(
+                surfaces=(surface,),
+                surface_offsets=(0, surface.point_count),
+            )
+            partitions.append(
+                _SurfacePartition(
+                    surface_id=surface.surface_id,
+                    metadata=surface,
+                    geometry=SourceGeometry(
+                        points=np.asarray(source_geometry.points)[local_mask],
+                        normals=np.asarray(source_geometry.normals)[local_mask],
+                        area=np.asarray(source_geometry.area)[local_mask],
+                        global_size=surface.point_count,
+                        source_slice=surface_slice,
+                        surface_set=single_surface_set,
+                        surface_ids=local_surface_ids[local_mask],
+                    ),
+                    local_mask=local_mask,
+                    source_slice=surface_slice,
+                )
+            )
+        return partitions
+
+    def _surface_step(self, step: SourceStep, partition: _SurfacePartition):
+        if partition.local_mask is None:
+            return step
+
+        mask = partition.local_mask
+
+        def masked(values):
+            if values is None:
+                return None
+            return np.asarray(values)[mask]
+
+        metadata = None if step.metadata is None else dict(step.metadata)
+        if metadata is not None and partition.surface_id is not None:
+            metadata["surface_id"] = partition.surface_id
+        return SourceStep(
+            step_index=step.step_index,
+            write_step=step.write_step,
+            time=step.time,
+            dt=step.dt,
+            p=masked(step.p),
+            p_dot=masked(step.p_dot),
+            source_slice=partition.source_slice,
+            metadata=metadata,
+            u=masked(step.u),
+            u_dot=masked(step.u_dot),
+            rho=masked(step.rho),
+            rho_dot=masked(step.rho_dot),
+        )
+
+    def _surface_writers(
+        self,
+        partitions: list[_SurfacePartition],
+        *,
+        writer_active: bool,
+    ):
+        if len(partitions) == 1 or not writer_active:
+            return {partition.surface_id: self.writer for partition in partitions}
+
+        writers = {}
+        for partition in partitions:
+            assert partition.surface_id is not None
+            output_file = _surface_output_file(
+                self.config.output.output_file,
+                partition.surface_id,
+            )
+            writers[partition.surface_id] = self._clone_writer_for_surface(
+                surface_id=partition.surface_id,
+                output_file=output_file,
+            )
+        self._permeable_surface_writers = dict(writers)
+        return writers
+
+    def _clone_writer_for_surface(self, *, surface_id: int, output_file: Path):
+        writer_config = getattr(self.writer, "config", None)
+        if writer_config is None:
+            raise RuntimeError(
+                "Multi-surface permeable FW-H output requires a writer with a "
+                "config attribute."
+            )
+        surface_config = replace(
+            writer_config,
+            output=replace(writer_config.output, output_file=output_file),
+        )
+        kwargs = {"config": surface_config}
+        if hasattr(self.writer, "mpi_context"):
+            kwargs["mpi_context"] = self.writer.mpi_context
+        try:
+            return type(self.writer)(**kwargs)
+        except TypeError as exc:
+            raise RuntimeError(
+                f"Writer {type(self.writer).__name__} cannot be cloned for "
+                f"permeable surface_id={surface_id}."
+            ) from exc
 
 
     def _process_step_pair(
@@ -1044,6 +1377,25 @@ class AcousticStreamingProcessor:
             writer.close()
             return
         writer.abort()
+
+    @staticmethod
+    def _finish_writers_atomically(writers, *, success: bool):
+        writers = list(writers)
+        if not success:
+            for writer in reversed(writers):
+                writer.abort()
+            return
+
+        try:
+            for writer in writers:
+                writer.prepare()
+            from .writers import publish_prepared_writers_atomically
+
+            publish_prepared_writers_atomically(writers)
+        except BaseException:
+            for writer in reversed(writers):
+                writer.abort()
+            raise
 
     def _progress_offline(self, completed: int, total: int, message: str = ""):
         if self.mpi_context.should_print(self.config.display.print_rank):

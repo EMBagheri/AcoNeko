@@ -17,6 +17,8 @@ from .data import (
     SourceGeometry,
     SourceLayout,
     SourceStep,
+    SurfaceMetadata,
+    SurfaceSet,
 )
 
 try: 
@@ -615,6 +617,10 @@ class Adios2StreamSourceReader(SourceReader):
         self._static_step_active = False
         self._static_step_consumed = False
         self._active_handle: StepHandle | None = None
+        self._surface_set: SurfaceSet | None = None
+        self._density_definition_present: bool | None = None
+        self._density_step_presence: bool | None = None
+        self._permeable_variables_validated = False
 
     def open(self):
         if adios2 is None:  
@@ -660,6 +666,10 @@ class Adios2StreamSourceReader(SourceReader):
                 self.engine = None
         self.io = None
         self.ad = None
+        self._surface_set = None
+        self._density_definition_present = None
+        self._density_step_presence = None
+        self._permeable_variables_validated = False
 
     def get_global_source_size(self):
 
@@ -673,6 +683,8 @@ class Adios2StreamSourceReader(SourceReader):
 
         self._static_step_active = True
         self._global_source_size = self._get_variable_size("x")
+        if self._uses_permeable_contract():
+            self._validate_permeable_static_variable_definitions(self._global_source_size)
         return self._global_source_size
 
     def read_static_geometry(self, layout: SourceLayout | None = None):
@@ -685,6 +697,11 @@ class Adios2StreamSourceReader(SourceReader):
 
         source_slice = layout.local_slice
         try:
+            surface_set = None
+            surface_ids = None
+            if self._uses_permeable_contract():
+                surface_set = self._read_permeable_surface_set(global_size)
+
             x = self._read_1d("x", source_slice)
             y = self._read_1d("y", source_slice)
             z = self._read_1d("z", source_slice)
@@ -697,6 +714,17 @@ class Adios2StreamSourceReader(SourceReader):
             normals = np.column_stack((nx, ny, nz))
             _validate_static_arrays(points, normals, area, "ADIOS2 static source slice")
 
+            if surface_set is not None:
+                surface_ids = self._read_1d("surface_id", source_slice, dtype=np.int32)
+                self._validate_permeable_static_slice(
+                    points=points,
+                    normals=normals,
+                    area=area,
+                    surface_ids=surface_ids,
+                    layout=layout,
+                    surface_set=surface_set,
+                )
+
             mask = self._apply_source_region(points)
             self._local_region_mask = mask
             self._static_step_consumed = True
@@ -707,6 +735,8 @@ class Adios2StreamSourceReader(SourceReader):
                 area=area[mask],
                 global_size=global_size,
                 source_slice=source_slice,
+                surface_set=surface_set,
+                surface_ids=None if surface_ids is None else surface_ids[mask],
             )
         finally:
             if self._static_step_active:
@@ -732,6 +762,26 @@ class Adios2StreamSourceReader(SourceReader):
                 self.engine.EndStep()
                 break
 
+            if self._uses_permeable_contract():
+                available = self._available_variable_names()
+                if available is not None:
+                    has_rho, has_rho_dot = self._permeable_density_presence(available)
+                    if has_rho and not has_rho_dot:
+                        raise RuntimeError(
+                            f"ADIOS2 dynamic step {step_index} is missing variable "
+                            "'rho_dot' required when 'rho' is present."
+                        )
+                    if has_rho_dot and not has_rho:
+                        raise RuntimeError(
+                            f"ADIOS2 dynamic step {step_index} has variable 'rho_dot' "
+                            "but no 'rho'. Provide both or neither."
+                        )
+                self._validate_permeable_variable_definitions(self._global_source_size)
+                if dt_value <= 0.0:
+                    raise RuntimeError(
+                        "ADIOS2 permeable FW-H meta sample_dt must be finite and positive."
+                    )
+
             handle = StepHandle(
                 step_index=step_index,
                 write_step=write_step,
@@ -756,8 +806,112 @@ class Adios2StreamSourceReader(SourceReader):
             )
 
         source_slice = layout.local_slice
+        available = None
+        if self._uses_permeable_contract():
+            required = (
+                "p",
+                "p_dot",
+                "u_x",
+                "u_y",
+                "u_z",
+                "u_dot_x",
+                "u_dot_y",
+                "u_dot_z",
+            )
+            available = self._available_variable_names()
+            if available is not None:
+                for name in required:
+                    if name not in available:
+                        raise RuntimeError(
+                            f"ADIOS2 variable '{name}' not found in current step."
+                        )
+
         p = self._read_1d("p", source_slice)
         p_dot = self._read_1d("p_dot", source_slice)
+
+        if self._uses_permeable_contract():
+            u = np.column_stack(
+                (
+                    self._read_1d("u_x", source_slice),
+                    self._read_1d("u_y", source_slice),
+                    self._read_1d("u_z", source_slice),
+                )
+            )
+            u_dot = np.column_stack(
+                (
+                    self._read_1d("u_dot_x", source_slice),
+                    self._read_1d("u_dot_y", source_slice),
+                    self._read_1d("u_dot_z", source_slice),
+                )
+            )
+
+            if available is None:
+                has_rho = bool(self._density_definition_present)
+                has_rho_dot = has_rho
+            else:
+                has_rho, has_rho_dot = self._permeable_density_presence(available)
+            if has_rho and not has_rho_dot:
+                raise RuntimeError(
+                    f"ADIOS2 dynamic step {handle.step_index} is missing variable "
+                    "'rho_dot' required when 'rho' is present."
+                )
+            if has_rho_dot and not has_rho:
+                raise RuntimeError(
+                    f"ADIOS2 dynamic step {handle.step_index} has variable 'rho_dot' "
+                    "but no 'rho'. Provide both or neither."
+                )
+
+            density_from_stream = has_rho
+            if self._density_step_presence is None:
+                self._density_step_presence = density_from_stream
+            elif density_from_stream != self._density_step_presence:
+                raise ValueError(
+                    "Permeable density variables are not in every dynamic "
+                    "ADIOS2 step, presence "
+                    f"changes at step {handle.step_index}."
+                )
+
+            if density_from_stream:
+                rho = self._read_1d("rho", source_slice)
+                rho_dot = self._read_1d("rho_dot", source_slice)
+            else:
+                rho = np.full(
+                    p.shape[0],
+                    float(self.config.acoustic_parameters.density),
+                    dtype=float,
+                )
+                rho_dot = np.zeros(p.shape[0], dtype=float)
+
+            p = self._mask_dynamic_array(p)
+            p_dot = self._mask_dynamic_array(p_dot)
+            u = self._mask_dynamic_array(u)
+            u_dot = self._mask_dynamic_array(u_dot)
+            rho = self._mask_dynamic_array(rho)
+            rho_dot = self._mask_dynamic_array(rho_dot)
+            validate_permeable_step_values(
+                f"ADIOS2 dynamic step {handle.step_index}",
+                p=p,
+                p_dot=p_dot,
+                u=u,
+                u_dot=u_dot,
+                rho=rho if density_from_stream else None,
+                rho_dot=rho_dot if density_from_stream else None,
+            )
+
+            return SourceStep(
+                step_index=handle.step_index,
+                write_step=handle.write_step,
+                time=handle.time,
+                dt=handle.dt,
+                p=p,
+                p_dot=p_dot,
+                source_slice=source_slice,
+                metadata=handle.metadata,
+                u=u,
+                u_dot=u_dot,
+                rho=rho,
+                rho_dot=rho_dot,
+            )
 
         return SourceStep(
             step_index=handle.step_index,
@@ -770,13 +924,509 @@ class Adios2StreamSourceReader(SourceReader):
             metadata=handle.metadata,
         )
 
+    def _uses_permeable_contract(self):
+        model = self.config.acoustic_analogy.model
+        return model == "fwh_permeable"
+
+    def _permeable_density_presence(self, available: set[str]):
+        has_rho = "rho" in available and self._inquire_variable("rho") is not None
+        has_rho_dot = (
+            "rho_dot" in available and self._inquire_variable("rho_dot") is not None
+        )
+        return has_rho, has_rho_dot
+
+    def _validate_permeable_static_variable_definitions(self, global_size: int):
+        for name in ("x", "y", "z", "nx", "ny", "nz", "area"):
+            self._validate_variable_definition(
+                name,
+                expected_dtype="float64",
+                expected_size=global_size,
+            )
+        self._validate_variable_definition(
+            "surface_id",
+            expected_dtype="int32",
+            expected_size=global_size,
+        )
+
+    def _validate_permeable_variable_definitions(self, global_size: int):
+        if self._permeable_variables_validated:
+            return
+
+        float_variables = (
+            "p",
+            "p_dot",
+            "u_x",
+            "u_y",
+            "u_z",
+            "u_dot_x",
+            "u_dot_y",
+            "u_dot_z",
+        )
+        for name in float_variables:
+            self._validate_variable_definition(
+                name,
+                expected_dtype="float64",
+                expected_size=global_size,
+            )
+        self._validate_variable_definition("meta", expected_dtype="float64")
+        meta_size = self._get_variable_size("meta")
+        if meta_size < 4 or meta_size % 4 != 0:
+            raise RuntimeError(
+                "ADIOS2 variable 'meta' global size must be a positive multiple "
+                f"of 4, got {meta_size}."
+            )
+
+        has_rho = self._inquire_variable("rho") is not None
+        has_rho_dot = self._inquire_variable("rho_dot") is not None
+        if has_rho and not has_rho_dot:
+            raise RuntimeError(
+                "ADIOS2 variable 'rho_dot' not found. It is required when 'rho' is present."
+            )
+        if has_rho_dot and not has_rho:
+            raise RuntimeError(
+                "ADIOS2 variable 'rho' not found. Provide both density variables or neither."
+            )
+        if has_rho:
+            self._validate_variable_definition(
+                "rho", expected_dtype="float64", expected_size=global_size
+            )
+            self._validate_variable_definition(
+                "rho_dot", expected_dtype="float64", expected_size=global_size
+            )
+        self._density_definition_present = has_rho
+        self._permeable_variables_validated = True
+
+    def _validate_variable_definition(
+        self,
+        name: str,
+        *,
+        expected_dtype: str,
+        expected_size: int | None = None,
+    ):
+        var = self._inquire_variable(name)
+        if var is None:
+            raise RuntimeError(f"ADIOS2 variable '{name}' not found.")
+        actual_dtype = _adios_object_dtype(var)
+        if actual_dtype != expected_dtype:
+            raise RuntimeError(
+                f"ADIOS2 variable '{name}' must have dtype {expected_dtype}, "
+                f"got {actual_dtype}."
+            )
+        actual_size = self._get_variable_size(name)
+        if expected_size is not None and actual_size != int(expected_size):
+            raise RuntimeError(
+                f"ADIOS2 variable '{name}' must have global size {int(expected_size)}, "
+                f"got {actual_size}."
+            )
+
+    def _read_permeable_surface_set(self, global_size: int):
+        if self._surface_set is not None:
+            return self._surface_set
+
+        contract_name = self._read_string_attribute("contract_name")
+        if contract_name != "aconeko.permeable_fwh":
+            raise ValueError(
+                "ADIOS2 attribute 'contract_name' must be "
+                f"'aconeko.permeable_fwh', got '{contract_name}'."
+            )
+        contract_version = self._read_string_attribute("contract_version")
+        try:
+            contract_major = int(contract_version.split(".", 1)[0])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "ADIOS2 attribute 'contract_version' must be a dotted version "
+                f"with major version 1, got '{contract_version}'."
+            ) from exc
+        if contract_major != 1:
+            raise ValueError(
+                "ADIOS2 permeable FW-H contract major version must be 1, "
+                f"got '{contract_version}'."
+            )
+
+        expected_strings = {
+            "contract_real_type": "float64",
+            "index_order": "surface_id_ascending/surface_specific_v1",
+        }
+        for name, expected in expected_strings.items():
+            actual = self._read_string_attribute(name)
+            if actual != expected:
+                raise ValueError(
+                    f"ADIOS2 attribute '{name}' must be '{expected}', got '{actual}'."
+                )
+
+        density_policy = self._read_string_attribute("density_policy")
+        if density_policy not in {"incompressible_unit", "compressible_actual"}:
+            raise ValueError(
+                "ADIOS2 attribute 'density_policy' must be one of "
+                "['compressible_actual', 'incompressible_unit'], "
+                f"got '{density_policy}'."
+            )
+        pressure_reference = self._read_attribute_scalar(
+            "pressure_reference", expected_dtype="float64", cast=float
+        )
+        if not np.isfinite(pressure_reference):
+            raise ValueError(
+                "ADIOS2 attribute 'pressure_reference' must be finite."
+            )
+
+        surface_count = self._read_attribute_scalar(
+            "surface_count", expected_dtype="int32", cast=int
+        )
+        if not 1 <= surface_count <= 4:
+            raise ValueError("ADIOS2 attribute 'surface_count' must be between 1 and 4.")
+        surface_ids = self._read_attribute_array(
+            "surface_ids", expected_dtype="int32", size=surface_count, cast=np.int64
+        )
+        surface_types = self._read_attribute_array(
+            "surface_types", expected_dtype="int32", size=surface_count, cast=np.int64
+        )
+        offsets = self._read_attribute_array(
+            "surface_offsets", expected_dtype="int64", size=surface_count + 1, cast=np.int64
+        )
+
+        for index, type_code in enumerate(surface_types):
+            if int(type_code) not in {1, 2}:
+                raise ValueError(
+                    "ADIOS2 attribute 'surface_types' has unknown type code "
+                    f"{int(type_code)} at index {index}, expected 1 or "
+                    "2."
+                )
+
+        sphere_positions = np.flatnonzero(surface_types == 1)
+        box_positions = np.flatnonzero(surface_types == 2)
+        if sphere_positions.size > 1:
+            raise ValueError("ADIOS2 surface metadata may contain at most one sphere.")
+
+        metadata_by_id: dict[int, SurfaceMetadata] = {}
+        if sphere_positions.size == 1:
+            sphere_position = int(sphere_positions[0])
+            sphere_id = self._read_attribute_scalar(
+                "sphere_surface_id", expected_dtype="int32", cast=int
+            )
+            expected_sphere_id = int(surface_ids[sphere_position])
+            if sphere_id != expected_sphere_id:
+                raise ValueError(
+                    "ADIOS2 attribute 'sphere_surface_id' must match the sphere entry "
+                    f"in 'surface_ids', expected {expected_sphere_id}, got {sphere_id}."
+                )
+            center = self._read_attribute_array(
+                "sphere_center", expected_dtype="float64", size=3, cast=np.float64
+            )
+            radius = self._read_attribute_scalar(
+                "sphere_radius", expected_dtype="float64", cast=float
+            )
+            n_points = self._read_attribute_scalar(
+                "sphere_n_points", expected_dtype="int32", cast=int
+            )
+            metadata_by_id[sphere_id] = SurfaceMetadata(
+                surface_id=sphere_id,
+                surface_type="sphere",
+                center=tuple(float(value) for value in center),
+                radius=radius,
+                n_points=n_points,
+            )
+
+        box_count = self._read_attribute_scalar(
+            "box_count", expected_dtype="int32", cast=int
+        )
+        if box_count != int(box_positions.size):
+            raise ValueError(
+                "ADIOS2 attribute 'box_count' must match the box entries "
+                f"in 'surface_types', expected {int(box_positions.size)}, got {box_count}."
+            )
+        if not 0 <= box_count <= 3:
+            raise ValueError("ADIOS2 attribute 'box_count' must be between 0 and 3.")
+        quadrature = self._read_string_attribute("box_quadrature")
+        if quadrature != "cell_centered_midpoint":
+            raise ValueError(
+                "ADIOS2 attribute 'box_quadrature' must be "
+                f"'cell_centered_midpoint', got '{quadrature}'."
+            )
+        if box_count:
+            box_ids = self._read_attribute_array(
+                "box_surface_ids", expected_dtype="int32", size=box_count, cast=np.int64
+            )
+            expected_box_ids = surface_ids[box_positions]
+            if not np.array_equal(box_ids, expected_box_ids):
+                raise ValueError(
+                    "ADIOS2 attribute 'box_surface_ids' must match box entries in "
+                    "'surface_ids'."
+                )
+            min_corners = self._read_attribute_array(
+                "box_min_corners",
+                expected_dtype="float64",
+                size=3 * box_count,
+                cast=np.float64,
+            ).reshape((box_count, 3))
+            max_corners = self._read_attribute_array(
+                "box_max_corners",
+                expected_dtype="float64",
+                size=3 * box_count,
+                cast=np.float64,
+            ).reshape((box_count, 3))
+            resolutions = self._read_attribute_array(
+                "box_resolutions",
+                expected_dtype="int32",
+                size=3 * box_count,
+                cast=np.int64,
+            ).reshape((box_count, 3))
+            for index, surface_id in enumerate(box_ids):
+                sid = int(surface_id)
+                metadata_by_id[sid] = SurfaceMetadata(
+                    surface_id=sid,
+                    surface_type="box",
+                    min_corner=tuple(float(value) for value in min_corners[index]),
+                    max_corner=tuple(float(value) for value in max_corners[index]),
+                    n_cells=tuple(int(value) for value in resolutions[index]),
+                )
+
+        surfaces = tuple(metadata_by_id[int(surface_id)] for surface_id in surface_ids)
+        surface_set = SurfaceSet(
+            surfaces=surfaces,
+            surface_offsets=tuple(int(value) for value in offsets),
+        )
+        if surface_set.global_size != int(global_size):
+            raise ValueError(
+                "ADIOS2 concatenated source size must equal SurfaceSet.global_size, "
+                f"got source size {int(global_size)} and surface size "
+                f"{surface_set.global_size}."
+            )
+        self._surface_set = surface_set
+        return surface_set
+
+    def _read_string_attribute(self, name: str):
+        attribute = self._inquire_attribute(name)
+        actual_dtype = _adios_object_dtype(attribute)
+        if actual_dtype != "string":
+            raise RuntimeError(
+                f"ADIOS2 attribute '{name}' must have dtype string, got {actual_dtype}."
+            )
+        values = _adios_attribute_values(attribute)
+        if isinstance(values, str):
+            return values
+        flattened = np.asarray(values, dtype=object).reshape(-1)
+        if flattened.size != 1 or not isinstance(flattened[0], str):
+            raise RuntimeError(f"ADIOS2 attribute '{name}' must be a string scalar.")
+        return str(flattened[0])
+
+    def _read_attribute_scalar(self, name: str, *, expected_dtype: str, cast):
+        values = self._read_attribute_values(name, expected_dtype=expected_dtype)
+        flattened = np.asarray(values).reshape(-1)
+        if flattened.size != 1:
+            raise RuntimeError(f"ADIOS2 attribute '{name}' must be a scalar.")
+        return cast(flattened[0])
+
+    def _read_attribute_array(
+        self,
+        name: str,
+        *,
+        expected_dtype: str,
+        size: int,
+        cast,
+    ):
+        values = self._read_attribute_values(name, expected_dtype=expected_dtype)
+        flattened = np.asarray(values).reshape(-1)
+        if flattened.size != int(size):
+            raise RuntimeError(
+                f"ADIOS2 attribute '{name}' must contain {int(size)} values, "
+                f"got {flattened.size}."
+            )
+        return np.asarray(flattened, dtype=cast)
+
+    def _read_attribute_values(self, name: str, *, expected_dtype: str):
+        attribute = self._inquire_attribute(name)
+        actual_dtype = _adios_object_dtype(attribute)
+        if actual_dtype != expected_dtype:
+            raise RuntimeError(
+                f"ADIOS2 attribute '{name}' must have dtype {expected_dtype}, "
+                f"got {actual_dtype}."
+            )
+        return _adios_attribute_values(attribute)
+
+    def _inquire_attribute(self, name: str):
+        attribute = self._inquire_optional_attribute(name)
+        if attribute is None:
+            raise RuntimeError(f"ADIOS2 attribute '{name}' not found.")
+        return attribute
+
+    def _inquire_optional_attribute(self, name: str):
+        inquire = getattr(self.io, "InquireAttribute", None)
+        attribute = None if inquire is None else inquire(name)
+        if attribute is None:
+            return None
+        try:
+            return attribute if bool(attribute) else None
+        except Exception:
+            return None
+
+    def _validate_permeable_static_slice(
+        self,
+        *,
+        points: Array,
+        normals: Array,
+        area: Array,
+        surface_ids: Array,
+        layout: SourceLayout,
+        surface_set: SurfaceSet,
+    ):
+        label = "ADIOS2 permeable static source slice"
+        if np.any(area <= 0.0):
+            raise ValueError(f"{label}: area must be positive.")
+        normal_magnitude = np.linalg.norm(normals, axis=1)
+        if not np.allclose(normal_magnitude, 1.0, rtol=1.0e-12, atol=1.0e-12):
+            raise ValueError(f"{label}: normals must have unit length within 1e-12.")
+
+        global_indices = np.arange(layout.local_start, layout.local_stop, dtype=np.int64)
+        offsets = np.asarray(surface_set.surface_offsets, dtype=np.int64)
+        surface_positions = np.searchsorted(offsets[1:], global_indices, side="right")
+        expected_ids = np.asarray(
+            [surface_set.surfaces[int(position)].surface_id for position in surface_positions],
+            dtype=np.int64,
+        )
+        actual_ids = np.asarray(surface_ids, dtype=np.int64)
+        mismatches = np.flatnonzero(actual_ids != expected_ids)
+        if mismatches.size:
+            local_index = int(mismatches[0])
+            raise ValueError(
+                "ADIOS2 variable 'surface_id' does not match surface_offsets at "
+                f"global index {int(global_indices[local_index])}: expected "
+                f"{int(expected_ids[local_index])}, got {int(actual_ids[local_index])}."
+            )
+
+        for surface in surface_set.surfaces:
+            local_mask = actual_ids == surface.surface_id
+            self._validate_surface_geometry(
+                surface,
+                points[local_mask],
+                normals[local_mask],
+            )
+
+        local_area_sums = np.array(
+            [float(np.sum(area[actual_ids == surface.surface_id])) for surface in surface_set.surfaces],
+            dtype=np.float64,
+        )
+        global_area_sums = self._global_surface_area_sums(
+            local_area_sums,
+            layout=layout,
+            global_size=surface_set.global_size,
+        )
+        if global_area_sums is not None:
+            for surface, actual_area in zip(surface_set.surfaces, global_area_sums):
+                expected_area = _analytic_surface_area(surface)
+                if not np.isclose(
+                    actual_area,
+                    expected_area,
+                    rtol=1.0e-12,
+                    atol=1.0e-12,
+                ):
+                    raise ValueError(
+                        f"ADIOS2 surface_id={surface.surface_id} area sum "
+                        f"{float(actual_area):.16e} does not match analytic area "
+                        f"{expected_area:.16e} within rtol=1e-12 and atol=1e-12."
+                    )
+
+    def _validate_surface_geometry(
+        self,
+        surface: SurfaceMetadata,
+        points: Array,
+        normals: Array,
+    ):
+        if points.shape[0] == 0:
+            return
+        if surface.surface_type == "sphere":
+            center = np.asarray(surface.center, dtype=float)
+            radius = float(surface.radius)
+            radial = points - center[None, :]
+            distance = np.linalg.norm(radial, axis=1)
+            if not np.allclose(distance, radius, rtol=1.0e-12, atol=1.0e-12):
+                raise ValueError(
+                    f"ADIOS2 sphere surface_id={surface.surface_id} points must lie "
+                    "on the declared radius within 1e-12."
+                )
+            expected_normals = radial / distance[:, None]
+            if not np.allclose(normals, expected_normals, rtol=1.0e-12, atol=1.0e-12):
+                raise ValueError(
+                    f"ADIOS2 sphere surface_id={surface.surface_id} normals must point "
+                    "radially outward within 1e-12."
+                )
+            return
+
+        minimum = np.asarray(surface.min_corner, dtype=float)
+        maximum = np.asarray(surface.max_corner, dtype=float)
+        inside = np.all(
+            (points >= minimum[None, :] - 1.0e-12)
+            & (points <= maximum[None, :] + 1.0e-12),
+            axis=1,
+        )
+        on_min = np.isclose(points, minimum[None, :], rtol=0.0, atol=1.0e-12)
+        on_max = np.isclose(points, maximum[None, :], rtol=0.0, atol=1.0e-12)
+        on_face = on_min | on_max
+        if not np.all(inside) or not np.all(np.sum(on_face, axis=1) == 1):
+            raise ValueError(
+                f"ADIOS2 box surface_id={surface.surface_id} points must lie in "
+                "exactly one declared face interior within 1e-12."
+            )
+        expected_normals = np.zeros_like(normals)
+        rows, axes = np.nonzero(on_face)
+        expected_normals[rows, axes] = np.where(on_min[rows, axes], -1.0, 1.0)
+        if not np.allclose(normals, expected_normals, rtol=0.0, atol=1.0e-12):
+            raise ValueError(
+                f"ADIOS2 box surface_id={surface.surface_id} normals must match "
+                "the declared outward face normals within 1e-12."
+            )
+
+    def _global_surface_area_sums(
+        self,
+        local_sums: Array,
+        *,
+        layout: SourceLayout,
+        global_size: int,
+    ):
+        if layout.local_start == 0 and layout.local_count == int(global_size):
+            return local_sums
+        if self.comm is None or self.config.parallel.decomposition == "receiver":
+            return None
+        try:
+            comm_size = int(self.comm.Get_size())
+        except Exception:
+            return None
+        if comm_size <= 1:
+            return None
+        if hasattr(self.comm, "Allreduce"):
+            global_sums = np.zeros_like(local_sums)
+            self.comm.Allreduce(local_sums, global_sums)
+            return global_sums
+        if hasattr(self.comm, "allreduce"):
+            return np.asarray(self.comm.allreduce(local_sums), dtype=float)
+        return None
+
+    def _available_variable_names(self):
+        available_variables = getattr(self.io, "AvailableVariables", None)
+        if available_variables is None:
+            return None
+        try:
+            available = available_variables()
+        except Exception:
+            return None
+        if available is None:
+            return None
+        return set(available)
+
     def _require_engine(self):
         if self.engine is None or self.io is None:
             raise RuntimeError("Adios2StreamSourceReader is not open.")
         return self.engine
 
     def _inquire_variable(self, name: str):
-        return self.io.InquireVariable(name)
+        var = self.io.InquireVariable(name)
+        if not self._uses_permeable_contract():
+            return var
+        if var is None:
+            return None
+        try:
+            return var if bool(var) else None
+        except Exception:
+            return None
 
     def _get_variable_size(self, name: str):
         var = self._inquire_variable(name)
@@ -811,6 +1461,83 @@ class Adios2StreamSourceReader(SourceReader):
             var.SetSelection(([0], [size]))
             self.engine.Get(var, arr, adios2.Mode.Sync)
         return arr
+
+
+def _adios_object_dtype(adios_object):
+
+    raw_type = None
+    type_method = getattr(adios_object, "Type", None)
+    if callable(type_method):
+        raw_type = type_method()
+    elif type_method is not None:
+        raw_type = type_method
+    if raw_type is None:
+        raw_type = getattr(adios_object, "dtype", None)
+
+    aliases = {
+        "double": "float64",
+        "float64": "float64",
+        "float": "float32",
+        "float32": "float32",
+        "int32_t": "int32",
+        "int32": "int32",
+        "uint32_t": "uint32",
+        "uint32": "uint32",
+        "int64_t": "int64",
+        "int64": "int64",
+        "uint64_t": "uint64",
+        "uint64": "uint64",
+        "string": "string",
+        "str": "string",
+    }
+    raw_key = str(raw_type).strip().lower()
+    if raw_key in aliases:
+        return aliases[raw_key]
+    if isinstance(raw_type, np.dtype):
+        key = raw_type.name
+    elif isinstance(raw_type, type) and issubclass(raw_type, np.generic):
+        key = np.dtype(raw_type).name
+    else:
+        key = raw_key
+        try:
+            key = np.dtype(key).name
+        except (TypeError, ValueError):
+            pass
+    return aliases.get(key, key)
+
+
+def _adios_attribute_values(attribute):
+    data_string_method = getattr(attribute, "DataString", None)
+    if callable(data_string_method) and _adios_object_dtype(attribute) == "string":
+        return data_string_method()
+    data_method = getattr(attribute, "Data", None)
+    if callable(data_method):
+        return data_method()
+    if data_method is not None:
+        return data_method
+    if hasattr(attribute, "data"):
+        return attribute.data
+    raise RuntimeError("ADIOS2 attribute object does not expose Data().")
+
+
+def _analytic_surface_area(surface: SurfaceMetadata):
+    """
+    Computes the area of a sphere, or the area of the faces of a box that are not open.
+    """
+    if surface.surface_type == "sphere":
+        return float(4.0 * np.pi * float(surface.radius) ** 2)
+    minimum = np.asarray(surface.min_corner, dtype=float)
+    maximum = np.asarray(surface.max_corner, dtype=float)
+    lengths = maximum - minimum
+    face_areas = (
+        ("x_min", lengths[1] * lengths[2]),
+        ("x_max", lengths[1] * lengths[2]),
+        ("y_min", lengths[0] * lengths[2]),
+        ("y_max", lengths[0] * lengths[2]),
+        ("z_min", lengths[0] * lengths[1]),
+        ("z_max", lengths[0] * lengths[1]),
+    )
+    return float(sum(area for _, area in face_areas))
 
 
 
