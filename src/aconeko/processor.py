@@ -197,6 +197,8 @@ class AcousticStreamingProcessor:
 
         if self.config.acoustic_analogy.model == "fwh":
             self._print_fwh_memory_estimate(n_source, receivers)
+        elif self.config.acoustic_analogy.model == "fwh_permeable":
+            self._print_permeable_fwh_memory_estimate(n_source, receivers)
 
     def _print_fwh_memory_estimate(self, n_source: int, receivers: ReceiverSet):
         observer_slices = self._owned_observer_slices(receivers)
@@ -220,6 +222,24 @@ class AcousticStreamingProcessor:
                 "consider setting streaming.observer_batch_size to smaller values",
                 flush=True,
             )
+
+    def _print_permeable_fwh_memory_estimate(self, n_source: int, receivers: ReceiverSet):
+        observer_slices = self._owned_observer_slices(receivers)
+        if not observer_slices:
+            return
+
+        max_receiver_batch = max(int(s.stop) - int(s.start) for s in observer_slices)
+        local_source_count = int(self._source_layout_for_decomposition(n_source).local_count)
+        n_entries = int(max_receiver_batch) * local_source_count
+        coefficient_bytes = n_entries * 7 * np.dtype(float).itemsize
+        print(
+            "[aconeko] INFO: permeable FWH deposit map "
+            "per rank: "
+            f"n_receiver_batch={max_receiver_batch}, n_source_local={local_source_count}, "
+            f"n_entries={n_entries}, 7 arrays, "
+            f"approximately {self._format_bytes(coefficient_bytes)}.",
+            flush=True,
+        )
 
     @staticmethod
     def _format_bytes(nbytes: int):
@@ -1009,6 +1029,7 @@ class AcousticStreamingProcessor:
     def _uses_deposit_method(self):
         return (
             self.config.acoustic_analogy.model == "curle"
+            or self.config.acoustic_analogy.model == "fwh_permeable"
             or (self.config.acoustic_analogy.model == "fwh" and self.config.rotating_frame.enabled)
         )
 

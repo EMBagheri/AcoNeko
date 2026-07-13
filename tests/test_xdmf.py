@@ -13,9 +13,11 @@ from aconeko.xdmf import XdmfInputOutputCollisionError, XdmfOutputCollisionError
 from helpers import run_solver, solver_config, write_source
 
 
-def source_file(path):
+def source_file(path, permeable=False):
     n = 5
     fields = {"p": np.ones((2, n)), "p_dot": np.zeros((2, n))}
+    if permeable:
+        fields.update(u=np.ones((2, n, 3)), u_dot=np.zeros((2, n, 3)), rho=np.ones((2, n)), rho_dot=np.zeros((2, n)))
     return write_source(path, np.zeros((n, 3)), [[0.0, 0.0, 1.0]] * n, np.ones(n), [0.0, 0.5], fields)
 
 
@@ -34,6 +36,15 @@ def test_a_source_file_becomes_a_time_series_of_point_clouds(tmp_path):
     assert grids[0].find("./Geometry/DataItem").text == "source.h5:/static/points"
     assert set(attrs) == {"normals", "area", "p", "p_dot"}
     assert attrs["p"].find("./DataItem").text == "source.h5:/timestep_2/p"
+
+
+def test_permeable_fields_keep_their_shapes(tmp_path):
+    _, attrs = attributes(generate_xdmf(source_file(tmp_path / "source.h5", permeable=True), kind="source"))
+    for name in ("u", "u_dot"):
+        assert attrs[name].attrib["AttributeType"] == "Vector"
+        assert attrs[name].find("./DataItem").attrib["Dimensions"] == "5 3"
+    for name in ("rho", "rho_dot"):
+        assert attrs[name].find("./DataItem").attrib["Dimensions"] == "5"
 
 
 def test_microphone_arrays_get_their_quadrilaterals(tmp_path):

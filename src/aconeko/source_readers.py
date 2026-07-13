@@ -117,14 +117,20 @@ class Hdf5BatchSourceReader(SourceReader):
         self._requested_step_indices: list[int] | None = None
         self._output_step_indices: list[int] | None = None
         self._time_complete: tuple[float, float] | None = None
+        self._permeable_step_metadata: dict[int, tuple[bool, float, float]] = {}
+        self._validated_permeable_step_sets: set[tuple[int, ...]] = set()
         self._pressure_reference: float = 0.0
 
     def open(self):
         if not self.source_file.exists():
             raise FileNotFoundError(f"Source HDF5 file not found: {self.source_file}")
         self.file = h5py.File(self.source_file, "r")
+        self._permeable_step_metadata.clear()
+        self._validated_permeable_step_sets.clear()
         self._validate_static_layout()
         self._pressure_reference = self._resolve_pressure_reference()
+        if self._uses_permeable_contract():
+            self._validate_permeable_static_values()
         self._available_step_indices = self._discover_available_step_indices()
         self._requested_step_indices = self._select_requested_step_indices()
         self._output_step_indices = list(self._requested_step_indices)
@@ -180,26 +186,66 @@ class Hdf5BatchSourceReader(SourceReader):
         if self._pressure_reference != 0.0:
             p = p - self._pressure_reference
 
-        if not _all_finite(p):
-            raise ValueError(
-                f"Source file '{self.source_file.resolve()}' dataset "
-                f"'/{group_name}/p' contains non-finite values."
+        if self._uses_permeable_contract():
+            u = np.asarray(group["u"][source_slice], dtype=float)
+            u_dot = np.asarray(group["u_dot"][source_slice], dtype=float)
+            density_from_file = "rho" in group
+            if density_from_file:
+                rho = np.asarray(group["rho"][source_slice], dtype=float)
+                rho_dot = np.asarray(group["rho_dot"][source_slice], dtype=float)
+            else:
+                local_count = p.shape[0]
+                rho = np.full(
+                    local_count,
+                    float(self.config.acoustic_parameters.density),
+                    dtype=float,
+                )
+                rho_dot = np.zeros(local_count, dtype=float)
+
+            p = self._mask_dynamic_array(p)
+            p_dot = self._mask_dynamic_array(p_dot)
+            u = self._mask_dynamic_array(u)
+            u_dot = self._mask_dynamic_array(u_dot)
+            rho = self._mask_dynamic_array(rho)
+            rho_dot = self._mask_dynamic_array(rho_dot)
+            validate_permeable_step_values(
+                group_name,
+                p=p,
+                p_dot=p_dot,
+                u=u,
+                u_dot=u_dot,
+                rho=rho if density_from_file else None,
+                rho_dot=rho_dot if density_from_file else None,
             )
-        if not _all_finite(p_dot):
-            raise ValueError(
-                f"Source file '{self.source_file.resolve()}' dataset "
-                f"'/{group_name}/p_dot' contains non-finite values."
-            )
+        else:
+            u = None
+            u_dot = None
+            rho = None
+            rho_dot = None
+            if not _all_finite(p):
+                raise ValueError(
+                    f"Source file '{self.source_file.resolve()}' dataset "
+                    f"'/{group_name}/p' contains non-finite values."
+                )
+            if not _all_finite(p_dot):
+                raise ValueError(
+                    f"Source file '{self.source_file.resolve()}' dataset "
+                    f"'/{group_name}/p_dot' contains non-finite values."
+                )
 
         return SourceStep(
             step_index=handle.step_index,
             write_step=handle.write_step,
             time=handle.time,
             dt=handle.dt,
-            p=self._mask_dynamic_array(p),
-            p_dot=self._mask_dynamic_array(p_dot),
+            p=p if self._uses_permeable_contract() else self._mask_dynamic_array(p),
+            p_dot=p_dot if self._uses_permeable_contract() else self._mask_dynamic_array(p_dot),
             source_slice=source_slice,
             metadata=handle.metadata,
+            u=u,
+            u_dot=u_dot,
+            rho=rho,
+            rho_dot=rho_dot,
         )
 
     def configure_observer_time_window(self, bounds):
@@ -227,14 +273,15 @@ class Hdf5BatchSourceReader(SourceReader):
                 f"Source file '{self.source_file.resolve()}' is missing requested "
                 f"group '/timestep_{missing[0]}'."
             )
-        for step in aligned:
-            self._validate_curle_step(step)
-        _validate_curle_time_series(
-            aligned,
-            [self._time_for_step(step) for step in aligned],
-            source_file=self.source_file,
-            require_fixed_dt=True,
-        )
+        if not self._uses_permeable_contract():
+            for step in aligned:
+                self._validate_curle_step(step)
+            _validate_curle_time_series(
+                aligned,
+                [self._time_for_step(step) for step in aligned],
+                source_file=self.source_file,
+                require_fixed_dt=True,
+            )
         if len(aligned) < 2:
             raise ValueError("At least two aligned valid source timesteps are required.")
 
@@ -268,6 +315,8 @@ class Hdf5BatchSourceReader(SourceReader):
 
         self._step_indices = list(aligned[start_pos:end_pos + 1])
         self._output_step_indices = list(requested)
+        if self._uses_permeable_contract():
+            self._validate_permeable_steps(self._step_indices)
 
         read_start_time = float(aligned_times[start_pos])
         read_end_time = float(aligned_times[end_pos])
@@ -388,6 +437,9 @@ class Hdf5BatchSourceReader(SourceReader):
         )
         return 0.0
 
+    def _validate_permeable_static_values(self):
+        _validate_permeable_static_values(self._require_file())
+
     def _discover_available_step_indices(self):
         file = self._require_file()
         available = sorted(
@@ -423,15 +475,56 @@ class Hdf5BatchSourceReader(SourceReader):
         selected = candidates
         if len(selected) < 2:
             raise ValueError("At least two valid requested source timesteps are required.")
-        for step in selected:
-            self._validate_curle_step(step)
-        _validate_curle_time_series(
-            selected,
-            [self._time_for_step(step) for step in selected],
-            source_file=self.source_file,
-            require_fixed_dt=not self.hdf5_config.time_interpolation.enabled,
-        )
+        if self._uses_permeable_contract():
+            self._validate_permeable_steps(selected)
+        else:
+            for step in selected:
+                self._validate_curle_step(step)
+            _validate_curle_time_series(
+                selected,
+                [self._time_for_step(step) for step in selected],
+                source_file=self.source_file,
+                require_fixed_dt=not self.hdf5_config.time_interpolation.enabled,
+            )
         return selected
+
+    def _validate_permeable_steps(self, steps: list[int]):
+        file = self._require_file()
+        step_set = tuple(steps)
+        if step_set in self._validated_permeable_step_sets:
+            return
+
+        density_present: bool | None = None
+        times: list[float] = []
+        dts: list[float] = []
+
+        for step in steps:
+            metadata = self._permeable_step_metadata.get(step)
+            if metadata is None:
+                group_name = f"timestep_{step}"
+                if group_name not in file:
+                    raise KeyError(f"Missing HDF5 group: {group_name}")
+                metadata = _validate_permeable_dynamic_group(
+                    file[group_name],
+                    group_name,
+                    n_source=int(file["static/points"].shape[0]),
+                )
+                self._permeable_step_metadata[step] = metadata
+            present, time_value, dt_value = metadata
+            if density_present is None:
+                density_present = present
+            elif present != density_present:
+                group_name = f"timestep_{step}"
+                raise ValueError(
+                    "Permeable density datasets are not in every selected "
+                    "timestep, presence changes "
+                    f"at {group_name}."
+                )
+            times.append(time_value)
+            dts.append(dt_value)
+
+        _validate_permeable_time_series(steps, times, dts)
+        self._validated_permeable_step_sets.add(step_set)
 
     def _handles_for_steps(self, steps: list[int]):
         file = self._require_file()
@@ -476,6 +569,9 @@ class Hdf5BatchSourceReader(SourceReader):
             return int(self.comm.Get_rank()) == 0
         except Exception:
             return True
+
+    def _uses_permeable_contract(self):
+        return self.config.acoustic_analogy.model == "fwh_permeable"
 
     def _require_file(self):
         if self.file is None:
@@ -826,6 +922,150 @@ def _validate_curle_time_series(
             f"min(dt)={float(np.min(increments)):.16e}, "
             f"max(dt)={float(np.max(increments)):.16e}."
         )
+
+
+def _validate_permeable_dynamic_group(
+    group: h5py.Group,
+    group_name: str,
+    *,
+    n_source: int,
+):
+    for name in ("p", "p_dot", "u", "u_dot"):
+        if name not in group:
+            raise KeyError(f"{group_name} is missing dataset '{name}'.")
+    if "time" not in group.attrs:
+        raise KeyError(f"{group_name} is missing attribute 'time'.")
+
+    has_rho = "rho" in group
+    has_rho_dot = "rho_dot" in group
+    if has_rho and not has_rho_dot:
+        raise KeyError(
+            f"{group_name} is missing dataset 'rho_dot' required when 'rho' is present."
+        )
+    if has_rho_dot and not has_rho:
+        raise ValueError(
+            f"{group_name} has dataset 'rho_dot' but no 'rho'. Provide both or neither."
+        )
+
+    expected_shapes = {
+        "p": ((n_source,), "(n_source,)"),
+        "p_dot": ((n_source,), "(n_source,)"),
+        "u": ((n_source, 3), "(n_source, 3)"),
+        "u_dot": ((n_source, 3), "(n_source, 3)"),
+    }
+    if has_rho:
+        expected_shapes["rho"] = ((n_source,), "(n_source,)")
+        expected_shapes["rho_dot"] = ((n_source,), "(n_source,)")
+
+    for name, (expected_shape, expected_text) in expected_shapes.items():
+        actual_shape = tuple(group[name].shape)
+        if actual_shape != expected_shape:
+            raise ValueError(
+                f"{group_name}: {name} must have shape {expected_text}, got {actual_shape}."
+            )
+
+    for name in ("u", "u_dot", "rho", "rho_dot"):
+        if name in group and np.dtype(group[name].dtype).name != "float64":
+            raise ValueError(
+                f"{group_name}: {name} must have dtype float64, got {group[name].dtype}."
+            )
+
+    if "DT" not in group.attrs:
+        raise KeyError(f"{group_name} is missing attribute 'DT'.")
+
+    time_value = _finite_scalar_attribute(
+        group.attrs["time"],
+        f"{group_name}: attribute 'time' must be finite.",
+    )
+    dt_value = _finite_scalar_attribute(
+        group.attrs["DT"],
+        f"{group_name}: attribute 'DT' must be finite and positive.",
+    )
+    if dt_value <= 0.0:
+        raise ValueError(f"{group_name}: attribute 'DT' must be finite and positive.")
+
+    return has_rho, time_value, dt_value
+
+
+def validate_permeable_step_values(
+    group_name: str,
+    *,
+    p: Array,
+    p_dot: Array,
+    u: Array,
+    u_dot: Array,
+    rho: Array | None = None,
+    rho_dot: Array | None = None,
+):
+    """
+    Checks that the arrays of a permeable step are finite and that rho is positive.
+    """
+
+    values_by_name = {
+        "p": p,
+        "p_dot": p_dot,
+        "u": u,
+        "u_dot": u_dot,
+    }
+    if rho is not None:
+        values_by_name["rho"] = rho
+    if rho_dot is not None:
+        values_by_name["rho_dot"] = rho_dot
+
+    for name, values in values_by_name.items():
+        if not _all_finite(values):
+            raise ValueError(f"{group_name}: {name} contains non-finite values.")
+
+    if rho is not None and np.any(np.asarray(rho) <= 0.0):
+        raise ValueError(f"{group_name}: rho must be positive.")
+
+
+def _validate_permeable_static_values(file: h5py.File):
+    points = np.asarray(file["static/points"][...])
+    normals = np.asarray(file["static/normals"][...])
+    area = np.asarray(file["static/area"][...])
+
+    if not _all_finite(points):
+        raise ValueError("HDF5 static source: points contain non-finite values.")
+    if not _all_finite(normals):
+        raise ValueError("HDF5 static source: normals contain non-finite values.")
+    if np.any(~np.any(normals != 0.0, axis=1)):
+        raise ValueError("HDF5 static source: normals must be non-zero.")
+    if not _all_finite(area):
+        raise ValueError("HDF5 static source: area contains non-finite values.")
+    if np.any(area <= 0.0):
+        raise ValueError("HDF5 static source: area must be positive.")
+
+
+def _validate_permeable_time_series(
+    steps: list[int],
+    times: list[float],
+    dts: list[float],
+):
+    if len(times) < 2:
+        return
+
+    tau = np.asarray(times, dtype=float)
+    increments = np.diff(tau)
+    if np.any(increments <= 0.0):
+        raise ValueError("Source time vector must be strictly increasing.")
+
+    mean_dt = float(np.mean(increments))
+    if not np.allclose(increments, mean_dt, rtol=1.0e-8, atol=1.0e-12):
+        raise ValueError(
+            "Source time vector is not fixed-dt within tolerance. "
+            f"min(dt)={float(np.min(increments)):.16e}, "
+            f"max(dt)={float(np.max(increments)):.16e}, mean(dt)={mean_dt:.16e}."
+        )
+
+    expected_by_step = np.concatenate((increments[:1], increments))
+    for step, dt_value, source_increment in zip(steps, dts, expected_by_step):
+        if not np.isclose(dt_value, source_increment, rtol=1.0e-8, atol=1.0e-12):
+            raise ValueError(
+                f"timestep_{step}: attribute 'DT'={dt_value:.16e} does not match "
+                f"the source-time increment {source_increment:.16e} within "
+                "fixed-dt tolerance."
+            )
 
 
 def _finite_scalar_attribute(value, message: str):

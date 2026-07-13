@@ -13,7 +13,7 @@ from aconeko.preprocessing import Hdf5Preprocessor
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 N_SOURCE = 4
-NAMES = ("p", "p_dot")
+NAMES = ("p", "p_dot", "u", "u_dot", "rho", "rho_dot")
 
 
 def series(times):
@@ -28,6 +28,10 @@ def series(times):
     return {
         "p": slow + fast,
         "p_dot": np.cos(2.0 * np.pi * 3.0 * t + phase) + fast,
+        "u": np.stack([slow, fast, slow * fast], axis=-1),
+        "u_dot": np.stack([fast, slow, -slow], axis=-1),
+        "rho": 1.3 + 0.04 * slow,
+        "rho_dot": 0.08 * fast,
     }
 
 
@@ -45,7 +49,7 @@ def preprocess(tmp_path, times, model, names, **hdf5):
         return fields, {name: np.array([h5[f"timestep_{i}/{name}"][...] for i in steps]) for name in names}, h5
 
 
-@pytest.mark.parametrize("model, names", [("curle", NAMES)])
+@pytest.mark.parametrize("model, names", [("curle", NAMES[:2]), ("fwh_permeable", NAMES)])
 def test_the_low_pass_filter_is_a_zero_phase_butterworth_on_every_field(tmp_path, model, names):
     dt = 0.01
     times = np.arange(60) * dt
@@ -57,7 +61,7 @@ def test_the_low_pass_filter_is_a_zero_phase_butterworth_on_every_field(tmp_path
         np.testing.assert_allclose(filtered[name], filtfilt(b, a, original[name], axis=0), rtol=1.0e-13, atol=1.0e-13)
 
 
-@pytest.mark.parametrize("model, names", [("curle", NAMES)])
+@pytest.mark.parametrize("model, names", [("curle", NAMES[:2]), ("fwh_permeable", NAMES[:4])])
 def test_uneven_steps_are_interpolated_onto_even_ones(tmp_path, model, names):
     times = np.array([0.0, 0.07, 0.21, 0.33, 0.50])
     original, interpolated, _ = preprocess(tmp_path, times, model, names, time_interpolation={"enabled": True})

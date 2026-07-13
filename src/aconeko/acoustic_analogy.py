@@ -34,6 +34,10 @@ class BuildOnceViolation(RuntimeError):
 
 
 class AcousticAnalogy(ABC):
+    """
+    Base class of CurleAnalogy, PermeableFwhAnalogy and FwhAnalogy.
+    """
+
     def _identity_registry(self) -> dict[int, tuple[Any, tuple]]:
         registry = getattr(self, "_build_once_identities", None)
         if registry is None:
@@ -124,6 +128,32 @@ class StationaryCurleDepositMap:
 
 
 @dataclass(frozen=True)
+class StationaryPermeableFwhDepositMap:
+    """
+    Deposit map of a permeable surface at rest.
+    loading_coeff_sorted and loading_rate_coeff_sorted have shape (n_entries, 3).
+    """
+
+    source_index_sorted: Array
+    weight_sorted: Array
+    loading_coeff_sorted: Array
+    loading_rate_coeff_sorted: Array
+    thickness_coeff_sorted: Array
+    reduce_starts: Array
+    unique_base_index: Array
+    unique_receiver_index: Array
+    base_group_starts: Array
+
+    @property
+    def n_entries(self):
+        return int(self.source_index_sorted.size)
+
+    @property
+    def n_groups(self):
+        return int(self.unique_receiver_index.size)
+
+
+@dataclass(frozen=True)
 class CurleStepState:
     """
     Loading of the map entries at one source time, in the order of source_index_sorted.
@@ -131,6 +161,17 @@ class CurleStepState:
 
     time: float
     loading_sorted: Array
+
+
+@dataclass(frozen=True)
+class PermeableFwhStepState:
+    """
+    loading_sorted and thickness_sorted of the permeable map at one source time.
+    """
+
+    time: float
+    loading_sorted: Array
+    thickness_sorted: Array
 
 
 @dataclass(frozen=True)
@@ -538,6 +579,475 @@ class CurleAnalogy(AcousticAnalogy):
 
         integrand = ((p_dot / self.sound_speed) + (p / r_mag)) * cos_theta / r_mag
         return integrand * area
+
+
+@dataclass
+class PermeableFwhAnalogy(AcousticAnalogy):
+    """
+    FW-H analogy for a permeable surface at rest.
+    The source steps hold p, u and rho with their time derivatives.
+    """
+
+    config: AconekoConfig
+
+    def __post_init__(self):
+        self._stationary_deposit_maps: dict[tuple, StationaryPermeableFwhDepositMap] = {}
+        self._permeable_fwh_step_state_cache: dict[int, PermeableFwhStepState] = {}
+
+    def compute_partial(
+        self,
+        *,
+        source_geometry: SourceGeometry,
+        step_pair: SourceStepPair,
+        receiver_points: Array,
+        observer_slice: slice,
+        time_index: int,
+        time_value: float,
+        geometry_model: Any,
+        temporal_scheme: Any,
+    ):
+        geom = geometry_model.compute_geometry_at_time(
+            source_geometry=source_geometry,
+            observer_points=receiver_points,
+            time=step_pair.previous.time,
+        )
+
+        loading_prev, thickness_prev = self._endpoint_integrands(geom, step_pair.previous)
+        loading_curr, thickness_curr = self._endpoint_integrands(geom, step_pair.current)
+
+        t_adv_prev = float(step_pair.previous.time) + geom.r_mag / self.sound_speed
+        t_adv_curr = float(step_pair.current.time) + geom.r_mag / self.sound_speed
+
+        p_loading = temporal_scheme.interpolate_and_sum_over_source(
+            previous_values=loading_prev,
+            current_values=loading_curr,
+            previous_advanced_times=t_adv_prev,
+            current_advanced_times=t_adv_curr,
+            target_time=time_value,
+        )
+        p_loading = self.pressure_scale * p_loading
+
+        p_thickness = temporal_scheme.interpolate_and_sum_over_source(
+            previous_values=thickness_prev,
+            current_values=thickness_curr,
+            previous_advanced_times=t_adv_prev,
+            current_advanced_times=t_adv_curr,
+            target_time=time_value,
+        )
+        p_thickness = self.pressure_scale * p_thickness
+        p_acou = p_loading + p_thickness
+
+        return AcousticBlock(
+            time_index=int(time_index),
+            time_value=float(time_value),
+            observer_slice=observer_slice,
+            p_acou=p_acou,
+            p_loading=p_loading,
+            p_thickness=p_thickness,
+        )
+
+    def compute_deposited_partials(
+        self,
+        *,
+        source_geometry: SourceGeometry,
+        step_pair: SourceStepPair,
+        receiver_points: Array,
+        observer_slice: slice,
+        geometry_model: Any,
+        temporal_scheme: Any,
+        output_index_min: int = 0,
+        output_index_max: int | None = None,
+    ):
+        """
+        Deposits p_loading and p_thickness of one step pair on the output time grid.
+        """
+
+        with _profile_section(self, "permeable_fwh.get_stationary_deposit_map"):
+            deposit_map = self._get_stationary_deposit_map(
+                source_geometry=source_geometry,
+                receiver_points=receiver_points,
+                observer_slice=observer_slice,
+                geometry_model=geometry_model,
+                temporal_scheme=temporal_scheme,
+            )
+
+        if deposit_map.n_entries == 0:
+            return []
+
+        pair_index = self._source_pair_index(step_pair, temporal_scheme)
+
+        min_base_index = int(output_index_min) - pair_index
+        if output_index_max is None:
+            max_base_index = int(deposit_map.unique_base_index[-1])
+        else:
+            max_base_index = int(output_index_max) - pair_index
+
+        base_start = int(np.searchsorted(deposit_map.unique_base_index, min_base_index, side="left"))
+        base_stop = int(np.searchsorted(deposit_map.unique_base_index, max_base_index, side="right"))
+        if base_start >= base_stop:
+            return []
+
+        group_start = int(deposit_map.base_group_starts[base_start])
+        group_stop = int(deposit_map.base_group_starts[base_stop])
+        if group_start >= group_stop:
+            return []
+
+        sorted_start = int(deposit_map.reduce_starts[group_start])
+        if group_stop < deposit_map.n_groups:
+            sorted_stop = int(deposit_map.reduce_starts[group_stop])
+        else:
+            sorted_stop = deposit_map.n_entries
+        if sorted_start >= sorted_stop:
+            return []
+
+        with _profile_section(self, "permeable_fwh.compute_sources_from_cached_map"):
+            state_prev = self._get_or_compute_permeable_fwh_step_state(
+                deposit_map,
+                source_geometry,
+                step_pair.previous,
+            )
+            state_curr = self._compute_permeable_fwh_step_state(
+                deposit_map,
+                source_geometry,
+                step_pair.current,
+            )
+            self._permeable_fwh_step_state_cache[self._retained_key(deposit_map, "permeable-FWH deposit map")] = state_curr
+
+            weight = deposit_map.weight_sorted[sorted_start:sorted_stop]
+            loading_prev = state_prev.loading_sorted[sorted_start:sorted_stop]
+            loading_curr = state_curr.loading_sorted[sorted_start:sorted_stop]
+            thickness_prev = state_prev.thickness_sorted[sorted_start:sorted_stop]
+            thickness_curr = state_curr.thickness_sorted[sorted_start:sorted_stop]
+
+            with _profile_section(self, "permeable_fwh.interpolate_cached_states"):
+                loading_sorted = (1.0 - weight) * loading_prev + weight * loading_curr
+                thickness_sorted = (1.0 - weight) * thickness_prev + weight * thickness_curr
+
+        local_reduce_starts = deposit_map.reduce_starts[group_start:group_stop] - sorted_start
+        with _profile_section(self, "permeable_fwh.grouped_reduceat_deposits"):
+            reduced_loading = np.add.reduceat(loading_sorted, local_reduce_starts)
+            reduced_thickness = np.add.reduceat(thickness_sorted, local_reduce_starts)
+
+        unique_receiver = deposit_map.unique_receiver_index[group_start:group_stop]
+        base_index = deposit_map.unique_base_index[base_start:base_stop]
+        base_group_starts = deposit_map.base_group_starts[base_start:base_stop + 1] - group_start
+
+        reduced_loading *= self.pressure_scale
+        reduced_thickness *= self.pressure_scale
+        blocks: list[AcousticBlock] = []
+        with _profile_section(self, "permeable_fwh.assemble_deposit_blocks"):
+            for local_base_pos, base in enumerate(base_index):
+                key_start = int(base_group_starts[local_base_pos])
+                key_stop = int(base_group_starts[local_base_pos + 1])
+
+                time_index = int(pair_index + int(base))
+                p_loading = np.zeros(receiver_points.shape[0], dtype=float)
+                p_thickness = np.zeros(receiver_points.shape[0], dtype=float)
+                receivers = unique_receiver[key_start:key_stop]
+                p_loading[receivers] = reduced_loading[key_start:key_stop]
+                p_thickness[receivers] = reduced_thickness[key_start:key_stop]
+                p_acou = p_loading + p_thickness
+                blocks.append(
+                    AcousticBlock(
+                        time_index=time_index,
+                        time_value=temporal_scheme.output_time_for_index(time_index),
+                        observer_slice=observer_slice,
+                        p_acou=p_acou,
+                        p_loading=p_loading,
+                        p_thickness=p_thickness,
+                    )
+                )
+
+        return blocks
+
+    @property
+    def sound_speed(self):
+        return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
+
+    @property
+    def pressure_scale(self):
+        params = self.config.acoustic_parameters
+        return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
+
+    def _endpoint_integrands(self, geometry: GeometryBatch, source_step: SourceStep):
+        loading, loading_dot, thickness_source = self._source_terms(
+            source_normals=geometry.source_normals,
+            n_source=geometry.source_points.shape[0],
+            source_step=source_step,
+        )
+
+        r_mag = _safe_distance(geometry.r_mag)
+        area = geometry.source_area[None, :]
+        loading_r = np.einsum("osj,sj->os", geometry.r_hat, loading)
+        loading_dot_r = np.einsum("osj,sj->os", geometry.r_hat, loading_dot)
+        loading_integrand = (
+            loading_dot_r * area / (self.sound_speed * r_mag)
+            + loading_r * area / (r_mag * r_mag)
+        )
+
+        thickness_integrand = thickness_source[None, :] * area / r_mag
+        return loading_integrand, thickness_integrand
+
+    def _source_terms(
+        self,
+        *,
+        source_normals: Array,
+        n_source: int,
+        source_step: SourceStep,
+    ):
+        """
+        Loading vector, its time derivative and the rate of the normal mass flux of each source point.
+        """
+        if source_step.u is None or source_step.u_dot is None:
+            raise ValueError("PermeableFwhAnalogy requires SourceStep.u and SourceStep.u_dot.")
+        if source_step.rho is None or source_step.rho_dot is None:
+            raise ValueError(
+                "PermeableFwhAnalogy requires SourceStep.rho and SourceStep.rho_dot "
+                "after reader defaults are applied."
+            )
+
+        u = self._source_vector(source_step.u, n_source)
+        u_dot = self._source_vector(source_step.u_dot, n_source)
+        rho = _source_row_from_size(source_step.rho, n_source)[0]
+        rho_dot = _source_row_from_size(source_step.rho_dot, n_source)[0]
+        p = _source_row_from_size(source_step.p, n_source)[0]
+        p_dot = _source_row_from_size(source_step.p_dot, n_source)[0]
+
+        normal_hat = _unit_normals(source_normals)
+        u_n = np.einsum("sj,sj->s", u, normal_hat)
+        u_n_dot = np.einsum("sj,sj->s", u_dot, normal_hat)
+
+        # Pressure and momentum flux through the surface
+        loading = p[:, None] * normal_hat + rho[:, None] * u * u_n[:, None]
+        loading_dot = (
+            p_dot[:, None] * normal_hat
+            + rho_dot[:, None] * u * u_n[:, None]
+            + rho[:, None] * (u_dot * u_n[:, None] + u * u_n_dot[:, None])
+        )
+
+        # Rate of the mass flux through the surface
+        thickness_source = rho_dot * u_n + rho * u_n_dot
+        return loading, loading_dot, thickness_source
+
+    def _get_or_compute_permeable_fwh_step_state(
+        self,
+        deposit_map: StationaryPermeableFwhDepositMap,
+        source_geometry: SourceGeometry,
+        source_step: SourceStep,
+    ):
+        key = self._retained_key(deposit_map, "permeable-FWH deposit map")
+        cached = self._permeable_fwh_step_state_cache.get(key)
+        if cached is not None and np.isclose(
+            cached.time,
+            float(source_step.time),
+            rtol=1.0e-12,
+            atol=1.0e-14,
+        ):
+            with _profile_section(self, "permeable_fwh.reuse_step_state"):
+                return cached
+
+        state = self._compute_permeable_fwh_step_state(
+            deposit_map,
+            source_geometry,
+            source_step,
+        )
+        self._permeable_fwh_step_state_cache[key] = state
+        return state
+
+    def _compute_permeable_fwh_step_state(
+        self,
+        deposit_map: StationaryPermeableFwhDepositMap,
+        source_geometry: SourceGeometry,
+        source_step: SourceStep,
+    ):
+        with _profile_section(self, "permeable_fwh.compute_step_state"):
+            loading, loading_dot, thickness_source = self._source_terms(
+                source_normals=source_geometry.normals,
+                n_source=source_geometry.points.shape[0],
+                source_step=source_step,
+            )
+            source_indices = deposit_map.source_index_sorted
+            loading_sorted = np.sum(
+                loading_dot[source_indices] * deposit_map.loading_rate_coeff_sorted
+                + loading[source_indices] * deposit_map.loading_coeff_sorted,
+                axis=1,
+            )
+            thickness_sorted = (
+                thickness_source[source_indices] * deposit_map.thickness_coeff_sorted
+            )
+
+        return PermeableFwhStepState(
+            time=float(source_step.time),
+            loading_sorted=loading_sorted,
+            thickness_sorted=thickness_sorted,
+        )
+
+    def _get_stationary_deposit_map(
+        self,
+        *,
+        source_geometry: SourceGeometry,
+        receiver_points: Array,
+        observer_slice: slice,
+        geometry_model: Any,
+        temporal_scheme: Any,
+    ):
+        if temporal_scheme.dt_effective is None:
+            raise RuntimeError(
+                "Temporal scheme must be initialized before building the stationary permeable-FWH deposit map."
+            )
+        if temporal_scheme.tau.size < 1:
+            raise RuntimeError("Temporal scheme must contain the first source time.")
+
+        start = 0 if observer_slice.start is None else int(observer_slice.start)
+        stop = int(observer_slice.stop)
+        key = (
+            self._identity_key(source_geometry, "source_geometry"),
+            start,
+            stop,
+            _array_cache_fingerprint(receiver_points),
+            float(temporal_scheme.output_time_origin()),
+            float(temporal_scheme.dt_effective),
+            float(temporal_scheme.tau[0]),
+            self.sound_speed,
+            _geometry_propagation_cache_key(geometry_model),
+        )
+
+        cached = self._stationary_deposit_maps.get(key)
+        if cached is not None:
+            return cached
+
+        geom = geometry_model.compute_geometry_at_time(
+            source_geometry=source_geometry,
+            observer_points=receiver_points,
+            time=float(temporal_scheme.tau[0]),
+        )
+        r_mag = _safe_distance(geom.r_mag)
+        area = geom.source_area[None, :]
+
+        # Coefficients of the loading vector, its rate and the thickness source
+        loading_coeff = geom.r_hat * area[:, :, None] / (r_mag[:, :, None] ** 2)
+        loading_rate_coeff = (
+            geom.r_hat * area[:, :, None] / (self.sound_speed * r_mag[:, :, None])
+        )
+        thickness_coeff = area / r_mag
+
+        dt = float(temporal_scheme.dt_effective)
+        origin = float(temporal_scheme.output_time_origin())
+        tau0 = float(temporal_scheme.tau[0])
+        eps_seconds = max(
+            float(temporal_scheme.absolute_tolerance),
+            abs(dt) * float(temporal_scheme.relative_tolerance),
+        )
+
+        delay = r_mag / self.sound_speed
+        t0 = tau0 + delay
+        base_index = np.ceil((t0 - origin - eps_seconds) / dt).astype(np.int64)
+        end_index = np.floor((t0 + dt - origin - eps_seconds) / dt).astype(
+            np.int64
+        )
+        valid = np.isfinite(t0) & (end_index >= base_index)
+
+        n_observers = int(receiver_points.shape[0])
+        n_source = int(source_geometry.points.shape[0])
+
+        valid_idx = np.flatnonzero(valid.ravel())
+        if valid_idx.size == 0:
+            deposit_map = StationaryPermeableFwhDepositMap(
+                source_index_sorted=np.empty(0, dtype=np.int64),
+                weight_sorted=np.empty(0, dtype=float),
+                loading_coeff_sorted=np.empty((0, 3), dtype=float),
+                loading_rate_coeff_sorted=np.empty((0, 3), dtype=float),
+                thickness_coeff_sorted=np.empty(0, dtype=float),
+                reduce_starts=np.empty(0, dtype=np.int64),
+                unique_base_index=np.empty(0, dtype=np.int64),
+                unique_receiver_index=np.empty(0, dtype=np.int64),
+                base_group_starts=np.array([0], dtype=np.int64),
+            )
+            self._stationary_deposit_maps[key] = deposit_map
+            self._retain_build_once(deposit_map)
+            return deposit_map
+
+        base_flat = base_index.ravel()[valid_idx]
+        receiver_flat = valid_idx // n_source
+        source_flat = valid_idx % n_source
+        t0_flat = t0.ravel()[valid_idx]
+        target_time = origin + base_flat.astype(float) * dt
+        weight_flat = np.clip((target_time - t0_flat) / dt, 0.0, 1.0)
+        loading_coeff_flat = loading_coeff.reshape(-1, 3)[valid_idx]
+        loading_rate_coeff_flat = loading_rate_coeff.reshape(-1, 3)[valid_idx]
+        thickness_coeff_flat = thickness_coeff.ravel()[valid_idx]
+
+        combined_key = base_flat * n_observers + receiver_flat
+        order = np.argsort(combined_key, kind="mergesort")
+        combined_sorted = combined_key[order]
+
+        source_sorted = source_flat[order]
+        weight_sorted = weight_flat[order]
+        loading_coeff_sorted = loading_coeff_flat[order]
+        loading_rate_coeff_sorted = loading_rate_coeff_flat[order]
+        thickness_coeff_sorted = thickness_coeff_flat[order]
+
+        group_start_mask = np.empty(combined_sorted.size, dtype=bool)
+        group_start_mask[0] = True
+        group_start_mask[1:] = combined_sorted[1:] != combined_sorted[:-1]
+        reduce_starts = np.flatnonzero(group_start_mask).astype(np.int64)
+        unique_keys = combined_sorted[reduce_starts]
+        unique_base_by_group = (unique_keys // n_observers).astype(np.int64)
+        unique_receiver_index = (unique_keys % n_observers).astype(np.int64)
+
+        base_start_mask = np.empty(unique_base_by_group.size, dtype=bool)
+        base_start_mask[0] = True
+        base_start_mask[1:] = unique_base_by_group[1:] != unique_base_by_group[:-1]
+        base_group_starts = np.flatnonzero(base_start_mask).astype(np.int64)
+        unique_base_index = unique_base_by_group[base_group_starts]
+        base_group_starts = np.concatenate(
+            [base_group_starts, np.array([unique_base_by_group.size], dtype=np.int64)]
+        )
+
+        deposit_map = StationaryPermeableFwhDepositMap(
+            source_index_sorted=source_sorted,
+            weight_sorted=weight_sorted,
+            loading_coeff_sorted=loading_coeff_sorted,
+            loading_rate_coeff_sorted=loading_rate_coeff_sorted,
+            thickness_coeff_sorted=thickness_coeff_sorted,
+            reduce_starts=reduce_starts,
+            unique_base_index=unique_base_index,
+            unique_receiver_index=unique_receiver_index,
+            base_group_starts=base_group_starts,
+        )
+        self._stationary_deposit_maps[key] = deposit_map
+        self._retain_build_once(deposit_map)
+        return deposit_map
+
+    @staticmethod
+    def _source_pair_index(step_pair: SourceStepPair, temporal_scheme: Any):
+        if temporal_scheme.dt_effective is None:
+            raise RuntimeError("Temporal scheme has not been initialized with dt.")
+        if temporal_scheme.tau.size < 1:
+            raise RuntimeError("Temporal scheme does not contain the first source time.")
+
+        raw_index = (float(step_pair.previous.time) - float(temporal_scheme.tau[0])) / float(
+            temporal_scheme.dt_effective
+        )
+        pair_index = int(round(raw_index))
+        if not np.isclose(
+            raw_index,
+            pair_index,
+            rtol=temporal_scheme.relative_tolerance,
+            atol=temporal_scheme.absolute_tolerance,
+        ):
+            raise ValueError(
+                f"Could not map source time {step_pair.previous.time:.16e} to a fixed-dt pair index."
+            )
+        return pair_index
+
+    @staticmethod
+    def _source_vector(values: Array, n_source: int):
+        values = np.asarray(values, dtype=float)
+        expected_shape = (int(n_source), 3)
+        if values.shape != expected_shape:
+            raise ValueError(f"source array must have shape {expected_shape}, got {values.shape}.")
+        return values
 
 
 @dataclass

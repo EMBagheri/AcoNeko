@@ -233,6 +233,17 @@ class SourceGeometry:
 class SourceStep:
     """
     Source data of one timestep on this rank.
+
+    Parameters
+    ----------
+    time, dt : float
+        Time and timestep of the source step.
+    p, p_dot : ndarray
+        Pressure and its time derivative, shape (n_local,).
+    u, u_dot : ndarray, optional
+        Velocity vectors and their time derivative, shape (n_local, 3).
+    rho, rho_dot : ndarray, optional
+        Density and its time derivative, shape (n_local,).
     """
 
     step_index: int
@@ -243,6 +254,10 @@ class SourceStep:
     p_dot: Array
     source_slice: slice
     metadata: dict[str, Any] | None = None
+    u: Array | None = None
+    u_dot: Array | None = None
+    rho: Array | None = None
+    rho_dot: Array | None = None
 
 
 @dataclass

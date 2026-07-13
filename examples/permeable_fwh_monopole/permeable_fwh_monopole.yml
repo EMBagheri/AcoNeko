@@ -1,0 +1,25 @@
+simulation:
+  run_mode: offline
+
+# Setup for permeable FW-H on a sphere around a monopole
+source:
+  mode: hdf5_batch
+  hdf5:
+    source_file: permeable_monopole_source.h5 # p, p_dot, u, u_dot on the sphere
+
+acoustic_parameters:
+  sound_speed: 343.0
+  density: 1.2 # for a file without rho, default is 1
+
+acoustic_analogy:
+  model: fwh_permeable
+
+receiver:
+  type: point
+  point:
+    receiver_coords:
+      - [2.0, 0.0, 0.0]
+
+output:
+  format: npz
+  output_file: permeable_monopole_signal.npz

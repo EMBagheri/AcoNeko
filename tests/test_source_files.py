@@ -44,6 +44,7 @@ def test_steps_are_selected_and_the_source_region_is_applied(tmp_path):
     np.testing.assert_allclose([step.time for step in steps], [0.1, 0.3, 0.5, 0.7])
     np.testing.assert_array_equal(steps[1].p, [13.0, 23.0])
     np.testing.assert_array_equal(steps[1].p_dot, [-13.0, -23.0])
+    assert steps[0].u is None
 
 
 @pytest.mark.parametrize(
@@ -86,3 +87,56 @@ def test_a_declared_pressure_reference_is_removed(tmp_path, capsys):
     np.testing.assert_allclose(
         load_signals(tmp_path / "gauge.npz")[1], load_signals(tmp_path / "clean.npz")[1], rtol=0.0, atol=1.0e-9,
     )
+
+
+def permeable_file(path, with_density=True, drop=None, dtype=np.float64):
+    times = np.arange(6) * 0.01
+    n = len(POINTS)
+    fields = {
+        "p": np.ones((6, n)), "p_dot": np.zeros((6, n)),
+        "u": np.full((6, n, 3), 0.1), "u_dot": np.zeros((6, n, 3)),
+    }
+    if with_density:
+        fields.update(rho=np.full((6, n), 1.3), rho_dot=np.zeros((6, n)))
+    source = write_source(path, POINTS, NORMALS, AREA, times, fields, dt=0.01)
+    with h5py.File(source, "r+") as h5:
+        if drop:
+            del h5[drop]
+        data = h5["timestep_1/p"][...]
+        del h5["timestep_1/p"]
+        h5["timestep_1"].create_dataset("p", data=data.astype(dtype))
+    return source
+
+
+def read_permeable(tmp_path, source):
+    config = solver_config(source, tmp_path / "out.npz", model="fwh_permeable")
+    config["acoustic_parameters"]["density"] = 1.2
+    return read_all(tmp_path, config)
+
+
+def test_permeable_files_carry_velocity_and_an_optional_density_pair(tmp_path):
+    _, steps = read_permeable(tmp_path, permeable_file(tmp_path / "with.h5", dtype=np.float32))
+    assert steps[0].p.dtype == np.float64
+    np.testing.assert_array_equal(steps[0].u, 0.1)
+    np.testing.assert_array_equal(steps[0].rho, 1.3)
+
+    _, steps = read_permeable(tmp_path, permeable_file(tmp_path / "without.h5", with_density=False))
+    np.testing.assert_array_equal(steps[0].rho, 1.2)
+    np.testing.assert_array_equal(steps[0].rho_dot, 0.0)
+
+
+@pytest.mark.parametrize(
+    "drop, message",
+    [("timestep_2/u_dot", "u_dot"), ("timestep_1/rho_dot", "rho_dot")],
+)
+def test_incomplete_permeable_files_are_refused(tmp_path, drop, message):
+    with pytest.raises((KeyError, ValueError), match=message):
+        read_permeable(tmp_path, permeable_file(tmp_path / "input.h5", drop=drop))
+
+
+def test_permeable_files_need_the_step_size(tmp_path):
+    source = permeable_file(tmp_path / "input.h5")
+    with h5py.File(source, "r+") as h5:
+        del h5["timestep_3"].attrs["DT"]
+    with pytest.raises((KeyError, ValueError), match="DT"):
+        read_permeable(tmp_path, source)

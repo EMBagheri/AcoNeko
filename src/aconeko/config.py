@@ -304,7 +304,7 @@ class ConfigLoader:
     def _parse_acoustic_analogy(self, raw: dict[str, Any]):
         _reject_unknown_keys(raw, {"model"}, "acoustic_analogy")
         model = str(raw.get("model", "curle")).lower()
-        _ensure_choice("acoustic_analogy.model", model, {"curle", "fwh"})
+        _ensure_choice("acoustic_analogy.model", model, {"curle", "fwh", "fwh_permeable"})
         return AcousticAnalogyConfig(model=model)
 
     def _parse_rotating_frame(self, raw: dict[str, Any]):
@@ -610,11 +610,29 @@ class ConfigLoader:
             raise ConfigError("acoustic_analogy.model='curle' requires rotating_frame.enabled=false.")
         if config.acoustic_analogy.model == "fwh" and not config.rotating_frame.enabled:
             raise ConfigError("acoustic_analogy.model='fwh' requires rotating_frame.enabled=true.")
+        if config.acoustic_analogy.model == "fwh_permeable" and config.rotating_frame.enabled:
+            raise ConfigError("acoustic_analogy.model='fwh_permeable' requires rotating_frame.enabled=false.")
 
         # Sound speed, scales and density must be positive and finite
         sound_speed = float(config.acoustic_parameters.sound_speed)
         if sound_speed <= 0.0:
             raise ConfigError("acoustic_parameters.sound_speed must be positive.")
+        if config.acoustic_analogy.model == "fwh_permeable":
+            if not np.isfinite(sound_speed):
+                raise ConfigError("acoustic_parameters.sound_speed must be finite.")
+            for name in ("length_scale", "velocity_scale", "density_scale", "density"):
+                if float(getattr(config.acoustic_parameters, name)) <= 0.0:
+                    raise ConfigError(
+                        f"acoustic_parameters.{name} must be positive for "
+                        "acoustic_analogy.model='fwh_permeable'."
+                    )
+            for name in ("length_scale", "velocity_scale", "density_scale", "density"):
+                if not np.isfinite(float(getattr(config.acoustic_parameters, name))):
+                    raise ConfigError(
+                        f"acoustic_parameters.{name} must be finite for "
+                        "acoustic_analogy.model='fwh_permeable'."
+                    )
+
         if not np.isfinite(sound_speed):
             raise ConfigError("acoustic_parameters.sound_speed must be finite.")
         for name in ("length_scale", "velocity_scale", "density_scale", "density"):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .acoustic_analogy import CurleAnalogy, FwhAnalogy
+from .acoustic_analogy import CurleAnalogy, FwhAnalogy, PermeableFwhAnalogy
 from .data import AconekoConfig
 from .geometry import RotatingReferenceFrameGeometryModel, StationaryGeometryModel
 from .mpi_utils import MpiContext
@@ -84,6 +84,8 @@ class AcousticPipelineFactory:
             return CurleAnalogy(config)
         if config.acoustic_analogy.model == "fwh":
             return FwhAnalogy(config)
+        if config.acoustic_analogy.model == "fwh_permeable":
+            return PermeableFwhAnalogy(config)
         raise ValueError(f"Unsupported acoustic model: {config.acoustic_analogy.model}")
 
     def create_writer(self, config: AconekoConfig, mpi_context: MpiContext):

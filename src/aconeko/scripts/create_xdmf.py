@@ -171,7 +171,7 @@ def write_source_grid(out, h5: h5py.File, h5_name: str, step: int | None = None)
     # Attributes for timestep data
     if step is not None:
         group = h5[f"timestep_{step}"]
-        for name in ("p", "p_dot"):
+        for name in ("p", "p_dot", "u", "u_dot", "rho", "rho_dot"):
             if name in group:
                 dataset = group[name]
                 write_attribute(out, h5_name, name, f"/timestep_{step}/{name}", dataset.shape, "Node", precision(dataset))
