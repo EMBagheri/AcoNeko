@@ -6,8 +6,12 @@ import uuid
 
 import numpy as np
 
+from aconeko.scripts.permeable_stream_source import (
+    DEFAULT_DT, DEFAULT_Q0, DEFAULT_RHO0, DEFAULT_SOUND_SPEED,
+    analytic_monopole_fields, build_surface_geometry, load_surface_spec, monopole_center,
+)
 from helpers import (
-    load_signals, python_module, require_adios2, run_pair, run_solver,
+    load_signals, mpiexec, python_module, require_adios2, run_pair, run_solver,
     solver_config, write_config, write_source,
 )
 
@@ -63,6 +67,64 @@ def test_curle_stream_gives_the_offline_result(tmp_path):
     )
     assert "received final ADIOS2 stream marker" in log
     compare(tmp_path / "online.npz", tmp_path / "offline.npz")
+
+
+SPHERE = {"sphere": {"surface_id": 0, "center": [0.0, 0.0, 0.0], "radius": 0.25, "n_points": 64}}
+STEPS = 120
+
+
+def permeable_offline(tmp_path):
+    """
+    Writes p, p_dot, u and u_dot of the mock monopole on the sphere to a source file and runs it offline.
+    """
+
+    geometry = build_surface_geometry(load_surface_spec(SPHERE))
+    times = -0.005 + np.arange(STEPS) * DEFAULT_DT
+    fields = [
+        analytic_monopole_fields(
+            geometry.points, monopole_center(geometry), t, frequency=100.0, q0=DEFAULT_Q0,
+            rho0=DEFAULT_RHO0, sound_speed=DEFAULT_SOUND_SPEED, density_mode="none",
+        )
+        for t in times
+    ]
+    source = write_source(
+        tmp_path / "input.h5", geometry.points, geometry.normals, geometry.area, times,
+        {name: np.array([getattr(f, name) for f in fields]) for name in ("p", "p_dot", "u", "u_dot")},
+        dt=DEFAULT_DT,
+    )
+    config = solver_config(source, tmp_path / "offline.npz", receivers=[(2.0, 0.0, 0.0), (0.0, 0.0, 3.0)], model="fwh_permeable")
+    config["acoustic_parameters"]["density"] = DEFAULT_RHO0
+    run_solver(config, tmp_path, "offline")
+    return config
+
+
+def producer(stream):
+    import json
+
+    return python_module(
+        "aconeko.scripts.permeable_stream_source", "--surfaces", json.dumps(SPHERE),
+        "--stream-name", stream, "--io-name", f"{stream}_io", "--steps", STEPS,
+    )
+
+
+def test_permeable_stream_gives_the_offline_result(tmp_path):
+    require_adios2()
+    config = permeable_offline(tmp_path)
+    online_config, stream = online(config, "permeable")
+    online_config["output"]["output_file"] = str(tmp_path / "online.npz")
+    path = write_config(online_config, tmp_path / "online.yml")
+    run_pair(python_module("aconeko.run_aconeko", path), producer(stream), tmp_path)
+    compare(tmp_path / "online.npz", tmp_path / "offline.npz")
+
+
+def test_two_solver_ranks_read_the_stream_like_one(tmp_path):
+    require_adios2()
+    config = permeable_offline(tmp_path)
+    online_config, stream = online(config, "two_ranks")
+    online_config["output"]["output_file"] = str(tmp_path / "two_ranks.npz")
+    path = write_config(online_config, tmp_path / "two_ranks.yml")
+    run_pair(mpiexec(2) + python_module("aconeko.run_aconeko", path), producer(stream), tmp_path)
+    compare(tmp_path / "two_ranks.npz", tmp_path / "offline.npz")
 
 
 def test_the_three_sample_formula_keeps_the_phase_of_a_tone():
