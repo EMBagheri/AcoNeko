@@ -1,0 +1,18 @@
+{
+  "sphere": {
+    "surface_id": 0,
+    "center": [0.0, 0.0, 0.0],
+    "radius": 0.25,
+    "n_points": 32
+  },
+  "boxes": [
+    {
+      "surface_id": 1,
+      "min_corner": [-0.4, -0.4, -0.4],
+      "max_corner": [0.4, 0.4, 0.4],
+      "n_cells": [2, 2, 2],
+      "quadrature": "cell_centered_midpoint"
+    }
+  ]
+}
+

@@ -1,0 +1,28 @@
+simulation:
+  run_mode: online
+
+# Setup for permeable FW-H on a streamed sphere and box
+source:
+  mode: adios2_stream
+  adios2:
+    io_name: permeable_fwh_example_io
+    stream_name: PermeableFwhExample
+    open_timeout_secs: 60.0
+
+acoustic_parameters:
+  sound_speed: 343.0
+  density: 1.0 # for a stream without rho, default is 1
+
+acoustic_analogy:
+  model: fwh_permeable
+
+receiver:
+  type: point
+  point:
+    receiver_coords:
+      - [1.5, 0.0, 0.0]
+      - [0.0, 1.5, 0.0]
+
+output:
+  format: npz
+  output_file: permeable_stream.npz # one file per surface, permeable_stream_surface_0.npz and _1.npz
