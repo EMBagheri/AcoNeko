@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sys
 
@@ -28,6 +29,174 @@ except Exception:
 
 
 Array = np.ndarray
+
+_HDF5_SURFACE_SCHEMA_ATTRIBUTE = "aconeko_surface_schema"
+_HDF5_SURFACE_SCHEMA_NAME = "aconeko.permeable_surface_set"
+_HDF5_SURFACE_SCHEMA_VERSION = 1
+
+
+def encode_hdf5_surface_set(surface_set: SurfaceSet) -> str:
+
+    if not isinstance(surface_set, SurfaceSet):
+        raise TypeError("surface_set must be a SurfaceSet")
+    surfaces: list[dict[str, object]] = []
+    for surface in surface_set.surfaces:
+        if surface.surface_type == "sphere":
+            surfaces.append(
+                {
+                    "surface_id": surface.surface_id,
+                    "surface_type": "sphere",
+                    "center": list(surface.center),
+                    "radius": surface.radius,
+                    "n_points": surface.n_points,
+                }
+            )
+        else:
+            surfaces.append(
+                {
+                    "surface_id": surface.surface_id,
+                    "surface_type": "box",
+                    "min_corner": list(surface.min_corner),
+                    "max_corner": list(surface.max_corner),
+                    "n_cells": list(surface.n_cells),
+                }
+            )
+    payload = {
+        "schema": _HDF5_SURFACE_SCHEMA_NAME,
+        "version": _HDF5_SURFACE_SCHEMA_VERSION,
+        "surface_offsets": list(surface_set.surface_offsets),
+        "surfaces": surfaces,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def decode_hdf5_surface_set(value: object) -> SurfaceSet:
+
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("HDF5 permeable surface metadata must be UTF-8 JSON.") from exc
+    if not isinstance(value, str):
+        raise ValueError("HDF5 permeable surface metadata must be a JSON string.")
+    try:
+        payload = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError("HDF5 permeable surface metadata is not valid JSON.") from exc
+    if not isinstance(payload, dict) or set(payload) != {
+        "schema",
+        "version",
+        "surface_offsets",
+        "surfaces",
+    }:
+        raise ValueError(
+            "HDF5 permeable surface metadata must contain exactly schema, "
+            "version, surface_offsets, and surfaces."
+        )
+    if payload["schema"] != _HDF5_SURFACE_SCHEMA_NAME:
+        raise ValueError(
+            "Unsupported HDF5 permeable surface schema "
+            f"'{payload['schema']}'."
+        )
+    if payload["version"] != _HDF5_SURFACE_SCHEMA_VERSION:
+        raise ValueError(
+            "Unsupported HDF5 permeable surface schema version "
+            f"'{payload['version']}'."
+        )
+    raw_surfaces = payload["surfaces"]
+    if not isinstance(raw_surfaces, list):
+        raise ValueError("HDF5 permeable surface metadata 'surfaces' must be a list.")
+    surfaces: list[SurfaceMetadata] = []
+    for index, raw in enumerate(raw_surfaces):
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"HDF5 permeable surface metadata entry {index} must be an object."
+            )
+        surface_type = raw.get("surface_type")
+        if surface_type == "sphere":
+            expected = {
+                "surface_id",
+                "surface_type",
+                "center",
+                "radius",
+                "n_points",
+            }
+            if set(raw) != expected:
+                raise ValueError(
+                    f"HDF5 sphere surface metadata entry {index} has unknown or "
+                    "missing fields."
+                )
+            surfaces.append(
+                SurfaceMetadata(
+                    surface_id=raw["surface_id"],
+                    surface_type="sphere",
+                    center=raw["center"],
+                    radius=raw["radius"],
+                    n_points=raw["n_points"],
+                )
+            )
+        elif surface_type == "box":
+            expected = {
+                "surface_id",
+                "surface_type",
+                "min_corner",
+                "max_corner",
+                "n_cells",
+            }
+            if set(raw) != expected:
+                raise ValueError(
+                    f"HDF5 box surface metadata entry {index} has unknown or "
+                    "missing fields."
+                )
+            surfaces.append(
+                SurfaceMetadata(
+                    surface_id=raw["surface_id"],
+                    surface_type="box",
+                    min_corner=raw["min_corner"],
+                    max_corner=raw["max_corner"],
+                    n_cells=raw["n_cells"],
+                )
+            )
+        else:
+            raise ValueError(
+                f"HDF5 permeable surface metadata entry {index} has unsupported "
+                f"surface_type '{surface_type}'."
+            )
+    return SurfaceSet(
+        surfaces=tuple(surfaces),
+        surface_offsets=payload["surface_offsets"],
+    )
+
+
+def write_hdf5_surface_set(group: h5py.Group, surface_set: SurfaceSet) -> None:
+
+    group.attrs[_HDF5_SURFACE_SCHEMA_ATTRIBUTE] = encode_hdf5_surface_set(surface_set)
+
+
+def read_hdf5_surface_set(group: h5py.Group) -> SurfaceSet | None:
+
+    if _HDF5_SURFACE_SCHEMA_ATTRIBUTE not in group.attrs:
+        return None
+    return decode_hdf5_surface_set(group.attrs[_HDF5_SURFACE_SCHEMA_ATTRIBUTE])
+
+
+def surface_ids_for_layout(surface_set: SurfaceSet, layout: SourceLayout) -> Array:
+    """
+    Returns the ID of the surface that each local source point belongs to.
+    """
+
+    if surface_set.global_size != int(layout.global_size):
+        raise ValueError(
+            "HDF5 permeable surface metadata global size does not match the "
+            f"source layout: {surface_set.global_size} != {int(layout.global_size)}."
+        )
+    indices = np.arange(layout.local_start, layout.local_stop, dtype=np.int64)
+    offsets = np.asarray(surface_set.surface_offsets, dtype=np.int64)
+    positions = np.searchsorted(offsets[1:], indices, side="right")
+    ids = np.asarray(
+        [surface.surface_id for surface in surface_set.surfaces], dtype=np.int32
+    )
+    return np.ascontiguousarray(ids[positions], dtype=np.int32)
 
 
 @dataclass(frozen=True)
@@ -157,6 +326,12 @@ class Hdf5BatchSourceReader(SourceReader):
         area = np.asarray(file["static/area"][source_slice], dtype=float)
 
         _validate_static_arrays(points, normals, area, "HDF5 static source slice")
+        surface_set = None
+        surface_ids = None
+        if self._uses_permeable_contract():
+            surface_set = read_hdf5_surface_set(file["static"])
+            if surface_set is not None:
+                surface_ids = surface_ids_for_layout(surface_set, layout)
         mask = self._apply_source_region(points)
         self._local_region_mask = mask
 
@@ -166,6 +341,8 @@ class Hdf5BatchSourceReader(SourceReader):
             area=area[mask],
             global_size=layout.global_size,
             source_slice=source_slice,
+            surface_set=surface_set,
+            surface_ids=None if surface_ids is None else surface_ids[mask],
         )
 
     def iter_step_handles(self):
@@ -621,6 +798,7 @@ class Adios2StreamSourceReader(SourceReader):
         self._density_definition_present: bool | None = None
         self._density_step_presence: bool | None = None
         self._permeable_variables_validated = False
+        self._detected_stream_contract: str | None = None
 
     def open(self):
         if adios2 is None:  
@@ -628,6 +806,8 @@ class Adios2StreamSourceReader(SourceReader):
                 "adios2.bindings is not available. Install ADIOS2 Python bindings "
                 "to use source.mode='adios2_stream'."
             )
+
+        self._detected_stream_contract = None
 
         use_comm = self.comm is not None and self.comm.Get_size() > 1
         self.ad = adios2.ADIOS(self.comm) if use_comm else adios2.ADIOS()
@@ -670,6 +850,57 @@ class Adios2StreamSourceReader(SourceReader):
         self._density_definition_present = None
         self._density_step_presence = None
         self._permeable_variables_validated = False
+        self._detected_stream_contract = None
+
+    def detect_stream_contract(self):
+        """
+        Finds from the attributes of the stream whether it holds a permeable FW-H or a Curle source.
+        """
+
+        self._require_engine()
+        if self._detected_stream_contract is not None:
+            return self._detected_stream_contract
+
+        available_attributes = getattr(self.io, "AvailableAttributes", None)
+        if callable(available_attributes):
+            try:
+                available = available_attributes()
+            except Exception:
+                available = None
+            if available is not None and "contract_name" not in available:
+                self._detected_stream_contract = "curle"
+                return self._detected_stream_contract
+
+        inquire = getattr(self.io, "InquireAttribute", None)
+        attribute = None if inquire is None else inquire("contract_name")
+        if attribute is None:
+            self._detected_stream_contract = "curle"
+            return self._detected_stream_contract
+        try:
+            if not bool(attribute):
+                self._detected_stream_contract = "curle"
+                return self._detected_stream_contract
+        except Exception:
+            pass
+
+        contract_name = self._read_string_attribute("contract_name")
+        if contract_name != "aconeko.permeable_fwh":
+            raise ValueError(
+                "Unsupported ADIOS2 attribute 'contract_name': "
+                f"'{contract_name}'. Expected 'aconeko.permeable_fwh'."
+            )
+        self._detected_stream_contract = "fwh_permeable"
+        return self._detected_stream_contract
+
+    def permeable_density_is_explicit(self):
+
+        if self.detect_stream_contract() != "fwh_permeable":
+            return False
+        if self._density_step_presence is None:
+            raise RuntimeError(
+                "Read a permeable dynamic step before querying density presence."
+            )
+        return bool(self._density_step_presence)
 
     def get_global_source_size(self):
 
@@ -926,6 +1157,8 @@ class Adios2StreamSourceReader(SourceReader):
 
     def _uses_permeable_contract(self):
         model = self.config.acoustic_analogy.model
+        if model == "auto":
+            return self.detect_stream_contract() == "fwh_permeable"
         return model == "fwh_permeable"
 
     def _permeable_density_presence(self, available: set[str]):

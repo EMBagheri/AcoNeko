@@ -353,16 +353,38 @@ class AcousticStreamingProcessor:
         time_values: Array,
         time_complete: tuple[float, float] | Array | None = None,
     ):
+        surface_partitions = self._stream_surface_partitions(
+            source_layout=source_layout,
+            source_geometry=source_geometry,
+        )
         writer_active = self._should_open_writer()
+        surface_writers = self._surface_writers(
+            surface_partitions,
+            writer_active=writer_active,
+        )
+        opened_writers: list[object] = []
         if writer_active:
-            with self.profiler.section("writer.open"):
-                self.writer.open(
-                    receivers,
-                    time_values=time_values,
-                    time_complete=time_complete,
+            try:
+                for partition in surface_partitions:
+                    writer = surface_writers[partition.surface_id]
+                    with self.profiler.section("writer.open"):
+                        writer.open(
+                            receivers,
+                            time_values=time_values,
+                            time_complete=time_complete,
+                        )
+                    opened_writers.append(writer)
+            except BaseException:
+                self._finish_writers_atomically(
+                    opened_writers, success=False
                 )
+                raise
 
-        pending: dict[PendingKey, AcousticBlock] = {}
+        pending_by_surface: dict[
+            int | None, dict[PendingKey, AcousticBlock]
+        ] = {
+            partition.surface_id: {} for partition in surface_partitions
+        }
         next_flush_index = 0
         total_pairs = len(handles) - 1
         writer_success = False
@@ -375,61 +397,82 @@ class AcousticStreamingProcessor:
                 with self.profiler.section("temporal_scheme.validate_step_pair"):
                     self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
 
-                self._deposit_step_pair(
-                    pending=pending,
-                    source_geometry=source_geometry,
-                    receivers=receivers,
-                    step_pair=SourceStepPair(
-                        previous=previous_step,
-                        current=current_step,
-                    ),
-                    output_index_min=next_flush_index,
-                    output_index_max=None,
-                )
+                for partition in surface_partitions:
+                    surface_id = partition.surface_id
+                    self._deposit_step_pair(
+                        pending=pending_by_surface[surface_id],
+                        source_geometry=partition.geometry,
+                        receivers=receivers,
+                        step_pair=SourceStepPair(
+                            previous=self._surface_step(
+                                previous_step, partition
+                            ),
+                            current=self._surface_step(
+                                current_step, partition
+                            ),
+                        ),
+                        output_index_min=next_flush_index,
+                        output_index_max=None,
+                    )
 
                 with self.profiler.section("temporal_scheme.ready_output_index_stop"):
                     ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
                 ready_stop = max(next_flush_index, ready_stop_candidate)
                 flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
                 if flush_stop > next_flush_index:
-                    self._flush_deposited_indices(
-                        pending=pending,
-                        receivers=receivers,
-                        time_indices=range(
-                            next_flush_index, flush_stop
-                        ),
-                        writer_active=writer_active,
-                        writer=self.writer,
-                    )
+                    for partition in surface_partitions:
+                        surface_id = partition.surface_id
+                        self._flush_deposited_indices(
+                            pending=pending_by_surface[surface_id],
+                            receivers=receivers,
+                            time_indices=range(
+                                next_flush_index, flush_stop
+                            ),
+                            writer_active=writer_active,
+                            writer=surface_writers[surface_id],
+                        )
                     next_flush_index = flush_stop
 
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
 
             common_final_stop = max(next_flush_index, len(time_values))
-            if pending:
-                common_final_stop = max(
-                    common_final_stop,
-                    max(key[0] for key in pending) + 1,
-                )
+            for pending in pending_by_surface.values():
+                if pending:
+                    common_final_stop = max(
+                        common_final_stop,
+                        max(key[0] for key in pending) + 1,
+                    )
             if self.mpi_context.is_mpi:
                 common_final_stop = int(
                     max(self.mpi_context.allgather(common_final_stop))
                 )
 
-            self._flush_remaining_deposited_indices(
-                pending=pending,
-                receivers=receivers,
-                next_flush_index=next_flush_index,
-                writer_active=writer_active,
-                minimum_stop=common_final_stop,
-                writer=self.writer,
-            )
+            surface_final_stops = []
+            for partition in surface_partitions:
+                surface_id = partition.surface_id
+                surface_final_stops.append(
+                    self._flush_remaining_deposited_indices(
+                        pending=pending_by_surface[surface_id],
+                        receivers=receivers,
+                        next_flush_index=next_flush_index,
+                        writer_active=writer_active,
+                        minimum_stop=common_final_stop,
+                        writer=surface_writers[surface_id],
+                    )
+                )
+            if len(set(surface_final_stops)) > 1:
+                raise RuntimeError(
+                    "Per-surface HDF5 replay produced inconsistent output "
+                    f"windows: {surface_final_stops}."
+                )
             writer_success = True
         finally:
-            if writer_active:
+            if opened_writers:
                 with self.profiler.section("writer.close"):
-                    self._finish_writer(self.writer, success=writer_success)
+                    self._finish_writers_atomically(
+                        opened_writers, success=writer_success
+                    )
 
 
     def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):

@@ -4,6 +4,7 @@ Checks that a source streamed over ADIOS2/SST gives the result of the offline ru
 
 import uuid
 
+import h5py
 import numpy as np
 
 from aconeko.scripts.permeable_stream_source import (
@@ -125,6 +126,41 @@ def test_two_solver_ranks_read_the_stream_like_one(tmp_path):
     path = write_config(online_config, tmp_path / "two_ranks.yml")
     run_pair(mpiexec(2) + python_module("aconeko.run_aconeko", path), producer(stream), tmp_path)
     compare(tmp_path / "two_ranks.npz", tmp_path / "offline.npz")
+
+
+def test_a_dump_of_a_stream_written_every_second_step_replays_like_in_situ(tmp_path):
+    require_adios2()
+    times = np.arange(40) * 1.0e-3
+    w = 2.0 * np.pi * 60.0
+    phase = np.linspace(0.0, 3.0, 8)
+    source = write_source(
+        tmp_path / "input.h5", np.column_stack((0.1 * phase, np.sin(phase), np.cos(phase))), [[1.0, 0.0, 0.0]] * 8,
+        np.full(8, 0.5), times,
+        {"p": np.sin(w * times[:, None] + phase), "p_dot": w * np.cos(w * times[:, None] + phase)},
+        dt=1.0e-3,
+    )
+    with h5py.File(source, "a") as h5:
+        for index in range(len(times), 0, -1):
+            h5.move(f"timestep_{index}", f"timestep_{2 * index}")
+
+    receivers = [(3.0, 0.0, 0.0)]
+    online_config, stream = online(solver_config(source, tmp_path / "online.npz", receivers), "every_second")
+    run_pair(
+        python_module("aconeko.run_aconeko", write_config(online_config, tmp_path / "online.yml")),
+        python_module("aconeko.scripts.stream_source", source, "--stream-name", stream, "--io-name", f"{stream}_io"),
+        tmp_path,
+    )
+    stream = f"dump_{stream}"
+    run_pair(
+        python_module(
+            "aconeko.scripts.stream_hdf5_dump", "--stream-name", stream, "--io-name", f"{stream}_io",
+            "--output", tmp_path / "dump.h5", "--steps", len(times), "--no-xdmf",
+        ),
+        python_module("aconeko.scripts.stream_source", source, "--stream-name", stream, "--io-name", f"{stream}_io"),
+        tmp_path, stop_producer=True,
+    )
+    run_solver(solver_config(tmp_path / "dump.h5", tmp_path / "replay.npz", receivers), tmp_path, "replay")
+    compare(tmp_path / "replay.npz", tmp_path / "online.npz")
 
 
 def test_the_three_sample_formula_keeps_the_phase_of_a_tone():

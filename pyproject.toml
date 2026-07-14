@@ -56,6 +56,7 @@ plot_csv = "aconeko.scripts.plot_csv:main"
 concatenate_sources = "aconeko.scripts.concatenate_sources:main"
 aconeko-stream-source = "aconeko.scripts.stream_source:main"
 aconeko-permeable-stream-source = "aconeko.scripts.permeable_stream_source:main"
+aconeko-stream-hdf5-dump = "aconeko.scripts.stream_hdf5_dump:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
