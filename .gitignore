@@ -6,8 +6,10 @@ __pycache__/
 /dist/
 adapter/openfoam/*/Make/linux*/
 adapter/openfoam/*/lnInclude/
+examples/**/run/
 examples/**/*.h5
 examples/**/*.npz
 examples/**/*.wav
 examples/**/*.xdmf
 examples/**/*.sst
+examples/**/*.log

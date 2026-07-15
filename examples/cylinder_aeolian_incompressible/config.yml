@@ -1,0 +1,29 @@
+simulation:
+  run_mode: online
+
+# Setup for Curle's analogy on the wall pressure from pisoFoam
+source:
+  mode: adios2_stream
+  adios2:
+    io_name: cylinder_aeolian_curle_io # ioName of the function object in controlDict.record
+    stream_name: CylinderAeolianCurle # streamName of the function object
+    open_timeout_secs: 60.0
+
+acoustic_parameters:
+  sound_speed: 343.0
+  density: 1.2
+
+acoustic_analogy:
+  model: curle
+
+receiver:
+  type: point
+  point:
+    receiver_coords:
+      - [0.0, 5.0, 0.0] # 50 D above the cylinder axis
+
+output:
+  format: npz
+  output_file: cylinder_aeolian_curle.npz
+  update:
+    flush_interval_steps: 128

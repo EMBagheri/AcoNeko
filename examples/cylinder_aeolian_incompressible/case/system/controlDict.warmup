@@ -1,0 +1,24 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+application         pisoFoam;
+startFrom           startTime;
+startTime           0;
+stopAt              endTime;
+endTime             0.583100;
+deltaT              8.5e-5;
+adjustTimeStep      no;
+writeControl        timeStep;
+writeInterval       6860;
+purgeWrite          2;
+writeFormat         ascii;
+writePrecision      10;
+writeCompression    off;
+timeFormat          general;
+timePrecision       9;
+runTimeModifiable   false;

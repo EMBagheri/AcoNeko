@@ -1,0 +1,52 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+application         pisoFoam;
+startFrom           latestTime;
+stopAt              endTime;
+endTime             1.312060;
+deltaT              8.5e-5;
+adjustTimeStep      no;
+writeControl        timeStep;
+writeInterval       8576;
+purgeWrite          2;
+writeFormat         ascii;
+writePrecision      10;
+writeCompression    off;
+timeFormat          general;
+timePrecision       9;
+runTimeModifiable   false;
+
+functions
+{
+    cylinderCurleStream
+    {
+        type            adiosCurleWrite;
+        libs            ("libadiosCurleWrite.so");
+
+        executeControl  timeStep;
+        executeInterval 1;
+
+        patches         (cylinderWall);
+        field           p;
+        streamInterval  4;
+
+        ioName          cylinder_aeolian_curle_io;
+        streamName      CylinderAeolianCurle;
+        engine          SST;
+        adiosParameters
+        {
+            RendezvousReaderCount 1;
+            QueueLimit           1;
+            QueueFullPolicy      Block;
+        }
+
+        rhoRef                  1.2;
+        pressureIsKinematic     true;
+    }
+}
