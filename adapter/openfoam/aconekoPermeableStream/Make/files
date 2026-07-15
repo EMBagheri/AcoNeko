@@ -1,0 +1,5 @@
+surfaceGeometry.C
+permeableContract.C
+adios2PermeableWriter.C
+
+LIB = $(FOAM_USER_LIBBIN)/libaconekoPermeableStream

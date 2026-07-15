@@ -22,3 +22,5 @@ then
 fi
 
 wmake $targetType adiosCurleWrite
+wmake $targetType aconekoPermeableStream
+wmake $targetType adiosPermeableFwhWrite

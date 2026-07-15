@@ -1,0 +1,68 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+application         rhoPimpleFoam;
+startFrom           latestTime;
+stopAt              endTime;
+endTime             1.312060;
+deltaT              4e-6;
+adjustTimeStep      no;
+writeControl        timeStep;
+writeInterval       182240;
+purgeWrite          2;
+writeFormat         ascii;
+writePrecision      10;
+writeCompression    off;
+timeFormat          general;
+timePrecision       9;
+runTimeModifiable   false;
+
+functions
+{
+    cylinderPermeableFwhStream
+    {
+        type            adiosPermeableFwhWrite;
+        libs            (adiosPermeableFwhWrite);
+        errors          strict;
+
+        executeControl  timeStep;
+        executeInterval 1;
+        writeControl    timeStep;
+        writeInterval   85;
+
+        field           p;
+        velocityField   U;
+        densityField    rho;
+        interpolation   cellPoint;
+
+        densityMode             compressible;
+        rhoRef                  1.0;
+        pressureIsKinematic     false;
+        pressureReference       100842.0;
+
+        ioName          cylinder_aeolian_permeable_io;
+        streamName      CylinderAeolianPermeable;
+        engine          sst;
+        dryRun          false;
+
+        surfaces
+        {
+            boxes
+            (
+                {
+                    surfaceId  0;
+                    minCorner  (-0.30 -0.40 -0.05);
+                    maxCorner  ( 1.20  0.40  0.05);
+                    nCells     (48 20 1);
+                    openFaces  (zMin zMax);
+                    quadrature cellCenteredMidpoint;
+                }
+            );
+        }
+    }
+}

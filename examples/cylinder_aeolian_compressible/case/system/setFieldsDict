@@ -1,0 +1,24 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      setFieldsDict;
+}
+
+defaultFieldValues
+(
+    volVectorFieldValue U (17.15 0 0)
+);
+
+regions
+(
+    boxToCell
+    {
+        box (0.05 0 -0.06) (0.15 0.05 0.06);
+        fieldValues
+        (
+            volVectorFieldValue U (17.15 0.08575 0)
+        );
+    }
+);

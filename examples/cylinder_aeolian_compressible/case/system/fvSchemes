@@ -1,0 +1,50 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSchemes;
+}
+
+ddtSchemes
+{
+    default backward;
+}
+
+gradSchemes
+{
+    default Gauss linear;
+    grad(U) Gauss linear;
+    grad(p) Gauss linear;
+    grad(e) Gauss linear;
+}
+
+divSchemes
+{
+    default                                      none;
+    div(phi,U)                                   bounded Gauss linearUpwind grad(U);
+    div(phi,K)                                   bounded Gauss linear;
+    div(phi,e)                                   bounded Gauss linearUpwind grad(e);
+    div(phiv,p)                                  Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U)))))          Gauss linear;
+}
+
+laplacianSchemes
+{
+    default Gauss linear corrected;
+}
+
+interpolationSchemes
+{
+    default linear;
+}
+
+snGradSchemes
+{
+    default corrected;
+}
+
+wallDist
+{
+    method meshWave;
+}

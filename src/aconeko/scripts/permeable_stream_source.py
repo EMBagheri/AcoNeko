@@ -17,9 +17,14 @@ from typing import Any, Mapping
 import numpy as np
 
 
+# Stream contract aconeko.permeable_fwh, version 1.1 with open box faces
 CONTRACT_NAME = "aconeko.permeable_fwh"
 CONTRACT_VERSION = "1.0"
+OPEN_FACES_CONTRACT_VERSION = "1.1"
 INDEX_ORDER = "surface_id_ascending/surface_specific_v1"
+# Box faces x_min to z_max, bit i set for an open face i
+BOX_FACE_ORDER = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
+BOX_FACE_BITS = {face: 1 << index for index, face in enumerate(BOX_FACE_ORDER)}
 
 DEFAULT_FREQUENCY = 100.0
 DEFAULT_Q0 = 1.0 / 3000.0
@@ -75,6 +80,7 @@ class SurfaceDefinition:
     min_corner: tuple[float, float, float] | None = None
     max_corner: tuple[float, float, float] | None = None
     n_cells: tuple[int, int, int] | None = None
+    open_faces: tuple[str, ...] = ()
 
     @property
     def point_count(self) -> int:
@@ -94,7 +100,11 @@ class SurfaceDefinition:
             ("z_min", nx * ny),
             ("z_max", nx * ny),
         )
-        return sum(count for _, count in face_counts)
+        return sum(count for face, count in face_counts if face not in self.open_faces)
+
+    @property
+    def open_face_mask(self) -> int:
+        return sum(BOX_FACE_BITS[face] for face in self.open_faces)
 
 
 @dataclass(frozen=True)
@@ -183,6 +193,8 @@ def load_surface_spec(value: str | Path | Mapping[str, Any]) -> tuple[SurfaceDef
         missing = sorted(required - set(sphere))
         if missing:
             raise ValueError(f"surfaces.sphere is missing required key(s): {missing}")
+        if "open_faces" in sphere:
+            raise ValueError("sphere.open_faces is unsupported, spheres remain closed")
         unknown = sorted(set(sphere) - required)
         if unknown:
             raise ValueError(
@@ -230,7 +242,7 @@ def load_surface_spec(value: str | Path | Mapping[str, Any]) -> tuple[SurfaceDef
         if missing:
             raise ValueError(f"{label} is missing required key(s): {missing}")
         unknown = sorted(
-            set(box) - required - {"quadrature"}
+            set(box) - required - {"quadrature", "open_faces"}
         )
         if unknown:
             raise ValueError(f"{label} contains unknown key(s): {unknown}")
@@ -253,6 +265,19 @@ def load_surface_spec(value: str | Path | Mapping[str, Any]) -> tuple[SurfaceDef
             or any(not _is_integer(component) or int(component) < 1 for component in cells)
         ):
             raise ValueError(f"{label}.n_cells must contain exactly three positive integers")
+        open_faces = box.get("open_faces", [])
+        if (
+            not isinstance(open_faces, (list, tuple))
+            or any(not isinstance(face, str) for face in open_faces)
+            or len(set(open_faces)) != len(open_faces)
+            or any(face not in BOX_FACE_ORDER for face in open_faces)
+        ):
+            raise ValueError(
+                f"{label}.open_faces must contain unique names from "
+                "['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max']"
+            )
+        if len(open_faces) == len(BOX_FACE_ORDER):
+            raise ValueError(f"{label}.open_faces must keep at least one face")
         definitions.append(
             SurfaceDefinition(
                 surface_id=surface_id,
@@ -260,6 +285,9 @@ def load_surface_spec(value: str | Path | Mapping[str, Any]) -> tuple[SurfaceDef
                 min_corner=minimum,
                 max_corner=maximum,
                 n_cells=tuple(int(component) for component in cells),
+                open_faces=tuple(
+                    face for face in BOX_FACE_ORDER if face in open_faces
+                ),
             )
         )
 
@@ -399,7 +427,8 @@ def midpoint_box(
         ("z_max", 2, +1, 0, 1, nx, ny),
     )
     for face, axis, side, outer_axis, inner_axis, n_outer, n_inner in faces:
-        add_face(axis, side, outer_axis, inner_axis, n_outer, n_inner)
+        if face not in definition.open_faces:
+            add_face(axis, side, outer_axis, inner_axis, n_outer, n_inner)
     if offset != count:
         raise AssertionError("midpoint box point-count construction failed")
 
@@ -412,7 +441,11 @@ def midpoint_box(
         ("z_min", lengths[0] * lengths[1]),
         ("z_max", lengths[0] * lengths[1]),
     )
-    expected_area = sum(face_area for _, face_area in face_areas)
+    expected_area = sum(
+        face_area
+        for face, face_area in face_areas
+        if face not in definition.open_faces
+    )
     _assert_relative_area(float(np.sum(area)), float(expected_area), f"box surface_id={definition.surface_id}")
     return points, normals, area
 
@@ -646,10 +679,12 @@ def _contract_attributes(
         [1 if surface.surface_type == "sphere" else 2 for surface in surfaces],
         dtype=np.int32,
     )
+    has_open_boxes = any(box.open_faces for box in boxes)
+    version = OPEN_FACES_CONTRACT_VERSION if has_open_boxes else CONTRACT_VERSION
 
     attributes: dict[str, str | np.ndarray] = {
         "contract_name": CONTRACT_NAME,
-        "contract_version": CONTRACT_VERSION,
+        "contract_version": version,
         "contract_real_type": "float64",
         "index_order": INDEX_ORDER,
         "surface_count": np.asarray([len(surfaces)], dtype=np.int32),
@@ -688,6 +723,10 @@ def _contract_attributes(
                 ),
             }
         )
+        if has_open_boxes:
+            attributes["box_open_faces"] = np.asarray(
+                [surface.open_face_mask for surface in boxes], dtype=np.int32
+            )
     return attributes
 
 

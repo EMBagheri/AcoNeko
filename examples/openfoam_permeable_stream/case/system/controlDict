@@ -1,0 +1,75 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+application     icoFoam;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         0.004;
+deltaT          0.001;
+writeControl    timeStep;
+writeInterval   1;
+purgeWrite      0;
+writeFormat     ascii;
+writePrecision  10;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable false;
+
+functions
+{
+    permeableFwhStream
+    {
+        type            adiosPermeableFwhWrite;
+        libs            (adiosPermeableFwhWrite);
+        errors          strict;
+
+        executeControl  timeStep;
+        executeInterval 1;
+        writeControl    timeStep;
+        writeInterval   1;
+
+        field           p;
+        velocityField   U;
+        densityField    rho;
+        interpolation   cellPoint;
+        densityMode     incompressible;
+
+        rhoRef                  1.0;
+        pressureIsKinematic     true;
+        pressureReference       0.0;
+
+        ioName          permeable_openfoam_example_io;
+        streamName      PermeableOpenFoamExample;
+        engine          sst;
+        dryRun          false;
+
+        surfaces
+        {
+            sphere
+            {
+                surfaceId  0;
+                center     (0.5 0.5 0.5);
+                radius     0.12;
+                nPoints    32;
+            }
+
+            boxes
+            (
+                {
+                    surfaceId  1;
+                    minCorner  (0.2 0.2 0.2);
+                    maxCorner  (0.7 0.7 0.7);
+                    nCells     (1 1 1);
+                    quadrature cellCenteredMidpoint;
+                }
+            );
+        }
+    }
+}

@@ -2,6 +2,7 @@
 Checks the capture of a stream as a source file and its offline replay.
 """
 
+import json
 import uuid
 from xml.etree import ElementTree
 
@@ -10,7 +11,10 @@ import numpy as np
 
 from aconeko.data import SourceGeometry, SourceStep
 from aconeko.scripts import stream_hdf5_dump
-from aconeko.scripts.permeable_stream_source import DEFAULT_RHO0
+from aconeko.scripts.permeable_stream_source import (
+    DEFAULT_Q0, DEFAULT_RHO0, DEFAULT_SOUND_SPEED,
+    analytic_monopole_fields, build_surface_geometry, load_surface_spec, monopole_center,
+)
 from aconeko.source_readers import StepHandle
 from helpers import load_signals, python_module, require_adios2, run_pair, run_solver, solver_config, write_source
 
@@ -133,3 +137,47 @@ def test_a_curle_stream_is_captured_step_by_step(tmp_path):
             assert set(h5[f"timestep_{step}"]) == {"p", "p_dot"}
             assert h5[f"timestep_{step}"].attrs["time"] == original[f"timestep_{step}"].attrs["time"]
             np.testing.assert_array_equal(h5[f"timestep_{step}/p"][...], p[step - 1])
+
+
+SURFACES = {
+    "sphere": {"surface_id": 0, "center": [0.0, 0.0, 0.0], "radius": 0.5, "n_points": 32},
+    "boxes": [{
+        "surface_id": 1, "min_corner": [0.8, -0.2, -0.2], "max_corner": [1.2, 0.2, 0.2], "n_cells": [2, 2, 1],
+        "open_faces": ["z_min", "z_max"],
+    }],
+}
+DT, START = 2.5e-5, -5.0e-5
+
+
+def test_a_permeable_stream_dump_replays_offline_into_one_output_per_surface(tmp_path):
+    require_adios2()
+    stream = f"dump_permeable_{uuid.uuid4().hex[:8]}"
+    producer = python_module(
+        "aconeko.scripts.permeable_stream_source", "--surfaces", json.dumps(SURFACES), "--stream-name", stream,
+        "--io-name", f"{stream}_io", "--steps", 6, "--dt", DT, f"--start-time={START}",
+    )
+    run_pair(dump_command(stream, tmp_path / "dump.h5", 4), producer, tmp_path, stop_producer=True)
+
+    geometry = build_surface_geometry(load_surface_spec(SURFACES))
+    # Sphere points and the four closed box faces of two cells each
+    assert geometry.global_size == 32 + 4 * 2
+    with h5py.File(tmp_path / "dump.h5", "r") as h5:
+        np.testing.assert_array_equal(h5["static/points"][...], geometry.points)
+        for step in range(1, 5):
+            fields = analytic_monopole_fields(
+                geometry.points, monopole_center(geometry), START + (step - 1) * DT, frequency=100.0,
+                q0=DEFAULT_Q0, rho0=DEFAULT_RHO0, sound_speed=DEFAULT_SOUND_SPEED, density_mode="none",
+            )
+            group = h5[f"timestep_{step}"]
+            assert set(group) == {"p", "p_dot", "u", "u_dot"} and group.attrs["DT"] == DT
+            for name in ("p", "p_dot", "u", "u_dot"):
+                np.testing.assert_allclose(group[name][...], getattr(fields, name), rtol=1.0e-12, atol=1.0e-12)
+
+    # Offline replay with one output file per surface
+    config = solver_config(tmp_path / "dump.h5", tmp_path / "replay.npz", receivers=[(0.0, 3.0, 0.0)], model="fwh_permeable")
+    config["acoustic_parameters"]["density"] = DEFAULT_RHO0
+    run_solver(config, tmp_path)
+    assert not (tmp_path / "replay.npz").exists()
+    for surface in (0, 1):
+        time, p_acou, _, _ = load_signals(tmp_path / f"replay_surface_{surface}.npz")
+        assert time.size > 0 and np.all(np.isfinite(p_acou)) and np.any(p_acou != 0.0)

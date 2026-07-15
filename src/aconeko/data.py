@@ -248,6 +248,7 @@ class SurfaceMetadata:
     min_corner: tuple[float, float, float] | None = None
     max_corner: tuple[float, float, float] | None = None
     n_cells: tuple[int, int, int] | None = None
+    open_faces: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (
@@ -274,11 +275,15 @@ class SurfaceMetadata:
                 raise ValueError("sphere.radius must be finite and positive")
             object.__setattr__(self, "radius", radius)
 
-            if any(
-                value is not None
-                for value in (self.min_corner, self.max_corner, self.n_cells)
+            if (
+                any(
+                    value is not None
+                    for value in (self.min_corner, self.max_corner, self.n_cells)
+                )
+                or self.open_faces
             ):
                 raise ValueError("sphere metadata cannot define box fields")
+            object.__setattr__(self, "open_faces", ())
             return
 
         if self.center is not None or self.radius is not None or self.n_points is not None:
@@ -303,6 +308,32 @@ class SurfaceMetadata:
             raise ValueError("box.n_cells must contain exactly three integers >= 1")
         object.__setattr__(self, "n_cells", tuple(int(value) for value in cells))
 
+        face_order = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
+        try:
+            open_faces = tuple(self.open_faces)
+        except TypeError as exc:
+            raise ValueError(
+                "box.open_faces must contain unique names from "
+                "['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max']"
+            ) from exc
+        if (
+            isinstance(self.open_faces, str)
+            or any(not isinstance(face, str) for face in open_faces)
+            or len(set(open_faces)) != len(open_faces)
+            or any(face not in face_order for face in open_faces)
+        ):
+            raise ValueError(
+                "box.open_faces must contain unique names from "
+                "['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max']"
+            )
+        if len(open_faces) == len(face_order):
+            raise ValueError("box.open_faces must keep at least one face")
+        object.__setattr__(
+            self,
+            "open_faces",
+            tuple(face for face in face_order if face in open_faces),
+        )
+
     @property
     def point_count(self) -> int:
         """
@@ -323,7 +354,7 @@ class SurfaceMetadata:
             ("z_min", nx * ny),
             ("z_max", nx * ny),
         )
-        return sum(count for _, count in face_counts)
+        return sum(count for face, count in face_counts if face not in self.open_faces)
 
 
 @dataclass(frozen=True)

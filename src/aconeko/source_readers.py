@@ -59,6 +59,7 @@ def encode_hdf5_surface_set(surface_set: SurfaceSet) -> str:
                     "min_corner": list(surface.min_corner),
                     "max_corner": list(surface.max_corner),
                     "n_cells": list(surface.n_cells),
+                    "open_faces": list(surface.open_faces),
                 }
             )
     payload = {
@@ -142,6 +143,7 @@ def decode_hdf5_surface_set(value: object) -> SurfaceSet:
                 "min_corner",
                 "max_corner",
                 "n_cells",
+                "open_faces",
             }
             if set(raw) != expected:
                 raise ValueError(
@@ -155,6 +157,7 @@ def decode_hdf5_surface_set(value: object) -> SurfaceSet:
                     min_corner=raw["min_corner"],
                     max_corner=raw["max_corner"],
                     n_cells=raw["n_cells"],
+                    open_faces=raw["open_faces"],
                 )
             )
         else:
@@ -1375,6 +1378,11 @@ class Adios2StreamSourceReader(SourceReader):
                 "ADIOS2 attribute 'box_quadrature' must be "
                 f"'cell_centered_midpoint', got '{quadrature}'."
             )
+        open_faces_attribute = self._inquire_optional_attribute("box_open_faces")
+        if box_count == 0 and open_faces_attribute is not None:
+            raise ValueError(
+                "ADIOS2 attribute 'box_open_faces' is invalid when box_count is zero."
+            )
         if box_count:
             box_ids = self._read_attribute_array(
                 "box_surface_ids", expected_dtype="int32", size=box_count, cast=np.int64
@@ -1403,6 +1411,45 @@ class Adios2StreamSourceReader(SourceReader):
                 size=3 * box_count,
                 cast=np.int64,
             ).reshape((box_count, 3))
+            open_face_masks = np.zeros(box_count, dtype=np.int64)
+            if open_faces_attribute is not None:
+                version_parts = contract_version.split(".")
+                try:
+                    contract_minor = int(version_parts[1]) if len(version_parts) > 1 else 0
+                except ValueError as exc:
+                    raise ValueError(
+                        "ADIOS2 attribute 'box_open_faces' requires contract_version "
+                        f"1.1 or newer, got '{contract_version}'."
+                    ) from exc
+                if contract_minor < 1:
+                    raise ValueError(
+                        "ADIOS2 attribute 'box_open_faces' requires contract_version "
+                        f"1.1 or newer, got '{contract_version}'."
+                    )
+                open_face_masks = self._read_attribute_array(
+                    "box_open_faces",
+                    expected_dtype="int32",
+                    size=box_count,
+                    cast=np.int64,
+                )
+                if not np.any(open_face_masks):
+                    raise ValueError(
+                        "ADIOS2 attribute 'box_open_faces' must contain at least "
+                        "one nonzero face mask."
+                    )
+                for index, mask in enumerate(open_face_masks):
+                    if int(mask) < 0 or int(mask) & ~0x3F:
+                        raise ValueError(
+                            "ADIOS2 attribute 'box_open_faces' has "
+                            f"mask {int(mask)} at index {index} with bits outside 0 to 5"
+                            "."
+                        )
+                    if int(mask) == 0x3F:
+                        raise ValueError(
+                            "ADIOS2 attribute 'box_open_faces' must keep at least "
+                            f"one face for box index {index}."
+                        )
+            face_names = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
             for index, surface_id in enumerate(box_ids):
                 sid = int(surface_id)
                 metadata_by_id[sid] = SurfaceMetadata(
@@ -1411,6 +1458,11 @@ class Adios2StreamSourceReader(SourceReader):
                     min_corner=tuple(float(value) for value in min_corners[index]),
                     max_corner=tuple(float(value) for value in max_corners[index]),
                     n_cells=tuple(int(value) for value in resolutions[index]),
+                    open_faces=tuple(
+                        face
+                        for bit, face in enumerate(face_names)
+                        if int(open_face_masks[index]) & (1 << bit)
+                    ),
                 )
 
         surfaces = tuple(metadata_by_id[int(surface_id)] for surface_id in surface_ids)
@@ -1601,6 +1653,19 @@ class Adios2StreamSourceReader(SourceReader):
             )
         expected_normals = np.zeros_like(normals)
         rows, axes = np.nonzero(on_face)
+        face_names = np.asarray(
+            (("x_min", "x_max"), ("y_min", "y_max"), ("z_min", "z_max")),
+            dtype=object,
+        )
+        sides = np.where(on_min[rows, axes], 0, 1)
+        actual_faces = face_names[axes, sides]
+        excluded = np.isin(actual_faces, np.asarray(surface.open_faces, dtype=object))
+        if np.any(excluded):
+            first = int(np.flatnonzero(excluded)[0])
+            raise ValueError(
+                f"ADIOS2 box surface_id={surface.surface_id} contains a point on "
+                f"excluded face '{actual_faces[first]}'."
+            )
         expected_normals[rows, axes] = np.where(on_min[rows, axes], -1.0, 1.0)
         if not np.allclose(normals, expected_normals, rtol=0.0, atol=1.0e-12):
             raise ValueError(
@@ -1770,7 +1835,9 @@ def _analytic_surface_area(surface: SurfaceMetadata):
         ("z_min", lengths[0] * lengths[1]),
         ("z_max", lengths[0] * lengths[1]),
     )
-    return float(sum(area for _, area in face_areas))
+    return float(
+        sum(area for face, area in face_areas if face not in surface.open_faces)
+    )
 
 
 
