@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 import numpy as np
-from scipy.signal import firwin, freqz, kaiserord
+from scipy.signal import firwin, freqz, kaiserord, upfirdn
 
 from .errors import InterpolationError
 
@@ -214,3 +214,155 @@ def half_hann_fade_in(times: np.ndarray, start_time: float, duration: float) -> 
     transition = (phase > 0.0) & (phase < 1.0)
     fade[transition] = 0.5 * (1.0 - np.cos(np.pi * phase[transition]))
     return fade
+
+
+class TemporalResampler:
+    """
+    A class to filter every source field with the FIR from a delay line of source steps.
+    The outputs follow the schedule of derive_schedule and are multiplied by a half-Hann fade-in of length fade_in_duration.
+    """
+
+    def __init__(
+        self,
+        design: FirDesign,
+        input_count: int,
+        time_origin: float,
+        *,
+        fade_in_duration: float,
+    ):
+        self.design = design
+        self.schedule = derive_schedule(input_count, time_origin, design)
+        self.fade = half_hann_fade_in(
+            self.schedule.output_times, float(time_origin), float(fade_in_duration)
+        )
+        # Taps times up, padded with zeros
+        half_len = self.design.group_delay
+        pre_pad = self.design.down - half_len % self.design.down
+        pre_remove = (half_len + pre_pad) // self.design.down
+        coefficients = np.array(self.design.coefficients, dtype=np.float64, copy=True)
+        coefficients *= self.design.up
+        post_pad = 0
+        wanted = (
+            (self.schedule.input_count * self.design.up) // self.design.down
+            + bool((self.schedule.input_count * self.design.up) % self.design.down)
+            + pre_remove
+        )
+
+        def output_length(filter_length: int) -> int:
+            extent = (
+                (self.schedule.input_count - 1) * self.design.up
+                + int(filter_length)
+                - 1
+            )
+            return extent // self.design.down + 1
+
+        while output_length(len(coefficients) + pre_pad + post_pad) < wanted:
+            post_pad += 1
+        self._window_filter = np.concatenate(
+            (
+                np.zeros(pre_pad, dtype=np.float64),
+                coefficients,
+                np.zeros(post_pad, dtype=np.float64),
+            )
+        )
+        self._window_pre_remove = int(pre_remove)
+
+    @property
+    def delay_length(self) -> int:
+        # Source steps of one polyphase output
+        return (len(self.design.coefficients) + self.design.up - 1) // self.design.up
+
+    def ready_input_index(self, output_position: int) -> int:
+        """
+        Index of the last source step that the output at output_position needs.
+        """
+
+        position = int(output_position)
+        if position < 0 or position >= self.schedule.output_count:
+            raise IndexError(position)
+        output_index = int(self.schedule.output_indices[position])
+        return int(
+            (output_index * self.design.down + self.design.group_delay)
+            // self.design.up
+        )
+
+    def filter_window(
+        self,
+        values: np.ndarray,
+        *,
+        window_start: int,
+        output_position: int,
+    ) -> np.ndarray:
+        """
+        Computes one filtered output from the source steps of the delay line, times the fade-in.
+        The array values holds the source field of every step in the delay line along its first axis. The index of the first of these steps is window_start.
+        """
+
+        source = np.ascontiguousarray(values, dtype=np.float64)
+        delay_length = self.delay_length
+        if (
+            source.ndim < 1
+            or source.shape[0] != delay_length
+            or not np.all(np.isfinite(source))
+        ):
+            raise InterpolationError(
+                "fir-window",
+                "a FIR window must contain exactly "
+                f"{delay_length} finite source records for this polyphase design",
+            )
+        start = int(window_start)
+        position = int(output_position)
+        if start < 0 or position < 0 or position >= self.schedule.output_count:
+            raise InterpolationError("fir-window", "FIR window indices are invalid")
+        output_index = int(self.schedule.output_indices[position])
+        half_len = self.design.group_delay
+        first_numerator = output_index * self.design.down - half_len
+        first_support = (
+            first_numerator + self.design.up - 1
+        ) // self.design.up
+        last_support = (output_index * self.design.down + half_len) // self.design.up
+        if start > first_support or start + delay_length - 1 < last_support:
+            raise InterpolationError(
+                "fir-support",
+                "the delay line does not contain the complete polyphase tap support",
+            )
+        trailing_shape = source.shape[1:]
+        # Plain convolution without rate change
+        if self.design.up == self.design.down == 1:
+            flattened = source.reshape(delay_length, -1)
+            raw = upfirdn(self.design.coefficients, flattened, axis=0)
+            local_center = output_index - start
+            raw_index = local_center + self.design.group_delay
+            output = raw[raw_index].reshape(trailing_shape)
+        else:
+            flattened = source.reshape(delay_length, -1)
+            if flattened.shape[1] == 0:
+                output = np.empty(trailing_shape, dtype=np.float64)
+            else:
+                raw_index = (
+                    (output_index + self._window_pre_remove) * self.design.down
+                    - start * self.design.up
+                )
+                if raw_index <= 0:
+                    raise InterpolationError(
+                        "fir-index",
+                        "translated polyphase convolution index must be positive",
+                    )
+                # Row 1 is the convolution sample at raw_index
+                complete = upfirdn(
+                    self._window_filter,
+                    flattened,
+                    up=self.design.up,
+                    down=raw_index,
+                    axis=0,
+                    mode="constant",
+                    cval=0,
+                )
+                if complete.shape[0] < 2:
+                    raise InterpolationError(
+                        "fir-index",
+                        "translated polyphase convolution sample is outside the delay line",
+                    )
+                output = complete[1].reshape(trailing_shape)
+        output = output * self.fade[position]
+        return np.ascontiguousarray(output)
