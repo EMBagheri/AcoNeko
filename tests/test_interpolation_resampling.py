@@ -10,8 +10,10 @@ from scipy.signal import resample_poly, upfirdn
 
 from aconeko.interpolation.errors import InterpolationError
 from aconeko.interpolation.resampling import (
+    TemporalPassthrough,
     TemporalResampler,
     design_fir,
+    resolve_passband_hz,
 )
 
 
@@ -112,6 +114,23 @@ def test_only_outputs_with_full_filter_support_are_produced():
     assert indices[0] * design.down - design.down < g
     with pytest.raises(InterpolationError, match="fir-support"):
         TemporalResampler(design, 2 * g // design.up, 0.0, fade_in_duration=0.0)
+
+
+def test_passthrough_returns_each_record_with_the_fade_in():
+    passthrough = TemporalPassthrough(0.1, 6, 1.0, fade_in_duration=0.3)
+    record = np.arange(6.0)[:, None] + 1.0
+    outputs = _delay_line_outputs(passthrough, record)[:, 0]
+    fade = np.asarray((0.0, 0.25, 0.75, 1.0, 1.0, 1.0))
+    np.testing.assert_allclose(outputs, record[:, 0] * fade, atol=1.0e-15)
+    np.testing.assert_allclose(passthrough.schedule.output_times, 1.0 + 0.1 * np.arange(6), atol=1.0e-15)
+
+
+def test_passband_is_the_smallest_band_and_nyquist_only_when_decimating():
+    bands = dict(highest_frequency_of_interest_hz=None, acoustic_mesh_band_hz=8.0, producer_resolved_band_hz=6.0)
+    assert resolve_passband_hz(source_dt=0.01, acoustic_dt=0.01, **bands) == 6.0
+    assert resolve_passband_hz(source_dt=0.01, acoustic_dt=0.1, **bands) == 5.0
+    none = dict(highest_frequency_of_interest_hz=None, acoustic_mesh_band_hz=None, producer_resolved_band_hz=None)
+    assert resolve_passband_hz(source_dt=0.01, acoustic_dt=0.005, **none) is None
 
 
 def test_irrational_cadence_ratio_is_rejected():

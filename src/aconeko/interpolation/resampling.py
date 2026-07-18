@@ -62,6 +62,48 @@ def exact_resampling_ratio(
     return int(fraction.denominator), int(fraction.numerator)
 
 
+def resolve_passband_hz(
+    *,
+    source_dt: float,
+    acoustic_dt: float,
+    highest_frequency_of_interest_hz: float | None,
+    acoustic_mesh_band_hz: float | None,
+    producer_resolved_band_hz: float | None,
+) -> float | None:
+    """
+    The passband is the smallest of the given bands and, for acoustic_dt larger than source_dt, of the acoustic Nyquist frequency.
+    Without a band and without decimation it is None.
+    """
+
+    source_dt = float(source_dt)
+    acoustic_dt = float(acoustic_dt)
+    if (
+        not np.isfinite(source_dt)
+        or not np.isfinite(acoustic_dt)
+        or min(source_dt, acoustic_dt) <= 0.0
+    ):
+        raise InterpolationError(
+            "fir-band", "source_dt and acoustic_dt must be finite and positive"
+        )
+    limits: list[float] = []
+    for value in (
+        highest_frequency_of_interest_hz,
+        acoustic_mesh_band_hz,
+        producer_resolved_band_hz,
+    ):
+        if value is None:
+            continue
+        limit = float(value)
+        if not np.isfinite(limit) or limit <= 0.0:
+            raise InterpolationError(
+                "fir-band", "present target-band limits must be finite and positive"
+            )
+        limits.append(limit)
+    if acoustic_dt > source_dt:
+        limits.append(0.5 / acoustic_dt)
+    return None if not limits else float(min(limits))
+
+
 def design_fir(
     *,
     source_dt: float,
@@ -365,4 +407,74 @@ class TemporalResampler:
                     )
                 output = complete[1].reshape(trailing_shape)
         output = output * self.fade[position]
+        return np.ascontiguousarray(output)
+
+
+class TemporalPassthrough:
+    """
+    Passes every source step through at its own time, without a filter, times the fade-in.
+    """
+
+    delay_length = 1
+
+    def __init__(
+        self,
+        source_dt: float,
+        input_count: int,
+        time_origin: float,
+        *,
+        fade_in_duration: float,
+    ):
+        source_dt = float(source_dt)
+        count = int(input_count)
+        if not np.isfinite(source_dt) or source_dt <= 0.0:
+            raise InterpolationError(
+                "passthrough-cadence", "source_dt must be finite and positive"
+            )
+        if count < 1:
+            raise InterpolationError("passthrough-support", "input_count must be positive")
+        indices = np.arange(count, dtype=np.int64)
+        times = float(time_origin) + indices.astype(np.float64) * source_dt
+        self.schedule = ResamplingSchedule(
+            count,
+            indices,
+            times,
+            count,
+            float(times[0]),
+        )
+        self.fade = half_hann_fade_in(
+            self.schedule.output_times,
+            float(time_origin),
+            float(fade_in_duration),
+        )
+
+    def ready_input_index(self, output_position: int) -> int:
+        position = int(output_position)
+        if position < 0 or position >= self.schedule.output_count:
+            raise IndexError(position)
+        return position
+
+    def filter_window(
+        self,
+        values: np.ndarray,
+        *,
+        window_start: int,
+        output_position: int,
+    ) -> np.ndarray:
+        source = np.ascontiguousarray(values, dtype=np.float64)
+        position = int(output_position)
+        if (
+            source.ndim < 1
+            or source.shape[0] != 1
+            or not np.all(np.isfinite(source))
+            or int(window_start) != position
+            or position < 0
+            or position >= self.schedule.output_count
+        ):
+            raise InterpolationError(
+                "passthrough-window",
+                "a passthrough window must contain its one finite source record",
+            )
+        output = np.array(source[0], copy=True, order="C")
+        output *= self.fade[position]
         return np.ascontiguousarray(output)
