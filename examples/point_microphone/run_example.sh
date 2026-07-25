@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 python3 ../create_artificial_source.py --n-steps 2000 --dt 0.001 --frequency 100
 # Signals at two point microphones
 run_aconeko point_microphone.yml
-convert_to_wav point_microphone_signal.npz 500
+# WAV file of the first microphone, amplified 500 times
+run_aconeko wav point_microphone_signal.npz 500
 
 echo "Listen to point_microphone_signal.wav, or look at the spectrum with: plot_spectrum"

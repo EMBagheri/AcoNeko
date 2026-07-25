@@ -5,11 +5,22 @@ Command line run_aconeko for the solver and the tools of the package.
 from __future__ import annotations
 
 import argparse
+from importlib import import_module
 import sys
 import traceback
 from pathlib import Path
 
 _DESCRIPTION = "Run aconeko from a YAML configuration file."
+_YAML_SUFFIXES = frozenset({".yaml", ".yml"})
+
+# Each operation with the module and function that run it, imported only when chosen
+OPERATION_REGISTRY = {
+    "solve": "aconeko.run_aconeko:solve_main",
+    "xdmf": "aconeko.scripts.create_xdmf:main",
+    "wav": "aconeko.scripts.convert_to_wav:main",
+    "plot-spectrum": "aconeko.scripts.plot_spectrum:main",
+    "plot-csv": "aconeko.scripts.plot_csv:main",
+}
 
 
 def build_parser():
@@ -48,11 +59,22 @@ def build_parser():
     return parser
 
 
-def main(argv: list[str] | None = None):
+def solve_main(argv: list[str] | None = None):
     """
-    Runs the operation named by the first argument, or the solver for a YAML file.
+    Reads the YAML file, builds the processor and runs it.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments of the solver command line (default is sys.argv).
+
+    Returns
+    -------
+    int
+        Exit code, 0 after a run, 1 after an error and 130 after an interrupt.
     """
 
+    # Import the modules of the solver only here
     from .config import ConfigError, ConfigLoader
     from .mpi_utils import require_working_mpi_if_launched
     from .pipeline import AcousticPipelineFactory
@@ -63,6 +85,7 @@ def main(argv: list[str] | None = None):
         require_working_mpi_if_launched(force_serial=args.serial)
         config = ConfigLoader.load(args.config_file)
 
+        # With --check-config stop after the YAML file is read
         if args.check_config:
             _print_root(f"[aconeko] config OK: {args.config_file}")
             return 0
@@ -70,6 +93,7 @@ def main(argv: list[str] | None = None):
         factory = AcousticPipelineFactory(config, force_serial=args.serial)
         processor = factory.create_processor()
 
+        # With --dry-run stop before the source data is read
         if args.dry_run:
             _print_root(f"[aconeko] dry run OK: {args.config_file}")
             return 0
@@ -87,6 +111,65 @@ def main(argv: list[str] | None = None):
         _print_root("[aconeko] interrupted by user", file=sys.stderr)
         _abort_mpi_if_needed()
         return 130
+
+
+def _load_operation_main(operation: str):
+    """
+    Imports the main function of one operation.
+    """
+
+    module_name, attribute = OPERATION_REGISTRY[operation].split(":", 1)
+    return getattr(import_module(module_name), attribute)
+
+
+def _looks_like_classic_solve(argv: list[str]) -> bool:
+    """
+    Returns True if the first argument is an option or looks like a file path.
+    """
+
+    if not argv:
+        return True
+
+    token = argv[0]
+    if token.startswith("-"):
+        return True
+
+    path = Path(token)
+    return (
+        path.exists()
+        or path.suffix.lower() in _YAML_SUFFIXES
+        or bool(path.suffix)
+        or "/" in token
+        or token.startswith(("~", "."))
+    )
+
+
+def _unknown_operation(operation: str) -> int:
+    valid = ", ".join(OPERATION_REGISTRY)
+    print(
+        f"run_aconeko: error: unknown operation {operation!r}\n"
+        f"valid operations: {valid}\n"
+        "classic solve form: run_aconeko <case.yml>",
+        file=sys.stderr,
+        flush=True,
+    )
+    return 2
+
+
+def main(argv: list[str] | None = None):
+    """
+    Runs the operation named by the first argument, or the solver for a YAML file.
+    """
+
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] in OPERATION_REGISTRY:
+        operation = arguments[0]
+        return _load_operation_main(operation)(arguments[1:])
+
+    if not _looks_like_classic_solve(arguments):
+        return _unknown_operation(arguments[0])
+
+    return _load_operation_main("solve")(arguments)
 
 
 def _print_root(message: str, *, file=None):
