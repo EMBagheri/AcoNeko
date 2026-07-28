@@ -15,6 +15,38 @@ from .data import AcousticParameters, PropagationBounds, ReceiverSet, RotatingFr
 Array = np.ndarray
 _EPS: Final[float] = 1.0e-300
 
+# Relative tolerance on the rotation period being an integer number of timesteps
+_PHASE_GRID_DIVISIBILITY_TOLERANCE: Final[float] = 1.0e-9
+
+# Tolerance in timesteps for a time to lie on the phase grid
+_PHASE_GRID_TOLERANCE: Final[float] = 1.0e-6
+
+
+@dataclass(frozen=True)
+class UniformRotationPhaseGrid:
+    """
+    Holds the phase grid of a rotation at a constant rate on a uniform timestep.
+
+    Parameters
+    ----------
+    dt : float
+        Timestep of the grid.
+    time_reference : float
+        Time of grid index 0.
+    n_period : int
+        Number of timesteps in one revolution.
+    origin_phase : float
+        Rotation angle at time_reference.
+    turn_sign : float
+        Sign of the angular velocity, 1.0 or -1.0.
+    """
+
+    dt: float
+    time_reference: float
+    n_period: int
+    origin_phase: float
+    turn_sign: float
+
 
 @dataclass(frozen=True)
 class GeometryBatch:
@@ -137,6 +169,8 @@ class RotatingReferenceFrameGeometryModel:
         if self._center.shape != (3,):
             raise ValueError("rotating_frame.rotation_center must have length 3.")
         self._omega_vector = float(self.rotating_frame.omega) * self._axis
+        self._phase_grid: UniformRotationPhaseGrid | None = None
+        self._phase_grid_locked_out = False
 
     @property
     def axis(self):
@@ -164,6 +198,64 @@ class RotatingReferenceFrameGeometryModel:
 
     def propagation_cache_key(self):
         return (float(self.acoustic_parameters.sound_speed),)
+
+    def arm_uniform_phase_grid(self, *, dt: float, time_reference: float):
+        """
+        Arms the phase grid of the rotation angle for the timestep dt.
+        Grid index 0 is at time_reference.
+        One revolution has to take a whole number of timesteps, two or more.
+        A first call that fails disables the grid for good.
+        Once the grid is armed, a later call returns True only for the dt of the grid.
+        """
+
+        if self._phase_grid_locked_out:
+            return False
+        step = float(dt)
+        grid = self._phase_grid
+        if grid is not None:
+            return step == grid.dt
+
+        omega = float(self.rotating_frame.omega)
+        if not np.isfinite(omega) or omega == 0.0 or not np.isfinite(step) or step <= 0.0:
+            self._phase_grid_locked_out = True
+            return False
+        # Rotation period in timesteps
+        raw = (2.0 * np.pi / abs(omega)) / step
+        if not np.isfinite(raw) or raw < 2.0:
+            self._phase_grid_locked_out = True
+            return False
+        n_period = int(round(raw))
+        if n_period < 2 or abs(raw - n_period) > _PHASE_GRID_DIVISIBILITY_TOLERANCE * n_period:
+            self._phase_grid_locked_out = True
+            return False
+
+        reference = float(time_reference)
+        self._phase_grid = UniformRotationPhaseGrid(
+            dt=step,
+            time_reference=reference,
+            n_period=n_period,
+            origin_phase=-omega * reference,
+            turn_sign=1.0 if omega > 0.0 else -1.0,
+        )
+        return True
+
+    def rotation_phase(self, time: float):
+        """
+        Returns the rotation angle of the body frame at a given time.
+        On an armed phase grid the angle is taken from the index of the time on the grid.
+        For other times the angle follows from omega and the time.
+        """
+
+        moment = float(time)
+        grid = self._phase_grid
+        if grid is not None:
+            raw = (moment - grid.time_reference) / grid.dt
+            index = round(raw)
+            # Use the grid only if the time is on it
+            if abs(raw - index) <= _PHASE_GRID_TOLERANCE:
+                reduced = int(index) % grid.n_period
+                return grid.origin_phase - grid.turn_sign * (2.0 * np.pi) * reduced / grid.n_period
+        return -float(self.rotating_frame.omega) * moment
 
     def compute_local_bounds(self, source_geometry: SourceGeometry, receivers: ReceiverSet):
         """
@@ -218,8 +310,7 @@ class RotatingReferenceFrameGeometryModel:
         """
 
         observers = _as_points(observer_points, "observer_points")
-        theta = -float(self.rotating_frame.omega) * float(time)
-        rotation = rotation_matrix(self.axis, theta)
+        rotation = rotation_matrix(self.axis, self.rotation_phase(time))
         shifted = observers - self.center[None, :]
         return self.center[None, :] + shifted @ rotation.T
 

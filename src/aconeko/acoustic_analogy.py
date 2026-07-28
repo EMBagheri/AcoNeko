@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import sys
 from typing import Any
@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 
 from .data import AcousticBlock, AconekoConfig, SourceGeometry, SourceStep, SourceStepPair
-from .geometry import GeometryBatch, RotatingReferenceFrameGeometryModel
+from .geometry import GeometryBatch, RotatingReferenceFrameGeometryModel, rotation_matrix
 
 
 Array = np.ndarray
@@ -27,6 +27,16 @@ _MIN_ONE_MINUS_MR = 1.0e-3
 
 # Warn of the missing quadrupole term above this Mach number
 _QUADRUPOLE_ADVISORY_MACH = 0.3
+
+_PHASE_DIVISIBILITY_TOLERANCE = 1.0e-9
+
+_PHASE_GRID_TOLERANCE = 1.0e-6
+
+_PHASE_CACHE_BYTE_BUDGET = 64 * 1024 * 1024
+
+_PHASE_CACHE_PROBE_LOOKUPS = 64
+
+_PHASE_CACHE_MIN_HIT_RATE = 0.25
 
 
 class BuildOnceViolation(RuntimeError):
@@ -1050,6 +1060,170 @@ class PermeableFwhAnalogy(AcousticAnalogy):
         return values
 
 
+@dataclass(frozen=True)
+class _PhaseEntry:
+
+    rotation: Array
+    factors: "FwhCommonFactors"
+    thickness: Array | None
+    nbytes: int
+
+
+@dataclass
+class _PhaseKeyState:
+
+    n_period: int
+    dt: float
+    time_reference: float
+    entries: dict[int, _PhaseEntry] = field(default_factory=dict)
+    nbytes: int = 0
+    lookups: int = 0
+    hits: int = 0
+    armed: bool = True
+
+
+class _RotatingPhaseCache:
+    """
+    Factors of the rotating surface stored for each phase of a revolution.
+    An entry is reused only if its rotation matrix is equal to the current one.
+    """
+
+    def __init__(self):
+        self._keys: dict[tuple, _PhaseKeyState] = {}
+        self._unusable: set[tuple] = set()
+
+    @staticmethod
+    def _period_steps(omega: float, dt: float):
+
+        if not np.isfinite(omega) or not np.isfinite(dt) or omega == 0.0 or dt <= 0.0:
+            return None
+        period = 2.0 * np.pi / abs(float(omega))
+        raw = period / float(dt)
+        if not np.isfinite(raw) or raw < 2.0:
+            return None
+        n_period = int(round(raw))
+        if n_period < 2:
+            return None
+        if abs(raw - n_period) > _PHASE_DIVISIBILITY_TOLERANCE * n_period:
+            return None
+        return n_period
+
+    def _key_state(self, key: tuple, *, omega: float, dt: float, time: float):
+        state = self._keys.get(key)
+        if state is not None:
+            return state
+        n_period = self._period_steps(omega, dt)
+        if n_period is None:
+            self._unusable.add(key)
+            return None
+        state = _PhaseKeyState(n_period=n_period, dt=float(dt), time_reference=float(time))
+        self._keys[key] = state
+        return state
+
+    @staticmethod
+    def _phase_index(state: _PhaseKeyState, time: float):
+
+        raw = (float(time) - state.time_reference) / state.dt
+        index = int(round(raw))
+        if abs(raw - index) > _PHASE_GRID_TOLERANCE:
+            return None
+        return index % state.n_period
+
+    def _disarm(self, state: _PhaseKeyState):
+        state.armed = False
+        state.entries.clear()
+        state.nbytes = 0
+
+    def lookup(
+        self,
+        *,
+        key: tuple,
+        geometry_model: RotatingReferenceFrameGeometryModel,
+        time: float,
+        dt: float,
+    ):
+
+        if key in self._unusable:
+            return None, None
+
+        omega = float(geometry_model.rotating_frame.omega)
+        state = self._key_state(key, omega=omega, dt=dt, time=time)
+        if state is None:
+            return None, None
+        if not state.armed:
+            return None, None
+        if float(dt) != state.dt:
+            self._disarm(state)
+            return None, None
+
+        phase = self._phase_index(state, time)
+        if phase is None:
+            self._disarm(state)
+            return None, None
+
+        rotation = _rotating_frame_state(geometry_model, time)
+        slot = (key, phase, rotation)
+
+        state.lookups += 1
+        entry = state.entries.get(phase)
+        if (
+            entry is not None
+            and np.array_equal(entry.rotation, rotation)
+        ):
+            state.hits += 1
+            self._maybe_judge(state)
+            return slot, entry
+
+        self._maybe_judge(state)
+        return slot, None
+
+    def _maybe_judge(self, state: _PhaseKeyState):
+        window = state.n_period + _PHASE_CACHE_PROBE_LOOKUPS
+        if state.lookups != window:
+            return
+        steady_lookups = _PHASE_CACHE_PROBE_LOOKUPS
+        steady_hits = state.hits
+        if steady_hits / steady_lookups < _PHASE_CACHE_MIN_HIT_RATE:
+            self._disarm(state)
+
+    def store(self, slot, *, factors: "FwhCommonFactors", thickness: Array | None):
+        if slot is None:
+            return
+        key, phase, rotation = slot
+        state = self._keys.get(key)
+        if state is None or not state.armed:
+            return
+        nbytes = _phase_entry_nbytes(factors, thickness)
+        if state.nbytes + nbytes > _PHASE_CACHE_BYTE_BUDGET:
+            return
+        previous = state.entries.get(phase)
+        if previous is not None:
+            state.nbytes -= previous.nbytes
+        state.entries[phase] = _PhaseEntry(
+            rotation=rotation,
+            factors=factors,
+            thickness=thickness,
+            nbytes=nbytes,
+        )
+        state.nbytes += nbytes
+
+
+def _rotating_frame_state(geometry_model: RotatingReferenceFrameGeometryModel, time: float):
+
+    return rotation_matrix(geometry_model.axis, geometry_model.rotation_phase(time))
+
+
+def _phase_entry_nbytes(factors: "FwhCommonFactors", thickness: Array | None):
+    total = 0
+    for name in factors.__dataclass_fields__:
+        value = getattr(factors, name)
+        if isinstance(value, np.ndarray):
+            total += int(value.nbytes)
+    if thickness is not None:
+        total += int(np.asarray(thickness).nbytes)
+    return total
+
+
 @dataclass
 class FwhAnalogy(AcousticAnalogy):
     """
@@ -1062,6 +1236,7 @@ class FwhAnalogy(AcousticAnalogy):
     def __post_init__(self):
         self._fwh_step_state_cache: dict[tuple, FwhStepState] = {}
         self._fwh_kinematics_cache: dict[tuple, dict[str, Array]] = {}
+        self._phase_cache = _RotatingPhaseCache()
 
     def compute_partial(
         self,
@@ -1242,6 +1417,23 @@ class FwhAnalogy(AcousticAnalogy):
             _geometry_propagation_cache_key(geometry_model),
         )
 
+    def _phase_cache_outer_key(
+        self,
+        *,
+        source_geometry: SourceGeometry,
+        receiver_points: Array,
+        geometry_model: RotatingReferenceFrameGeometryModel,
+    ):
+
+        return (
+            self._identity_key(source_geometry, "source_geometry"),
+            self._identity_key(geometry_model, "geometry_model"),
+            _array_cache_fingerprint(receiver_points),
+            bool(self.config.rotating_frame.thickness_noise),
+            float(self.sound_speed),
+            _geometry_propagation_cache_key(geometry_model),
+        )
+
     def _get_or_compute_fwh_step_state(
         self,
         *,
@@ -1323,23 +1515,47 @@ class FwhAnalogy(AcousticAnalogy):
         """
 
         with _profile_section(self, "fwh.compute_step_state"):
-            with _profile_section(self, "fwh.compute_geometry_step"):
-                geometry = geometry_model.compute_geometry_at_time(
+            # Arm the phase grid at the first source step
+            geometry_model.arm_uniform_phase_grid(
+                dt=float(source_step.dt),
+                time_reference=float(source_step.time),
+            )
+
+            slot, entry = self._phase_cache.lookup(
+                key=self._phase_cache_outer_key(
                     source_geometry=source_geometry,
-                    observer_points=receiver_points,
-                    time=source_step.time,
-                )
+                    receiver_points=receiver_points,
+                    geometry_model=geometry_model,
+                ),
+                geometry_model=geometry_model,
+                time=float(source_step.time),
+                dt=float(source_step.dt),
+            )
 
-            kinematics = self._get_rotating_source_kinematics(source_geometry, geometry_model)
-
-            with _profile_section(self, "fwh.common_factors_step"):
-                factors = self._fwh_common_factors(geometry, kinematics)
-
-            if self.config.rotating_frame.thickness_noise:
-                with _profile_section(self, "fwh.thickness_integrand_step"):
-                    thickness = self._thickness_integrand_from_factors(factors)
+            if entry is not None:
+                with _profile_section(self, "fwh.reuse_phase_geometry"):
+                    factors = entry.factors
+                    thickness = entry.thickness
             else:
-                thickness = None
+                with _profile_section(self, "fwh.compute_geometry_step"):
+                    geometry = geometry_model.compute_geometry_at_time(
+                        source_geometry=source_geometry,
+                        observer_points=receiver_points,
+                        time=source_step.time,
+                    )
+
+                kinematics = self._get_rotating_source_kinematics(source_geometry, geometry_model)
+
+                with _profile_section(self, "fwh.common_factors_step"):
+                    factors = self._fwh_common_factors(geometry, kinematics)
+
+                if self.config.rotating_frame.thickness_noise:
+                    with _profile_section(self, "fwh.thickness_integrand_step"):
+                        thickness = self._thickness_integrand_from_factors(factors)
+                else:
+                    thickness = None
+
+                self._phase_cache.store(slot, factors=factors, thickness=thickness)
 
             with _profile_section(self, "fwh.loading_integrand_step"):
                 loading = self._loading_integrand_from_factors(factors, source_step)

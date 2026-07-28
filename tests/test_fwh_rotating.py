@@ -5,6 +5,7 @@ Checks the FW-H solver in a rotating frame against a lab-frame reference and the
 import numpy as np
 import pytest
 
+from aconeko import acoustic_analogy
 from aconeko.config import ConfigLoader
 from aconeko.pipeline import AcousticPipelineFactory
 from helpers import load_signals, solver_config, write_config, write_source
@@ -116,3 +117,20 @@ def test_rotating_fwh_matches_the_lab_frame_reference(tmp_path, name):
     assert np.max(np.abs(p_acou)) > 1.0e-4
     if not case["thickness"]:
         np.testing.assert_array_equal(p_thickness, 0.0)
+
+
+def test_reuse_over_revolutions_gives_the_direct_result_bit_for_bit(tmp_path, monkeypatch):
+    # One revolution in 100 steps, the geometry repeats every revolution
+    omega = 2.0 * np.pi / (100 * DT)
+    config, _, _, _ = rotating_case(tmp_path, "loading_and_thickness", omega=omega)
+    processor = run(config, tmp_path / "cached.yml")
+    states = processor.acoustic_analogy._phase_cache._keys.values()
+    assert sum(state.hits for state in states) > 0
+    cached = load_signals(tmp_path / "output.npz")
+
+    # Direct run, every lookup of the phase cache misses
+    monkeypatch.setattr(acoustic_analogy._RotatingPhaseCache, "lookup", lambda self, **_: (None, None))
+    config["output"]["output_file"] = str(tmp_path / "direct.npz")
+    run(config, tmp_path / "direct.yml")
+    for ours, theirs in zip(cached, load_signals(tmp_path / "direct.npz")):
+        np.testing.assert_array_equal(ours, theirs)
