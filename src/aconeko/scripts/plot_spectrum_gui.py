@@ -4,11 +4,14 @@ from tkinter import filedialog, messagebox, colorchooser, simpledialog
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.io import loadmat, wavfile
-from scipy.signal import get_window
 import os
 import json
 
-from .npz_signal import load_npz_signal
+from .npz_signal import load_npz_signal, select_signal_column, validate_uniform_time
+from .psd_welch import GUI_WINDOW_NAMES, psd_level_db, welch_psd
+
+DEFAULT_PSD_LABEL = "PSD level (dB/Hz re 20 µPa)"
+
 
 class PSDApp:
     def __init__(self, root):
@@ -39,7 +42,7 @@ class PSDApp:
 
         # Customizable axis labels
         self.x_axis_label_text = tk.StringVar(value="Frequency (Hz)")
-        self.y_axis_label_text = tk.StringVar(value="SPL (dB)")
+        self.y_axis_label_text = tk.StringVar(value=DEFAULT_PSD_LABEL)
 
         self.create_widgets()
 
@@ -63,7 +66,7 @@ class PSDApp:
         tk.Entry(frame, textvariable=self.psd_max, width=10).grid(row=4, column=1)
 
         tk.Label(frame, text="Window Type").grid(row=5, column=0, sticky="e")
-        tk.OptionMenu(frame, self.window_type, "hann", "hamming", "blackman", "bartlett", "nuttall", "blackmanharris", "rectangle").grid(row=5, column=1)
+        tk.OptionMenu(frame, self.window_type, *GUI_WINDOW_NAMES).grid(row=5, column=1)
 
         tk.Label(frame, text="X Axis Scale").grid(row=6, column=0, sticky="e")
         tk.OptionMenu(frame, self.x_axis_scale, "linear", "log").grid(row=6, column=1)
@@ -352,11 +355,16 @@ class PSDApp:
                 messagebox.showerror("Error", f"Invalid data in file {file_path}")
                 continue
 
-            t = t.flatten() * t_scale
-            if p.ndim > 1:
-                p = p[:,col] * p_scale
-            else:
-                p = p.flatten() * p_scale
+            t = np.asarray(t, dtype=float).flatten() * t_scale
+            try:
+                p = select_signal_column(
+                    np.asarray(p), len(t), col
+                ) * p_scale
+            except (IndexError, TypeError, ValueError) as exc:
+                messagebox.showerror(
+                    "Error", f"Invalid signal in file {file_path}:\n{exc}"
+                )
+                continue
 
             # Keep only the complete signal if toggled
             t, p, ok = self._apply_complete_signal_mask(dataset, t, p)
@@ -367,11 +375,29 @@ class PSDApp:
                 messagebox.showerror("Error", f"Insufficient data in file {file_path}")
                 continue
 
-            dt = t[1] - t[0]
-            win_len = int(1 / self.freq_res.get() / dt)
-            f, psd, spsd, info = self.compsd(t, p, window=win_len, olap=0.5)
+            try:
+                dt = validate_uniform_time(t, p)
+                frequency_resolution = float(self.freq_res.get())
+                if (
+                    not np.isfinite(frequency_resolution)
+                    or frequency_resolution <= 0.0
+                ):
+                    raise ValueError(
+                        "frequency resolution must be finite and positive"
+                    )
+                # Window length from the frequency resolution
+                win_len = int(1 / frequency_resolution / dt)
+                f, psd, spsd, info = self.compsd(
+                    t, p, window=win_len, olap=0.5
+                )
+            except (TypeError, ValueError) as exc:
+                messagebox.showerror(
+                    "Error", f"Invalid signal cadence in file {file_path}:\n{exc}"
+                )
+                continue
 
-            yvals = 10 * np.log10(psd / (2e-5) ** 2)
+            # PSD level in dB
+            yvals = psd_level_db(psd)
             plt.plot(
                 f, yvals,
                 color=color,
@@ -417,53 +443,9 @@ class PSDApp:
         Welch PSD of one signal with the window type of the menu.
         """
 
-        n = len(t)
-        dt = t[1] - t[0]
-        fs = 1.0 / dt
-        N = 2 ** int(np.floor(np.log2(window)))
-        delta = int((1.0 - olap) * N)
-        nwin = (n - N) // delta + 1
-
-        if nwin < 1:
-            return np.array([]), np.array([]), np.array([]), {}
-
-        window_name = self.window_type.get()
-        H = np.ones(N) if window_name == "rectangle" else get_window(window_name, N)
-        H2 = np.sum(H ** 2)
-
-        f = np.fft.rfftfreq(N, dt)
-        psd = np.zeros(len(f))
-        spsd = np.zeros(len(f))
-
-        for i in range(nwin):
-            xwin = x[i * delta:i * delta + N]
-            xmean = np.mean(xwin)
-            xH = (xwin - xmean) * H
-
-            sxH = np.abs(np.fft.rfft(xH)) ** 2 / (fs * H2)
-            if len(f) > 2:
-                sxH[1:-1] *= 2.0
-
-            psd += sxH
-            spsd += sxH ** 2
-
-        psd /= nwin
-        spsd = np.sqrt((spsd - psd ** 2 / nwin) / (nwin - 1))
-
-        info = {
-            'n': len(x),
-            'ntot': n,
-            'nwin': nwin,
-            'N': N,
-            'fs': fs,
-            'fres': fs / N,
-            'dt': dt,
-            'dT': N * dt,
-            'trange': [t[-len(x)], t[-1]],
-            'trange0': [t[0], t[-1]]
-        }
-
-        return f, psd, spsd, info
+        return welch_psd(
+            t, x, window=window, overlap=olap, window_type=self.window_type.get()
+        )
 
     def save_state(self):
         """
@@ -522,7 +504,9 @@ class PSDApp:
                 self.font_legend.set(state.get("font_legend", 10.0))
                 self.font_legend_bold.set(state.get("font_legend_bold", False))
                 self.x_axis_label_text.set(state.get("x_axis_label_text", "Frequency (Hz)"))
-                self.y_axis_label_text.set(state.get("y_axis_label_text", "SPL (dB)"))
+                self.y_axis_label_text.set(
+                    state.get("y_axis_label_text", DEFAULT_PSD_LABEL)
+                )
                 old_global_complete = state.get("only_complete_signal", False)
                 self.datasets = state.get("datasets", [])
                 for dataset in self.datasets:
