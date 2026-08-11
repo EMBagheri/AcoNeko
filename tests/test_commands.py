@@ -2,6 +2,7 @@
 Checks the installed commands, the operations of run_aconeko, plot_csv and the WAV conversion.
 """
 
+import json
 import re
 from importlib import import_module
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from scipy.io import loadmat, savemat, wavfile
 
 from aconeko import run_aconeko
+from aconeko.scripts.plot_csv import build_parser as plot_csv_parser, resolve_export_request
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 SCRIPTS = dict(re.findall(r'^([\w-]+) = "([\w.]+:\w+)"$', PYPROJECT.read_text().split("[project.scripts]")[1], re.M))
@@ -51,6 +53,47 @@ def test_a_yaml_file_is_solved_and_an_unknown_word_is_refused(monkeypatch, capsy
     error = capsys.readouterr().err
     assert "unknown operation 'slove'" in error
     assert all(operation in error for operation in run_aconeko.OPERATION_REGISTRY)
+
+
+def test_plot_csv_exports_next_to_the_state_file(tmp_path):
+    state = tmp_path / "profile.json"
+    for options, expected in [
+        ([f"--state={state}", "--png"], ("png", tmp_path / "profile.png")),
+        ([f"--state={state}", "--pdf", "figure"], ("pdf", Path("figure.pdf"))),
+        ([f"--state={state}"], None),
+    ]:
+        assert resolve_export_request(plot_csv_parser().parse_args(options)) == expected
+    with pytest.raises(SystemExit, match="require --state"):
+        resolve_export_request(plot_csv_parser().parse_args(["--svg"]))
+
+
+def test_plot_csv_calculators_are_arithmetic_and_a_state_file_runs_no_code(tmp_path):
+    from aconeko.scripts.plot_csv_gui import (
+        PLOT_STATE_SCHEMA, PLOT_STATE_VERSION, UnsafeCalculatorExpression,
+        evaluate_calculator_expression, load_plot_state,
+    )
+
+    a = np.array([-3.0, 4.0])
+    np.testing.assert_array_equal(evaluate_calculator_expression("np.sqrt(a * a) + 2", {"a": a}), [5.0, 6.0])
+    marker = tmp_path / "must-not-exist"
+    frame = {
+        "file_path": "data.csv", "x_column": "a", "y_column": "b", "x_scale_factor": 1.0, "y_scale_factor": 1.0,
+        "x_offset": 0.0, "y_offset": 0.0, "legend": "data", "line_color": "#000000", "line_width": 1.0,
+        "marker_type": "None", "marker_size": 5.0, "line_style": "-", "use_right_axis": False,
+        "calculators": [{"name": "b", "expression": f"__import__('pathlib').Path({str(marker)!r}).touch()"}],
+    }
+    state = {
+        "schema": PLOT_STATE_SCHEMA, "version": PLOT_STATE_VERSION, "csv_frames": [frame],
+        **dict.fromkeys(["x_limits", "y_limits", "y2_limits", "x_label", "y_label", "y2_label", "fig_title"], ""),
+        **dict.fromkeys(["x_scale_option", "y_scale_option", "y2_scale_option"], "linear"),
+        "font_option": "sans-serif", "font_size": "12", "legend_font_size": "10", "legend_location": "upper left",
+        "legend2_location": "upper right", "bold": False, "text_color": "#000000", "axis_thickness": 1.0,
+        "tick_thickness": 1.0, "tick_length": 5.0, "enable_right_axis": False, "dpi": 100,
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    with pytest.raises(UnsafeCalculatorExpression, match="only documented np"):
+        load_plot_state(tmp_path / "state.json")
+    assert not marker.exists()
 
 
 def test_an_npz_receiver_becomes_a_wav_file(tmp_path):
