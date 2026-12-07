@@ -9,7 +9,8 @@ To install aconeko, use pip from the repository root:
 ```
 pip install .                  # numpy, h5py, PyYAML, scipy, matplotlib and mpi4py (needs an MPI library)
 pip install ".[adios2]"        # ADIOS2 for in situ runs and volume sources, several ranks on one stream need an MPI build
-pip install ".[pysemtools]"    # pySEMTools for spectral-element volume sources from Neko
+pip install ".[pysemtools]"    # pySEMTools for spectral-element volume sources, the example opencfs_volume_source needs it
+# in situ, Python and the CFD code must use one ADIOS2 build, with two different versions the stream never opens
 ```
 
 The first line installs all required dependencies, including h5py without MPI support. If parallel_io in the config file is enabled, HDF5 and h5py need to be built with MPI support. By default, parallel_io is disabled.
@@ -17,12 +18,33 @@ The first line installs all required dependencies, including h5py without MPI su
 ## Running a case
 
 ```
-run_aconeko config.yml                  # one process
-mpirun -np 4 run_aconeko config.yml     # source points split over four ranks
-run_aconeko config.yml --check-config   # only reads and checks the file
+python examples/create_artificial_source.py   # synthetic_source.h5 in this folder, the source of the configuration below
+run_aconeko config.yml                        # one process
+mpirun -np 4 run_aconeko config.yml           # source points split over four ranks
+run_aconeko config.yml --check-config         # only reads and checks the file
 ```
 
-If the decomposition is set to receiver, the ranks share out the microphones instead. The HDF5 output is then written in parallel.
+If the decomposition is set to receiver, the ranks share out the microphones instead. This decomposition needs a mic_array. The HDF5 output is then written in parallel.
+
+## The source file
+
+```
+/static/points           # (n, 3) coordinates of the n source points
+/static/normals          # (n, 3) normals, only their direction counts
+/static/area             # (n) area of each source point
+/timestep_1              # group of the first step, attribute time, and DT for fwh_permeable
+/timestep_1/p            # (n) pressure
+/timestep_1/p_dot        # (n) time derivative of p
+/timestep_1/u            # (n, 3) velocity, fwh_permeable only
+/timestep_1/u_dot        # (n, 3) time derivative of u, fwh_permeable only
+/timestep_1/rho          # (n) density, fwh_permeable, optional, always with rho_dot
+/timestep_1/rho_dot      # (n) time derivative of rho
+/timestep_2              # one group per step, numbered from 1
+/ or /static             # attribute pressure_reference in Pa, subtracted from p, 0 if it is missing
+/static                  # attribute aconeko_surface_schema, the permeable surfaces, then one output file per surface
+```
+
+The script examples/create_artificial_source.py writes a first source file for the wall of a cylinder with an oscillating pressure. Wall normals point out of the fluid, into the body, as OpenFOAM writes them. The normals of a permeable surface point out of the enclosed volume.
 
 ## The configuration file
 
@@ -30,11 +52,8 @@ If the decomposition is set to receiver, the ranks share out the microphones ins
 # Setup for point microphones with Curle's analogy
 # only source, acoustic_parameters, receiver and output are required,
 # keys that are left out take their defaults
-simulation:
-  run_mode: offline # or online for a stream
-
 source:
-  mode: hdf5_batch # or adios2_stream
+  mode: hdf5_batch # or adios2_stream for an in situ run
   hdf5:
     source_file: synthetic_source.h5 # relative to the folder of the run
     start_step: 1 # default is 1
@@ -44,7 +63,7 @@ source:
       enabled: false # true resamples uneven timesteps onto even ones
     filter:
       enabled: false # zero-phase Butterworth low-pass filter of the source
-      cutoff_frequency: 1200.0
+      cutoff_frequency: 400.0 # Hz, below half the sampling rate of the source
       order: 5 # default is 5
   adios2: # used with adios2_stream
     io_name: curle_insitu_io
@@ -66,8 +85,7 @@ acoustic_parameters:
 acoustic_analogy:
   model: curle # or fwh, fwh_permeable
 
-rotating_frame: # enabled for fwh only
-  enabled: false
+rotating_frame: # used by fwh only
   omega: 0.0 # rad/s
   rotation_axis: [0.0, 0.0, 1.0]
   rotation_center: [0.0, 0.0, 0.0]
@@ -78,8 +96,8 @@ streaming:
   observer_batch_size: null # default is all microphones at once
 
 parallel:
-  decomposition: source # or receiver
-  parallel_io: false # true writes with parallel HDF5
+  decomposition: source # or receiver for a mic_array
+  parallel_io: false # true writes with parallel HDF5, for a mic_array
 
 receiver:
   type: point # or mic_array, directivity
@@ -106,8 +124,7 @@ receiver:
     bands: third_octave # or octave, band levels per angle in a _polar.csv file
     reference_pressure_pa: 2.0e-5 # default is 20 micropascal
 
-output:
-  format: npz # npz for point and directivity, hdf5 for mic_array
+output: # NPZ for point and directivity receivers, HDF5 for mic_array
   output_file: point_microphone_signal.npz # _surface_<id> added for several permeable surfaces
   write_xdmf: true # XDMF file of the HDF5 output for ParaView
   hdf5_dtype: float32 # or float64
@@ -135,32 +152,33 @@ import numpy as np
 signal = np.load("point_microphone_signal.npz")
 signal["time_vector"]     # time of every sample
 signal["p_acou"]          # acoustic pressure, one row per microphone
-signal["time_complete"]   # time range in which the signal is complete
+signal["time_complete"]   # time range in which each signal is complete
 ```
 
 ## Tools
 
 ```
 # every command answers --help
-create_xdmf synthetic_source.h5 --kind source        # XDMF file of a source file or a mic_array output
-convert_to_wav signal.npz 500                        # WAV file of the first microphone, amplitude factor 500
-run_aconeko wav signal.npz 500                       # convert_to_wav as an operation of run_aconeko
-plot_spectrum                                        # spectra of NPZ, WAV and MAT signals in a GUI
-plot_csv                                             # CSV data in a GUI
-concatenate_sources concatenate_sources.yml          # joins the source files of consecutive runs
-aconeko-spectral-report signal.npz --band-csv bands.csv   # narrowband and band levels, SPL
-aconeko-stream-hdf5-dump --steps 10                  # first steps of a stream as a source file
-aconeko-stream-source synthetic_source.h5            # mock CFD that replays a source file over SST
-aconeko-permeable-stream-source --surfaces surfaces.json  # mock CFD for permeable FW-H
-aconeko-volume-source source.bp                      # small mock volume-source file
+create_xdmf synthetic_source.h5 --kind source             # XDMF file of a source file or a mic_array output
+convert_to_wav point_microphone_signal.npz 500            # WAV file of the first microphone, amplitude factor 500
+run_aconeko wav point_microphone_signal.npz 500           # convert_to_wav as an operation of run_aconeko
+plot_spectrum                                             # spectra of NPZ, WAV and MAT signals in a GUI
+plot_csv                                                  # CSV data in a GUI
+concatenate_sources concatenate_sources.yml               # joins the source files of consecutive runs, see examples/concatenate_sources/run_example.sh
+aconeko-spectral-report point_microphone_signal.npz --band-csv bands.csv   # narrowband and band levels, SPL
+aconeko-stream-source synthetic_source.h5 &               # mock CFD that replays a source file over SST, it waits for a reader
+aconeko-stream-hdf5-dump --io-name curle_insitu_io --stream-name CurleStream --steps 10   # first steps of the stream as a source file out.h5
+aconeko-permeable-stream-source --surfaces examples/fwh_permeable_stream/surfaces.json &  # mock CFD for permeable FW-H
+aconeko-stream-hdf5-dump --steps 10 --output permeable.h5 # first steps of the permeable stream as a source file permeable.h5
+aconeko-volume-source mock_source.bp                      # small mock volume-source file
 ```
 
 ## In situ runs
 
-For an in situ run, the CFD streams the data over ADIOS2 SST. They are read by aconeko in the online run mode. In the same folder, aconeko is started first and the CFD second.
+For an in situ run, the CFD streams the data over ADIOS2 SST. They are read by aconeko with source.mode adios2_stream. In the same folder, aconeko is started first and the CFD second.
 
 ```
-# examples/cylinder_aeolian_incompressible/run_coupled.sh
+# examples/cylinder_aeolian_incompressible/run_coupled.sh, its streaming phase in the folder run after the warm-up
 run_aconeko config.yml > aconeko.log 2>&1 &
 mpirun -np 4 pisoFoam -parallel -case case > record.log 2>&1
 wait
@@ -170,10 +188,11 @@ OpenFOAM streams the data with the function objects adiosCurleWrite and adiosPer
 
 ## Volume sources for OpenCFS
 
-OpenFOAM writes Lighthill sources with the function object adiosVolumeSourceWrite. The command aconeko-interpolate maps Lighthill or PCWE sources onto the acoustic mesh of OpenCFS. It keeps the integral of the source in every cell.
+OpenFOAM writes Lighthill sources with the function object adiosVolumeSourceWrite. The command aconeko-interpolate maps Lighthill or PCWE sources onto the acoustic mesh of OpenCFS. It keeps the integral of the source as a whole and in every acoustic cell that holds whole CFD elements. In cells smaller than the CFD elements, every CFD point counts for the cell it lies in.
 
 ```
-aconeko-volume-source source.bp --steps 48   # mock source of the example opencfs_volume_source
+# in examples/opencfs_volume_source, as its run_example.sh
+aconeko-volume-source source.bp --steps 48   # mock source of 48 steps
 aconeko-interpolate case.yml                 # one process, nodal loads acouRhsLoad in a CFS HDF5 file
 cfs -p acoustics.xml acoustics               # OpenCFS reads the mesh and the loads from this file
 ```
@@ -212,14 +231,14 @@ In the OpenCFS case, snapToCFSTimeStep="true" makes OpenCFS step n read step n o
 
 ```
 source /path/to/OpenFOAM/etc/bashrc      # tested with OpenFOAM v2606
-export ADIOS2_ROOT=/path/to/adios2       # ADIOS2 built with MPI
+export ADIOS2_ROOT=/path/to/adios2       # ADIOS2 built with MPI, the build of the Python bindings of aconeko
 cd adapter/openfoam && ./Allwmake        # four libraries in FOAM_USER_LIBBIN, none in the OpenFOAM installation
 ```
 
 ## Examples
 
 ```
-# a light example runs with its run_example.sh, an example with a CFD with run_coupled.sh
+# a light example runs with its run_example.sh, an example with a CFD with run_coupled.sh, the comparison with compare_aeolian.py
 # run_coupled.sh needs OPENFOAM_ROOT for OpenFOAM
 # FOAM_RANKS gives the ranks of the cylinder cases (4 by default), WARMUP_END and RECORD_END shorten them
 point_microphone                  Curle at two point microphones, WAV file of the first one
@@ -244,9 +263,9 @@ opencfs_volume_source             mock volume source, aconeko-interpolate and Op
 ```
 pip install ".[dev]"
 python -m pytest tests -rs     # -rs gives the reason of each skip
-# a test is skipped only when the ADIOS2 bindings, h5py with MPI or pySEMTools are missing
+# a test is skipped only when ADIOS2, an ADIOS2 with MPI, h5py with MPI or pySEMTools is missing
 ```
 
 ## License
 
-aconeko is distributed under the MIT License, given in LICENSE. The OpenFOAM function objects in adapter/openfoam link against OpenFOAM and are distributed under the GNU General Public License version 3.
+aconeko is distributed under the MIT License, given in LICENSE. The OpenFOAM function objects in adapter/openfoam link against OpenFOAM and are distributed under the GNU General Public License, version 3 or any later version.
