@@ -22,6 +22,10 @@ RECEIVERS = {
         "type": "mic_array", "method": "from_existing_mesh",
         "from_existing_mesh": {"existing_mesh": "receivers.h5"},
     }, "hdf5"),
+    "directivity": ({"type": "directivity", "directivity": {
+        "kind": "hemisphere", "center_m": [0.0, 0.0, 0.0], "radius_m": 5.0,
+        "polar_axis": [0.0, 0.0, 1.0], "samples": [4, 8], "bands": "octave",
+    }}, "npz"),
 }
 
 
@@ -58,6 +62,8 @@ def test_every_receiver_type_loads(tmp_path, name):
     assert config.receiver.type == receiver["type"]
     if name == "mesh":
         assert config.receiver.from_existing_mesh.existing_mesh == (tmp_path / "receivers.h5").resolve()
+    if name == "directivity":
+        assert config.receiver.directivity.samples == (4, 8)
 
 
 @pytest.mark.parametrize(
@@ -95,6 +101,21 @@ def test_unknown_keys_are_refused_with_their_path(tmp_path, changes, message):
 def test_wrong_values_are_refused(tmp_path, changes, message):
     with pytest.raises(ConfigError, match=message):
         load(tmp_path, config_with(**changes))
+
+
+@pytest.mark.parametrize(
+    "directivity, message",
+    [
+        ({"kind": "arc", "samples": [5]}, "angular_span_deg"),
+        ({"kind": "circle", "samples": [8, 2]}, "samples must be"),
+        ({"kind": "circle", "samples": [8], "plane_normal": [0.0, 0.0, 0.0]}, "nonzero length"),
+        ({"kind": "circle", "samples": [8], "bands": "tenth_octave"}, "bands"),
+    ],
+)
+def test_wrong_directivity_receivers_are_refused(tmp_path, directivity, message):
+    receiver = {"type": "directivity", "directivity": {"center_m": [0.0, 0.0, 0.0], "radius_m": 2.0, **directivity}}
+    with pytest.raises(ConfigError, match=message):
+        load(tmp_path, config_with(receiver=receiver))
 
 
 def test_check_config_reports_without_running(tmp_path, capsys):

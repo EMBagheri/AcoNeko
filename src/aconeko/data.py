@@ -149,6 +149,25 @@ class CornersReceiverConfig:
 
 
 @dataclass(frozen=True)
+class DirectivityReceiverConfig:
+    """
+    Directivity receivers on an arc, a circle or a hemisphere around center_m at radius_m.
+    bands and reference_pressure_pa set the levels of the polar table.
+    """
+
+    kind: str
+    center_m: tuple[float, float, float]
+    radius_m: float
+    samples: tuple[int, ...]
+    plane_normal: tuple[float, float, float] | None = None
+    polar_axis: tuple[float, float, float] | None = None
+    reference_direction: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    angular_span_deg: tuple[float, float] | None = None
+    bands: str = "third_octave"
+    reference_pressure_pa: float = 2.0e-5
+
+
+@dataclass(frozen=True)
 class ReceiverConfig:
 
     type: str
@@ -156,6 +175,7 @@ class ReceiverConfig:
     point: PointReceiverConfig | None = None
     from_existing_mesh: ExistingMeshReceiverConfig | None = None
     from_corners: CornersReceiverConfig | None = None
+    directivity: DirectivityReceiverConfig | None = None
 
 
 @dataclass(frozen=True)

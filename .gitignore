@@ -11,5 +11,6 @@ examples/**/*.h5
 examples/**/*.npz
 examples/**/*.wav
 examples/**/*.xdmf
+examples/**/*.csv
 examples/**/*.sst
 examples/**/*.log

@@ -11,6 +11,7 @@ import h5py
 import numpy as np
 
 from .data import AconekoConfig, ReceiverConfig, ReceiverSet
+from .directivity import build_directivity_preset
 from .mesh import generate_plane_grid_with_topology
 
 
@@ -31,6 +32,10 @@ class ReceiverProvider:
 
 
 def create_receiver_set(config: ReceiverConfig):
+    """
+    Builds the points of point, mic array or directivity receivers, with the topology of a mic array if it has one.
+    """
+
     if config.type == "point":
         return _point_receivers(config)
 
@@ -39,6 +44,9 @@ def create_receiver_set(config: ReceiverConfig):
 
     if config.type == "mic_array" and config.method == "from_corners":
         return _corner_receivers(config)
+
+    if config.type == "directivity":
+        return _directivity_receivers(config)
 
     raise ValueError(f"Unsupported receiver configuration: {config}")
 
@@ -106,6 +114,15 @@ def _corner_receivers(config: ReceiverConfig):
     )
     _validate_points(points, "receiver.from_corners generated points")
     return ReceiverSet(points=points, topology=topology)
+
+
+def _directivity_receivers(config: ReceiverConfig):
+    if config.directivity is None:
+        raise ValueError("receiver.type='directivity' requires receiver.directivity.")
+
+    preset = build_directivity_preset(config.directivity)
+    points = _as_points(preset.points, f"receiver.directivity {preset.kind} points")
+    return ReceiverSet(points=points, topology=None)
 
 
 def _as_points(value, name: str):

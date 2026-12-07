@@ -17,6 +17,7 @@ from .data import (
     AconekoConfig,
     Adios2SourceConfig,
     CornersReceiverConfig,
+    DirectivityReceiverConfig,
     DisplayConfig,
     ExistingMeshReceiverConfig,
     Hdf5FilterConfig,
@@ -33,6 +34,12 @@ from .data import (
     SourceConfig,
     SourceRegionConfig,
     StreamingConfig,
+)
+from .directivity import (
+    BAND_FRACTIONS,
+    PRESET_KINDS,
+    DirectivityPresetError,
+    build_directivity_preset,
 )
 
 _ALLOWED_TOP_LEVEL = {
@@ -384,12 +391,13 @@ class ConfigLoader:
                 "point",
                 "from_existing_mesh",
                 "from_corners",
+                "directivity",
             },
             "receiver",
         )
         receiver_type = str(_required_value(raw, "type", "receiver")).lower()
         _ensure_choice(
-            "receiver.type", receiver_type, {"point", "mic_array"}
+            "receiver.type", receiver_type, {"point", "mic_array", "directivity"}
         )
         configured_method = None
         if "method" in raw:
@@ -477,6 +485,13 @@ class ConfigLoader:
                 ),
             )
 
+        directivity = None
+        if "directivity" in raw:
+            directivity = self._parse_directivity(
+                _optional_section(raw, "directivity", "receiver")
+            )
+
+        # Point and directivity receivers need no method
         if receiver_type == "point":
             if point is None:
                 _required_section(raw, "point", "receiver")
@@ -484,6 +499,15 @@ class ConfigLoader:
                 type=receiver_type,
                 method=None,
                 point=point,
+            )
+
+        if receiver_type == "directivity":
+            if directivity is None:
+                _required_section(raw, "directivity", "receiver")
+            return ReceiverConfig(
+                type=receiver_type,
+                method=None,
+                directivity=directivity,
             )
 
         if configured_method is None:
@@ -505,6 +529,111 @@ class ConfigLoader:
             method=method,
             from_corners=corners,
         )
+
+    def _parse_directivity(self, raw: dict[str, Any]):
+        """
+        Parses an arc, circle or hemisphere of directivity receivers.
+        """
+
+        label = "receiver.directivity"
+        kind = str(_required_value(raw, "kind", label)).lower()
+        _ensure_choice(f"{label}.kind", kind, set(PRESET_KINDS))
+        # A hemisphere has a polar axis, an arc or circle a plane normal
+        axis_key = "polar_axis" if kind == "hemisphere" else "plane_normal"
+        allowed = {
+            "kind",
+            "center_m",
+            "radius_m",
+            axis_key,
+            "reference_direction",
+            "samples",
+            "bands",
+            "reference_pressure_pa",
+        }
+        if kind == "arc":
+            allowed.add("angular_span_deg")
+        _reject_unknown_keys(raw, allowed, label)
+
+        center = _parse_finite_vector3(
+            _required_value(raw, "center_m", label), f"{label}.center_m"
+        )
+        radius = _parse_finite_float(
+            _required_value(raw, "radius_m", label), f"{label}.radius_m"
+        )
+        axis = _parse_finite_vector3(
+            raw.get(axis_key, (0.0, 0.0, 1.0)), f"{label}.{axis_key}"
+        )
+        reference = _parse_finite_vector3(
+            raw.get("reference_direction", (1.0, 0.0, 0.0)),
+            f"{label}.reference_direction",
+        )
+
+        # samples is [n_angles], or [n_polar, n_azimuth] for a hemisphere
+        expected_samples = 2 if kind == "hemisphere" else 1
+        samples_raw = raw.get("samples", None)
+        if (
+            not isinstance(samples_raw, (list, tuple))
+            or len(samples_raw) != expected_samples
+            or any(
+                not _is_strict_integer(value) or int(value) < 1
+                for value in samples_raw
+            )
+        ):
+            shape = "[n_polar, n_azimuth]" if kind == "hemisphere" else "[n_angles]"
+            raise ConfigError(
+                f"{label}.samples must be {shape} with positive integer "
+                f"counts for a '{kind}' preset, got {samples_raw!r}."
+            )
+        samples = tuple(int(value) for value in samples_raw)
+
+        span = None
+        if kind == "arc":
+            span_raw = _required_value(raw, "angular_span_deg", label)
+            if (
+                not isinstance(span_raw, (list, tuple))
+                or len(span_raw) != 2
+                or any(isinstance(value, bool) for value in span_raw)
+            ):
+                raise ConfigError(
+                    f"{label}.angular_span_deg must be a two-element "
+                    "[first_deg, last_deg] list."
+                )
+            span = (
+                _parse_finite_float(span_raw[0], f"{label}.angular_span_deg[0]"),
+                _parse_finite_float(span_raw[1], f"{label}.angular_span_deg[1]"),
+            )
+
+        bands = str(raw.get("bands", "third_octave")).lower()
+        _ensure_choice(f"{label}.bands", bands, set(BAND_FRACTIONS))
+
+        reference_pressure = _parse_finite_float(
+            raw.get("reference_pressure_pa", 2.0e-5),
+            f"{label}.reference_pressure_pa",
+        )
+        if reference_pressure <= 0.0:
+            raise ConfigError(
+                f"{label}.reference_pressure_pa must be strictly positive, "
+                f"got {reference_pressure!r}."
+            )
+
+        directivity = DirectivityReceiverConfig(
+            kind=kind,
+            center_m=center,
+            radius_m=radius,
+            samples=samples,
+            plane_normal=None if kind == "hemisphere" else axis,
+            polar_axis=axis if kind == "hemisphere" else None,
+            reference_direction=reference,
+            angular_span_deg=span,
+            bands=bands,
+            reference_pressure_pa=reference_pressure,
+        )
+        # Build the receiver points once to check the preset
+        try:
+            build_directivity_preset(directivity)
+        except DirectivityPresetError as error:
+            raise ConfigError(f"{label}: {error}") from error
+        return directivity
 
     def _parse_output(self, raw: dict[str, Any]):
         _reject_unknown_keys(
@@ -649,7 +778,7 @@ class ConfigLoader:
             if not config.parallel.parallel_io:
                 raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
 
-        if config.receiver.type == "point" and config.output.format != "npz":
+        if config.receiver.type in {"point", "directivity"} and config.output.format != "npz":
             raise ConfigError(
                 f"receiver.type='{config.receiver.type}' requires output.format='npz'."
             )
@@ -711,11 +840,34 @@ def _reject_unknown_keys(raw: Mapping[Any, Any], allowed: set[str], path: str):
     )
 
 
+
+def _parse_finite_vector3(value: Any, name: str) -> tuple[float, float, float]:
+    vector = _parse_optional_vector3(value, None, name)
+    if not np.all(np.isfinite(vector)):
+        raise ConfigError(f"{name} must contain three finite values.")
+    return vector
+
+
 def _parse_bool(value: Any, name: str) -> bool:
 
     if not isinstance(value, (bool, np.bool_)):
         raise ConfigError(f"{name} must be a boolean, got {value!r}.")
     return bool(value)
+
+
+def _parse_finite_float(value: Any, name: str) -> float:
+
+    if isinstance(value, (bool, np.bool_)):
+        raise ConfigError(f"{name} must be a finite number, got {value!r}.")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ConfigError(
+            f"{name} must be a finite number, got {value!r}."
+        ) from error
+    if not np.isfinite(parsed):
+        raise ConfigError(f"{name} must be finite, got {value!r}.")
+    return parsed
 
 
 def _optional_float(value: Any):

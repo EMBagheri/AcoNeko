@@ -110,7 +110,27 @@ class AcousticStreamingProcessor:
             with self.profiler.section("source_reader.close"):
                 self.source_reader.close()
             if success:
+                self._publish_directivity_table()
                 self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
+
+    def _publish_directivity_table(self):
+        """
+        Writes the polar table of the directivity receivers for each output file.
+        """
+
+        if self.config.receiver.type != "directivity" or not self.mpi_context.is_root:
+            return
+        from .directivity import write_directivity_polar_table
+
+        surface_writers = getattr(self, "_permeable_surface_writers", None) or {}
+        outputs = [
+            _surface_output_file(self.config.output.output_file, surface_id)
+            for surface_id in sorted(surface_writers)
+        ] or [Path(self.config.output.output_file)]
+        for output_file in outputs:
+            npz_path, csv_path = write_directivity_polar_table(self.config, output_file)
+            if self.mpi_context.should_print(self.config.display.print_rank):
+                print(f"[aconeko] polar table: {npz_path} and {csv_path}", flush=True)
 
     def _apply_preprocessing_if_needed(self):
         """

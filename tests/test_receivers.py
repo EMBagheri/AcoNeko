@@ -1,3 +1,7 @@
+"""
+Checks the point, array, mesh and directivity receivers and the polar table.
+"""
+
 import h5py
 import numpy as np
 import pytest
@@ -5,7 +9,7 @@ import pytest
 from aconeko.config import ConfigLoader
 from aconeko.mesh import generate_plane_grid_with_topology
 from aconeko.receivers import create_receiver_set
-from helpers import solver_config, write_config
+from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 
 def receivers_of(tmp_path, receiver, output_format="npz"):
@@ -68,3 +72,55 @@ def test_a_broken_mesh_is_refused(tmp_path, topology, message):
     write_mesh(tmp_path / "mesh.h5", topology)
     with pytest.raises(ValueError, match=message):
         receivers_of(tmp_path, MESH, "hdf5")
+
+
+@pytest.mark.parametrize(
+    "preset, count",
+    [
+        ({"kind": "arc", "samples": [7], "angular_span_deg": [0.0, 180.0]}, 7),
+        ({"kind": "circle", "samples": [12]}, 12),
+        ({"kind": "hemisphere", "samples": [4, 8], "polar_axis": [0.0, 0.0, 1.0]}, None),
+    ],
+)
+def test_directivity_presets_lie_on_their_sphere(tmp_path, preset, count):
+    center = np.array([1.0, -2.0, 0.5])
+    receiver = {"type": "directivity", "directivity": {"center_m": center.tolist(), "radius_m": 3.0, **preset}}
+    points = receivers_of(tmp_path, receiver).points
+    if count is not None:
+        assert points.shape == (count, 3)
+    np.testing.assert_allclose(np.linalg.norm(points - center, axis=1), 3.0, rtol=1.0e-12)
+    if preset["kind"] == "hemisphere":
+        assert np.all(points[:, 2] >= center[2] - 1.0e-12)
+    else:
+        np.testing.assert_allclose(points[:, 2], center[2], atol=1.0e-12)
+
+
+def test_an_arc_around_a_dipole_gives_the_cosine_pattern_in_the_polar_table(tmp_path):
+    times = np.arange(1001) * 0.002
+    w = 2.0 * np.pi * 2.0
+    source = write_source(
+        tmp_path / "source.h5", [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], [1.0], times,
+        {"p": np.sin(w * times)[:, None], "p_dot": w * np.cos(w * times)[:, None]},
+        attrs={"pressure_reference": 0.0},
+    )
+    config = solver_config(source, tmp_path / "arc.npz")
+    config["receiver"] = {"type": "directivity", "directivity": {
+        "kind": "arc", "center_m": [0.0, 0.0, 0.0], "radius_m": 2.0, "plane_normal": [0.0, 0.0, 1.0],
+        "reference_direction": [1.0, 0.0, 0.0], "angular_span_deg": [0.0, 180.0], "samples": [7],
+        "bands": "octave",
+    }}
+    run_solver(config, tmp_path)
+
+    with np.load(tmp_path / "arc_polar.npz") as table:
+        angles, overall = table["angle_deg"], table["overall_level_db"]
+        assert str(table["bands"]) == "octave" and table["level_db"].shape[0] == 7
+    assert (tmp_path / "arc_polar.csv").read_text().startswith("# schema ")
+    np.testing.assert_allclose(angles, np.linspace(0.0, 180.0, 7))
+
+    # On-axis level from the signal of the first microphone
+    on_axis_rms = np.std(load_signals(tmp_path / "arc.npz")[1][0])
+    assert overall[0] == pytest.approx(20.0 * np.log10(on_axis_rms / 2.0e-5), abs=0.05)
+    # Cosine pattern of a compact dipole along x
+    for index in (1, 2, 4, 5):
+        assert overall[index] == pytest.approx(overall[0] + 20.0 * np.log10(abs(np.cos(np.deg2rad(angles[index])))), abs=0.05)
+    assert overall[3] < overall[0] - 100.0

@@ -5,12 +5,30 @@ Directivity receivers on an arc, a circle or a hemisphere with their polar table
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
 
 import numpy as np
+
+from .spectral_toolkit import (
+    REFERENCE_PRESSURE_PA,
+    octave_band_spectrum,
+    overall_level,
+    periodogram,
+    sound_pressure_level,
+)
+
 
 Array = np.ndarray
 
 PRESET_KINDS: tuple[str, ...] = ("arc", "circle", "hemisphere")
+BAND_FRACTIONS: dict[str, int] = {"octave": 1, "third_octave": 3}
+POLAR_TABLE_SCHEMA = "aconeko.directivity.polar_table.v1"
+POLAR_TABLE_WINDOW = "hann"
+HISTORY_LEVEL_CONVENTION = (
+    "L = 10 log10 of band power over p_ref^2, from the one-sided PSD. The PSD "
+    "uses the whole mean-removed receiver pressure history and a Hann taper."
+)
 HEMISPHERE_RESOLUTION_NOTE = (
     "The half-sphere grid is equal-angle in latitude and longitude. The pole is sampled once."
 )
@@ -406,3 +424,223 @@ def format_preset_log_line(preset: DirectivityPreset, name: str) -> str:
         f"{axis_name}=[{axis}] reference_direction=[{reference}] "
         f"{extent}, {preset.point_count} receivers."
     )
+
+
+
+
+
+
+
+@dataclass(frozen=True)
+class PolarTable:
+    """
+    Band levels and overall_level_db of each receiver of a preset.
+    level_db has shape (n_points, n_bands).
+    """
+
+    preset: DirectivityPreset
+    level_db: Array
+    band_center_hz: Array
+    band_lower_hz: Array
+    band_upper_hz: Array
+    overall_level_db: Array
+    reference_pressure_pa: float
+    bands: str
+
+
+def history_polar_table(
+    preset: DirectivityPreset,
+    time: Array,
+    pressure: Array,
+    *,
+    bands: str = "third_octave",
+    reference_pressure_pa: float = REFERENCE_PRESSURE_PA,
+) -> PolarTable:
+    """
+    Computes level_db and overall_level_db of each receiver from its pressure history.
+
+    Parameters
+    ----------
+    preset : DirectivityPreset
+        Receiver geometry of the run.
+    time : ndarray
+        Times of the pressure samples, shape (n_times,).
+    pressure : ndarray
+        Pressure history of each receiver, shape (n_points, n_times).
+    bands : str, optional
+        octave or third_octave (default is third_octave).
+    reference_pressure_pa : float, optional
+        Reference pressure of the levels (default is REFERENCE_PRESSURE_PA).
+
+    Returns
+    -------
+    PolarTable
+        Levels for each receiver and band.
+    """
+
+    fraction = BAND_FRACTIONS.get(str(bands))
+    if fraction is None:
+        raise DirectivityPresetError(
+            f"bands must be one of "
+            f"{', '.join(sorted(BAND_FRACTIONS))}, got {bands!r}."
+        )
+    times = np.asarray(time, dtype=np.float64)
+    values = np.asarray(pressure, dtype=np.float64)
+    if values.shape != (preset.point_count, times.size) or times.size < 2:
+        raise DirectivityPresetError(
+            "polar table pressure must have "
+            f"shape {(preset.point_count, times.size)} with at least two "
+            f"samples, got {values.shape}."
+        )
+    # Hann windowed PSD of each receiver
+    frequencies, psd = periodogram(
+        values.T, 1.0 / float(np.mean(np.diff(times))), window=POLAR_TABLE_WINDOW
+    )
+    # Band power of each receiver
+    centers, lower, upper, power = octave_band_spectrum(
+        frequencies, psd, fraction=fraction
+    )
+    reference = float(reference_pressure_pa)
+    return PolarTable(
+        preset=preset,
+        level_db=np.ascontiguousarray(
+            sound_pressure_level(power, reference_pressure_pa=reference).T
+        ),
+        band_center_hz=centers,
+        band_lower_hz=lower,
+        band_upper_hz=upper,
+        overall_level_db=np.atleast_1d(
+            overall_level(frequencies, psd, reference_pressure_pa=reference)
+        ),
+        reference_pressure_pa=reference,
+        bands=str(bands),
+    )
+
+
+def write_directivity_polar_table(config, output_file) -> tuple[Path, Path]:
+    settings = config.receiver.directivity
+    output_file = Path(output_file)
+    with np.load(output_file, allow_pickle=False) as signals:
+        time = np.asarray(signals["time_vector"], dtype=np.float64)
+        pressure = np.asarray(signals["p_acou"], dtype=np.float64)
+    table = history_polar_table(
+        build_directivity_preset(settings),
+        time,
+        pressure,
+        bands=settings.bands,
+        reference_pressure_pa=settings.reference_pressure_pa,
+    )
+    return write_polar_table(output_file, table, name=output_file.stem)
+
+
+def polar_table_paths(output_file: str | Path) -> tuple[Path, Path]:
+    """
+    Returns the paths of the NPZ and CSV polar tables, stem_polar.npz and stem_polar.csv.
+    """
+
+    stem = Path(output_file)
+    if stem.suffix:
+        stem = stem.with_suffix("")
+    base = stem.with_name(f"{stem.name}_polar")
+    return base.with_suffix(".npz"), base.with_suffix(".csv")
+
+
+def write_polar_table(
+    output_file: str | Path,
+    table: PolarTable,
+    *,
+    name: str,
+) -> tuple[Path, Path]:
+    """
+    Writes the polar table as an NPZ file and a CSV file.
+    """
+
+    npz_path, csv_path = polar_table_paths(output_file)
+    npz_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _table_arrays(table, name=name)
+    _atomic_write(npz_path, lambda stream: np.savez(stream, **payload))
+    text = _table_csv_text(table, name=name)
+    _atomic_write(csv_path, lambda stream: stream.write(text.encode("utf-8")))
+    return npz_path, csv_path
+
+
+def _atomic_write(path: Path, emit) -> None:
+
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    try:
+        with temporary.open("wb") as stream:
+            emit(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _angle_columns(preset: DirectivityPreset) -> list[tuple[str, Array]]:
+    if preset.polar_angles_deg is None:
+        return [("angle_deg", np.asarray(preset.angles_deg, dtype=np.float64))]
+    return [
+        (
+            "polar_angle_deg",
+            np.asarray(preset.polar_angles_deg, dtype=np.float64),
+        ),
+        ("azimuth_deg", np.asarray(preset.angles_deg, dtype=np.float64)),
+    ]
+
+
+
+def _table_arrays(table: PolarTable, *, name: str) -> dict[str, Array]:
+    preset = table.preset
+    payload: dict[str, Array] = {
+        "schema": np.asarray(POLAR_TABLE_SCHEMA),
+        "output_name": np.asarray(str(name)),
+        "points_m": np.asarray(preset.points, dtype=np.float64),
+        "level_db": np.asarray(table.level_db, dtype=np.float64),
+        "band_center_hz": np.asarray(table.band_center_hz, dtype=np.float64),
+        "band_lower_hz": np.asarray(table.band_lower_hz, dtype=np.float64),
+        "band_upper_hz": np.asarray(table.band_upper_hz, dtype=np.float64),
+        "overall_level_db": np.asarray(table.overall_level_db, dtype=np.float64),
+        "reference_pressure_pa": np.float64(table.reference_pressure_pa),
+        "level_convention": np.asarray(HISTORY_LEVEL_CONVENTION),
+        "bands": np.asarray(table.bands),
+    }
+    for label, values in _angle_columns(preset):
+        payload[label] = values
+    for key, value in preset_metadata(preset).items():
+        payload[key] = value if isinstance(value, np.ndarray) else np.asarray(value)
+    return payload
+
+
+def _table_csv_text(table: PolarTable, *, name: str) -> str:
+    preset = table.preset
+    angle_columns = _angle_columns(preset)
+    headers = [label for label, _ in angle_columns]
+    headers.append("overall_level_db")
+    for index, value in enumerate(table.band_center_hz):
+        tag = f"{float(value):.6g}hz".replace(".", "p")
+        headers.append(f"band_{index:04d}_{tag}_level_db")
+    lines = [
+        f"# schema {POLAR_TABLE_SCHEMA}",
+        f"# output_name {name}",
+        f"# {format_preset_log_line(preset, name)[len('[aconeko] '):]}",
+        f"# level_convention {HISTORY_LEVEL_CONVENTION}",
+        f"# reference_pressure_pa {table.reference_pressure_pa:.17g}",
+        "# band_center_hz "
+        + " ".join(f"{value:.17g}" for value in table.band_center_hz),
+        f"# bands {table.bands}",
+        ",".join(headers),
+    ]
+    for row in range(preset.point_count):
+        cells = [f"{values[row]:.17g}" for _, values in angle_columns]
+        cells.append(f"{float(table.overall_level_db[row]):.17g}")
+        cells.extend(f"{float(value):.17g}" for value in table.level_db[row])
+        lines.append(",".join(cells))
+    return "\n".join(lines) + "\n"
