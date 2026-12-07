@@ -2,6 +2,8 @@
 Checks that a source streamed over ADIOS2/SST gives the result of the offline run.
 """
 
+import json
+import sys
 import uuid
 
 import h5py
@@ -74,13 +76,13 @@ SPHERE = {"sphere": {"surface_id": 0, "center": [0.0, 0.0, 0.0], "radius": 0.25,
 STEPS = 120
 
 
-def permeable_offline(tmp_path):
+def permeable_offline(tmp_path, spacing=DEFAULT_DT):
     """
     Writes p, p_dot, u and u_dot of the mock monopole on the sphere to a source file and runs it offline.
     """
 
     geometry = build_surface_geometry(load_surface_spec(SPHERE))
-    times = -0.005 + np.arange(STEPS) * DEFAULT_DT
+    times = -0.005 + np.arange(STEPS) * spacing
     fields = [
         analytic_monopole_fields(
             geometry.points, monopole_center(geometry), t, frequency=100.0, q0=DEFAULT_Q0,
@@ -91,7 +93,7 @@ def permeable_offline(tmp_path):
     source = write_source(
         tmp_path / "input.h5", geometry.points, geometry.normals, geometry.area, times,
         {name: np.array([getattr(f, name) for f in fields]) for name in ("p", "p_dot", "u", "u_dot")},
-        dt=DEFAULT_DT,
+        dt=spacing,
     )
     config = solver_config(source, tmp_path / "offline.npz", receivers=[(2.0, 0.0, 0.0), (0.0, 0.0, 3.0)], model="fwh_permeable")
     config["acoustic_parameters"]["density"] = DEFAULT_RHO0
@@ -100,11 +102,43 @@ def permeable_offline(tmp_path):
 
 
 def producer(stream):
-    import json
-
     return python_module(
         "aconeko.scripts.permeable_stream_source", "--surfaces", json.dumps(SPHERE),
         "--stream-name", stream, "--io-name", f"{stream}_io", "--steps", STEPS,
+    )
+
+
+# Mock producer with the CFD step as meta dt and samples three steps apart
+EVERY_THIRD_STEP = """
+import sys
+from aconeko.scripts import permeable_stream_source as mock
+
+every_step = mock.dynamic_meta
+
+
+def every_third_step(*, step, dt, **rest):
+    meta = every_step(step=step, dt=dt, **rest).reshape(-1, 4)
+    meta[:, 1] = dt / 3.0
+    meta[:, 2] = 3.0 * step
+    return meta.reshape(-1)
+
+
+mock.dynamic_meta = every_third_step
+sys.exit(mock.main(sys.argv[1:]))
+"""
+
+
+def every_third_step(stream):
+    return [
+        sys.executable, "-c", EVERY_THIRD_STEP, "--surfaces", json.dumps(SPHERE), "--stream-name", stream,
+        "--io-name", f"{stream}_io", "--steps", STEPS, "--dt", 3.0 * DEFAULT_DT,
+    ]
+
+
+def dump(stream, output, steps):
+    return python_module(
+        "aconeko.scripts.stream_hdf5_dump", "--stream-name", stream, "--io-name", f"{stream}_io",
+        "--output", output, "--steps", steps, "--no-xdmf",
     )
 
 
@@ -137,7 +171,7 @@ def test_a_dump_of_a_stream_written_every_second_step_replays_like_in_situ(tmp_p
         tmp_path / "input.h5", np.column_stack((0.1 * phase, np.sin(phase), np.cos(phase))), [[1.0, 0.0, 0.0]] * 8,
         np.full(8, 0.5), times,
         {"p": np.sin(w * times[:, None] + phase), "p_dot": w * np.cos(w * times[:, None] + phase)},
-        dt=1.0e-3,
+        dt=0.5e-3,
     )
     with h5py.File(source, "a") as h5:
         for index in range(len(times), 0, -1):
@@ -152,14 +186,29 @@ def test_a_dump_of_a_stream_written_every_second_step_replays_like_in_situ(tmp_p
     )
     stream = f"dump_{stream}"
     run_pair(
-        python_module(
-            "aconeko.scripts.stream_hdf5_dump", "--stream-name", stream, "--io-name", f"{stream}_io",
-            "--output", tmp_path / "dump.h5", "--steps", len(times), "--no-xdmf",
-        ),
+        dump(stream, tmp_path / "dump.h5", len(times)),
         python_module("aconeko.scripts.stream_source", source, "--stream-name", stream, "--io-name", f"{stream}_io"),
         tmp_path, stop_producer=True,
     )
     run_solver(solver_config(tmp_path / "dump.h5", tmp_path / "replay.npz", receivers), tmp_path, "replay")
+    compare(tmp_path / "replay.npz", tmp_path / "online.npz")
+
+
+def test_permeable_samples_three_cfd_steps_apart_in_situ_and_from_a_dump(tmp_path):
+    require_adios2()
+    config = permeable_offline(tmp_path, spacing=3.0 * DEFAULT_DT)
+    replay = {
+        **config, "source": {"mode": "hdf5_batch", "hdf5": {"source_file": str(tmp_path / "dump.h5")}},
+        "output": {**config["output"], "output_file": str(tmp_path / "replay.npz")},
+    }
+    online_config, stream = online(config, "every_third")
+    online_config["output"]["output_file"] = str(tmp_path / "online.npz")
+    run_pair(python_module("aconeko.run_aconeko", write_config(online_config, tmp_path / "online.yml")), every_third_step(stream), tmp_path)
+    compare(tmp_path / "online.npz", tmp_path / "offline.npz")
+
+    stream = f"dump_{stream}"
+    run_pair(dump(stream, tmp_path / "dump.h5", STEPS), every_third_step(stream), tmp_path, stop_producer=True)
+    run_solver(replay, tmp_path, "replay")
     compare(tmp_path / "replay.npz", tmp_path / "online.npz")
 
 

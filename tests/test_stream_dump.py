@@ -34,7 +34,7 @@ class StreamStandIn:
         )
         self.steps = [
             SourceStep(
-                step_index=2 * i, write_step=i, time=-0.2 + 0.05 * (i - 1), dt=0.05, p=10.0 * i + row, p_dot=20.0 * i - row,
+                step_index=2 * i, write_step=i, time=-0.2 + 0.05 * (i - 1), dt=0.025, p=10.0 * i + row, p_dot=20.0 * i - row,
                 source_slice=slice(0, 5), u=np.column_stack((row + i, row, -row)), u_dot=np.ones((5, 3)) * i,
                 rho=1.2 + 0.01 * row, rho_dot=0.001 * row,
             )
@@ -81,7 +81,7 @@ def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_p
         for index in (1, 2):
             group, step = h5[f"timestep_{index}"], stand_in.steps[index - 1]
             assert set(group) == set(PERMEABLE_FIELDS)
-            assert group.attrs["time"] == step.time and group.attrs["DT"] == step.dt
+            assert group.attrs["time"] == step.time and group.attrs["DT"] == stand_in.steps[1].time - stand_in.steps[0].time
             for name in PERMEABLE_FIELDS:
                 np.testing.assert_array_equal(group[name][...], getattr(step, name))
     grids = ElementTree.parse(tmp_path / "dump.xmf").getroot().findall("./Domain/Grid/Grid")
@@ -169,7 +169,7 @@ def test_a_permeable_stream_dump_replays_offline_into_one_output_per_surface(tmp
                 q0=DEFAULT_Q0, rho0=DEFAULT_RHO0, sound_speed=DEFAULT_SOUND_SPEED, density_mode="none",
             )
             group = h5[f"timestep_{step}"]
-            assert set(group) == {"p", "p_dot", "u", "u_dot"} and group.attrs["DT"] == DT
+            assert set(group) == {"p", "p_dot", "u", "u_dot"} and np.isclose(group.attrs["DT"], DT, rtol=1.0e-12)
             for name in ("p", "p_dot", "u", "u_dot"):
                 np.testing.assert_allclose(group[name][...], getattr(fields, name), rtol=1.0e-12, atol=1.0e-12)
 

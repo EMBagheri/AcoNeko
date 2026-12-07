@@ -254,6 +254,7 @@ class _OfflineLayoutWriter:
         self.h5: h5py.File | None = None
         self._opened = False
         self._written_steps: set[int] = set()
+        self._previous_time: float | None = None
         self._density_explicit: bool | None = None
 
     def open(self, geometry) -> None:
@@ -333,12 +334,14 @@ class _OfflineLayoutWriter:
         }
         # Number the groups by write, as in a Curle source file
         group_name = f"timestep_{len(self._written_steps) + 1}"
+        # DT is the time to the previous sample, the first group takes the second one
+        dt = step.dt if self._previous_time is None else step.time - self._previous_time
 
         if self.write_path == "mpio":
             h5 = self._require_file()
             group = h5.create_group(group_name)
             group.attrs["time"] = np.float64(step.time)
-            group.attrs["DT"] = np.float64(step.dt)
+            group.attrs["DT"] = np.float64(dt)
             for name, local in local_values.items():
                 dataset = group.create_dataset(
                     name,
@@ -354,13 +357,16 @@ class _OfflineLayoutWriter:
             if self.mpi_context.is_root:
                 group = self._require_file().create_group(group_name)
                 group.attrs["time"] = np.float64(step.time)
-                group.attrs["DT"] = np.float64(step.dt)
+                group.attrs["DT"] = np.float64(dt)
                 for name, values in gathered.items():
                     assert values is not None
                     self._validate_global_array(name, values)
                     group.create_dataset(name, data=values, dtype=np.float64)
+        if len(self._written_steps) == 1 and self.h5 is not None:
+            self.h5["timestep_1"].attrs["DT"] = np.float64(dt)
 
         self._written_steps.add(step_index)
+        self._previous_time = float(step.time)
 
     def close(self) -> None:
         if not self._opened and self.h5 is None:
