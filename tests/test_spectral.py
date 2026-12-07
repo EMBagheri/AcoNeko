@@ -11,7 +11,8 @@ from scipy.signal import get_window
 
 from aconeko import spectral_toolkit as st
 from aconeko.scripts.psd_welch import GUI_WINDOW_NAMES, welch_psd
-from helpers import command_env
+from aconeko.scripts.spectral_report import main as spectral_report
+from helpers import command_env, run_solver, solver_config, write_source
 
 FS = 2048.0
 
@@ -70,6 +71,29 @@ def test_octave_bands_levels_and_a_weighting():
     assert st.sound_pressure_level(np.array(1.0)) == pytest.approx(93.9794000867, abs=1.0e-8)
     for frequency, level in [(10.0, -70.4), (100.0, -19.1), (1000.0, 0.0), (10000.0, -2.5), (20000.0, -9.3)]:
         assert st.a_weighting_db(np.array(frequency)) == pytest.approx(level, abs=0.12)
+
+
+def test_the_report_reads_a_solver_output(tmp_path, capsys):
+    times = np.arange(2048) / FS
+    w = 2.0 * np.pi * 200.0
+    source = write_source(
+        tmp_path / "input.h5", [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], [1.0], times,
+        {"p": np.sin(w * times)[:, None], "p_dot": w * np.cos(w * times)[:, None]},
+    )
+    run_solver(solver_config(source, tmp_path / "out.npz", receivers=[(2.0, 0.0, 0.0), (0.0, 2.0, 0.0)]), tmp_path)
+    narrow, bands = tmp_path / "narrow.csv", tmp_path / "bands.csv"
+    arguments = [str(tmp_path / "out.npz"), "--narrowband-csv", str(narrow), "--band-csv", str(bands), "--segment-steps", "512", "--a-weighting"]
+    assert spectral_report(arguments) == 0
+    out = capsys.readouterr().out
+    assert "receiver 1: overall level" in out and "dB(A)" in out
+    rows = np.loadtxt(narrow, delimiter=",", skiprows=1)
+    peak = rows[np.argmax(rows[:, 1]), 0]
+    assert abs(peak - 200.0) <= FS / 512
+    assert "band_level_db_a_receiver_1" in bands.read_text()
+
+    np.savez(tmp_path / "junk.npz", something=np.arange(4.0))
+    with pytest.raises(SystemExit, match="No time array found"):
+        spectral_report([str(tmp_path / "junk.npz")])
 
 
 @pytest.mark.parametrize("window", GUI_WINDOW_NAMES)

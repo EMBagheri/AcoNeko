@@ -42,6 +42,23 @@ def load_npz_signal(file_path: str | Path, field: str | None = None, column: int
     return time, signal, pressure_key
 
 
+def load_npz_signals(file_path: str | Path, field: str | None = None):
+    """
+    Loads all pressure signals of an NPZ file, one column per signal.
+    """
+
+    time, pressure, pressure_key, time_axis = _read_npz_signal_arrays(file_path, field)
+    arr = np.asarray(pressure)
+    if arr.ndim == 1:
+        signals = select_signal_column(arr, time.size, time_axis=time_axis)[:, None]
+    else:
+        axis = _resolve_time_axis(arr, time.size, time_axis)
+        signals = np.moveaxis(arr, axis, 0).reshape(time.size, -1).astype(float, copy=False)
+    for column in range(signals.shape[1]):
+        validate_uniform_time(time, signals[:, column])
+    return time, signals, pressure_key
+
+
 def _read_npz_signal_arrays(file_path: str | Path, field: str | None):
     """
     Reads the time array, the pressure array and its time axis entry.
