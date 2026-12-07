@@ -119,7 +119,12 @@ def _static_fingerprint(static: h5py.Group) -> str:
     Hashes the datasets and attributes of the static group.
     """
     hasher = hashlib.sha256()
-    _hash_attributes(hasher, static.attrs)
+    attributes = dict(static.attrs)
+    if "pressure_reference" in attributes:
+        reference = np.asarray(attributes["pressure_reference"])
+        if reference.shape == () and reference.dtype.kind in "iuf":
+            attributes["pressure_reference"] = np.float64(reference)
+    _hash_attributes(hasher, attributes)
 
     def visit(name, obj):
         if isinstance(obj, h5py.Group):

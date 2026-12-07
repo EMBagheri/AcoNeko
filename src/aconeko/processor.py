@@ -123,7 +123,7 @@ class AcousticStreamingProcessor:
 
         if self.config.receiver.type != "directivity" or not self.mpi_context.is_root:
             return
-        from .directivity import write_directivity_polar_table
+        from .directivity import TooFewSamplesError, write_directivity_polar_table
 
         surface_writers = getattr(self, "_permeable_surface_writers", None) or {}
         outputs = [
@@ -131,7 +131,12 @@ class AcousticStreamingProcessor:
             for surface_id in sorted(surface_writers)
         ] or [Path(self.config.output.output_file)]
         for output_file in outputs:
-            npz_path, csv_path, used, total = write_directivity_polar_table(self.config, output_file)
+            try:
+                npz_path, csv_path, used, total = write_directivity_polar_table(self.config, output_file)
+            except TooFewSamplesError as error:
+                if self.mpi_context.should_print(self.config.display.print_rank):
+                    print(f"[aconeko] warning: {error}", flush=True)
+                continue
             if self.mpi_context.should_print(self.config.display.print_rank):
                 print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
 

@@ -71,6 +71,17 @@ def test_the_joined_file_keeps_the_pressure_reference_the_parts_agree_on(tmp_pat
     assert step_times(tmp_path / "integer.h5") == [0.1, 0.4]
 
 
+def test_a_static_pressure_reference_is_compared_by_value(tmp_path):
+    for index, value in enumerate((101325, 101325.0, 0.0)):
+        with h5py.File(part(tmp_path / f"part_{index}.h5", [0.1 * index]), "a") as h5:
+            h5["static"].attrs["pressure_reference"] = value
+    concatenate_sources([tmp_path / "part_0.h5", tmp_path / "part_1.h5"], tmp_path / "all.h5")
+    assert step_times(tmp_path / "all.h5") == [0.0, 0.1]
+    with pytest.raises(SourceCompatibilityError, match="static geometry/metadata differs"):
+        concatenate_sources([tmp_path / "part_1.h5", tmp_path / "part_2.h5"], tmp_path / "wrong.h5")
+    assert not (tmp_path / "wrong.h5").exists()
+
+
 def test_the_command_reports_bad_input_in_one_line(tmp_path, capsys):
     part(tmp_path / "one.h5", [0.0])
     part(tmp_path / "two.h5", [0.1], shift=1.0)

@@ -26,6 +26,7 @@ PRESET_KINDS: tuple[str, ...] = ("arc", "circle", "hemisphere")
 BAND_FRACTIONS: dict[str, int] = {"octave": 1, "third_octave": 3}
 POLAR_TABLE_SCHEMA = "aconeko.directivity.polar_table.v1"
 POLAR_TABLE_WINDOW = "hann"
+POLAR_TABLE_MIN_SAMPLES = 4
 HISTORY_LEVEL_CONVENTION = (
     "L = 10 log10 of band power over p_ref^2, from the one-sided PSD. The PSD "
     "uses the mean-removed receiver pressure inside time_complete and a Hann taper."
@@ -74,6 +75,12 @@ class DirectivityPreset:
 class DirectivityPresetError(ValueError):
     """
     Raised for a preset with a degenerate geometry or invalid counts.
+    """
+
+
+class TooFewSamplesError(ValueError):
+    """
+    Raised for too few complete samples to compute a polar table.
     """
 
 
@@ -530,6 +537,12 @@ def write_directivity_polar_table(config, output_file) -> tuple[Path, Path, int,
         time = np.asarray(signals["time_vector"], dtype=np.float64)
         pressure = np.asarray(signals["p_acou"], dtype=np.float64)
         time_complete = signals["time_complete"] if "time_complete" in signals.files else None
+    used = time.size if time_complete is None else _complete_sample_count(time, time_complete)
+    if used < POLAR_TABLE_MIN_SAMPLES:
+        raise TooFewSamplesError(
+            f"no polar table for {output_file.name}, {used} of {time.size} samples are complete, "
+            f"{POLAR_TABLE_MIN_SAMPLES} needed."
+        )
     if time_complete is not None:
         try:
             pressure = complete_samples(time, pressure.T, time_complete).T
@@ -542,7 +555,13 @@ def write_directivity_polar_table(config, output_file) -> tuple[Path, Path, int,
         bands=settings.bands,
         reference_pressure_pa=settings.reference_pressure_pa,
     )
-    return (*write_polar_table(output_file, table, name=output_file.stem), pressure.shape[1], time.size)
+    return (*write_polar_table(output_file, table, name=_output_stem(output_file)), pressure.shape[1], time.size)
+
+
+def _complete_sample_count(time: Array, time_complete) -> int:
+    ranges = np.asarray(time_complete, dtype=np.float64).reshape(-1, 2)
+    inside = (time[:, None] >= ranges[:, 0]) & (time[:, None] <= ranges[:, 1])
+    return int(np.min(np.sum(inside, axis=0), initial=time.size))
 
 
 def polar_table_paths(output_file: str | Path) -> tuple[Path, Path]:
@@ -550,11 +569,13 @@ def polar_table_paths(output_file: str | Path) -> tuple[Path, Path]:
     Returns the paths of the NPZ and CSV polar tables, stem_polar.npz and stem_polar.csv.
     """
 
-    stem = Path(output_file)
-    if stem.suffix:
-        stem = stem.with_suffix("")
-    base = stem.with_name(f"{stem.name}_polar")
-    return base.with_suffix(".npz"), base.with_suffix(".csv")
+    output_file = Path(output_file)
+    stem = _output_stem(output_file)
+    return output_file.with_name(f"{stem}_polar.npz"), output_file.with_name(f"{stem}_polar.csv")
+
+
+def _output_stem(output_file: Path) -> str:
+    return output_file.stem if output_file.suffix.lower() == ".npz" else output_file.name
 
 
 def write_polar_table(

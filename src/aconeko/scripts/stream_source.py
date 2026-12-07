@@ -69,7 +69,10 @@ def main(argv=None):
         normals = np.asarray(h5["static/normals"], dtype=float)
         area = np.asarray(h5["static/area"], dtype=float)
         n = int(points.shape[0])
-        reference = _pressure_reference(h5)
+        try:
+            reference = _pressure_reference(h5)
+        except ValueError as error:
+            raise SystemExit(" ".join(str(error).split()))
 
         # Timesteps between start-step and end-step
         indices = _sorted_step_indices(h5)

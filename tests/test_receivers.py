@@ -6,8 +6,8 @@ import h5py
 import numpy as np
 import pytest
 
+from aconeko import directivity
 from aconeko.config import ConfigLoader
-from aconeko.directivity import write_directivity_polar_table
 from aconeko.mesh import generate_plane_grid_with_topology
 from aconeko.receivers import create_receiver_set
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
@@ -135,8 +135,49 @@ def test_an_arc_around_a_dipole_gives_the_cosine_pattern_in_the_polar_table(tmp_
         if value is not None:
             signals["p_acou"][:, :100] = signals["p_acou"][:, 901:] = value
         np.savez(tmp_path / "arc.npz", **signals)
-        _, _, used, total = write_directivity_polar_table(ConfigLoader.load(tmp_path / "case.yml"), tmp_path / "arc.npz")
+        _, _, used, total = directivity.write_directivity_polar_table(ConfigLoader.load(tmp_path / "case.yml"), tmp_path / "arc.npz")
         with np.load(tmp_path / "arc_polar.npz") as table:
             tables.append(table["level_db"])
     assert (used, total) == (801, times.size)
     np.testing.assert_array_equal(tables[0], tables[1])
+
+
+def arc_config(tmp_path):
+    config = solver_config("input.h5", tmp_path / "arc.npz")
+    config["receiver"] = {"type": "directivity", "directivity": {
+        "kind": "arc", "center_m": [0.0, 0.0, 0.0], "radius_m": 2.0, "angular_span_deg": [0.0, 90.0], "samples": [3],
+        "bands": "octave",
+    }}
+    return ConfigLoader.load(write_config(config, tmp_path / "case.yml"))
+
+
+def write_arc_signals(path, window):
+    times = np.arange(11) * 0.125
+    time_complete = np.array([np.nan, np.nan]) if window is None else times[list(window)]
+    with open(path, "wb") as stream:
+        np.savez(stream, time_vector=times, p_acou=np.outer([1.0, 2.0, 3.0], np.sin(2.0 * np.pi * times)),
+                 time_complete=time_complete)
+    return path
+
+
+def test_a_dotted_output_name_stays_whole_in_the_names_of_its_polar_table(tmp_path):
+    config = arc_config(tmp_path)
+    other_run = write_arc_signals(tmp_path / "run_v1.npz", (0, 10)).read_bytes()
+    for name in ("run_v1.5.npz", "run_v1.5"):
+        npz_path, csv_path, _, _ = directivity.write_directivity_polar_table(
+            config, write_arc_signals(tmp_path / name, (0, 10))
+        )
+        assert (npz_path.name, csv_path.name) == ("run_v1.5_polar.npz", "run_v1.5_polar.csv")
+        with np.load(npz_path) as table:
+            assert str(table["output_name"]) == "run_v1.5"
+    assert (tmp_path / "run_v1.npz").read_bytes() == other_run
+
+
+@pytest.mark.parametrize("window, used", [(None, 0), ((1, 3), 3)])
+def test_too_few_complete_samples_give_no_polar_table(tmp_path, window, used):
+    config = arc_config(tmp_path)
+    signals = write_arc_signals(tmp_path / "arc.npz", window).read_bytes()
+    with pytest.raises(directivity.TooFewSamplesError, match=f"arc.npz, {used} of 11 samples are complete, 4 needed"):
+        directivity.write_directivity_polar_table(config, tmp_path / "arc.npz")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["arc.npz", "case.yml"]
+    assert (tmp_path / "arc.npz").read_bytes() == signals
