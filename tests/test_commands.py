@@ -18,10 +18,11 @@ PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 SCRIPTS = dict(re.findall(r'^([\w-]+) = "([\w.]+:\w+)"$', PYPROJECT.read_text().split("[project.scripts]")[1], re.M))
 
 
-def test_the_package_installs_ten_commands():
+def test_the_package_installs_eleven_commands():
     assert sorted(SCRIPTS) == sorted([
         "run_aconeko", "create_xdmf", "convert_to_wav", "plot_spectrum", "plot_csv", "concatenate_sources",
         "aconeko-stream-source", "aconeko-permeable-stream-source", "aconeko-stream-hdf5-dump", "aconeko-spectral-report",
+        "aconeko-volume-source",
     ])
 
 

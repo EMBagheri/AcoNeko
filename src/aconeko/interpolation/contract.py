@@ -650,6 +650,35 @@ def validate_selection_coverage(
         )
 
 
+def header_from_arrays(
+    step_int: np.ndarray, step_real: np.ndarray, rank_count: int
+) -> VolumeRecordHeader:
+    """
+    Builds the step header from row 0 of step_int (kind, sequence_index, producer_step) and of step_real (time, source_dt).
+    """
+
+    step_int = _require_array("step_int", step_int, "int64", (int(rank_count), 3))
+    step_real = _require_array("step_real", step_real, "float64", (int(rank_count), 2))
+    if not np.all(step_int == step_int[0]):
+        raise _error(
+            "header-rank-agreement", "every producer rank must write identical step_int rows."
+        )
+    real_bits = np.ascontiguousarray(step_real).view(np.uint64)
+    if not np.all(real_bits == real_bits[0]):
+        raise _error(
+            "header-rank-agreement", "every producer rank must write bit-identical step_real rows."
+        )
+    if not np.all(np.isfinite(step_real)):
+        raise _error("header-nonfinite", "step_real must contain only finite values.")
+    return VolumeRecordHeader(
+        record_kind=int(step_int[0, 0]),
+        sequence_index=int(step_int[0, 1]),
+        producer_step=int(step_int[0, 2]),
+        time=float(step_real[0, 0]),
+        source_dt=float(step_real[0, 1]),
+    )
+
+
 class VolumeSourceValidator:
     """
     Validator of one source file, fed with the setup step, then the dynamic steps and last the END step.
@@ -1536,4 +1565,10 @@ class VolumeSourceValidator:
             raise _error("duplicate-end", "the file must contain exactly one END step.")
         self.ended = True
         return VolumeEndRecord(header=header, present_variables=frozenset(present_variables))
+
+    def finish(self) -> None:
+        if not self.ended:
+            raise _error(
+                "missing-end", "the file ends without the END step."
+            )
 
