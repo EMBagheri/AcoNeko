@@ -13,10 +13,10 @@ from aconeko.scripts.concatenate_sources import (
 from helpers import write_source
 
 
-def part(path, times, shift=0.0, field="p"):
+def part(path, times, shift=0.0, field="p", attrs=None):
     points = [[shift, 0.0, 0.0], [shift, 1.0, 0.0]]
     values = np.repeat(np.asarray(times, dtype=float)[:, None], 2, axis=1)
-    return write_source(path, points, [[0.0, 0.0, 1.0]] * 2, [1.0, 1.0], times, {field: values}, dt=0.1)
+    return write_source(path, points, [[0.0, 0.0, 1.0]] * 2, [1.0, 1.0], times, {field: values}, attrs=attrs, dt=0.1)
 
 
 def step_times(path):
@@ -50,6 +50,21 @@ def test_parts_that_do_not_fit_together_leave_no_output(tmp_path, second, messag
     with pytest.raises(SourceCompatibilityError, match=message):
         concatenate_sources([tmp_path / "one.h5", tmp_path / "two.h5"], tmp_path / "all.h5")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["one.h5", "two.h5"]
+
+
+def test_the_joined_file_keeps_the_pressure_reference_the_parts_agree_on(tmp_path):
+    part(tmp_path / "one.h5", [0.0], attrs={"pressure_reference": 101325.0, "title": "run 1"})
+    part(tmp_path / "two.h5", [0.1], attrs={"pressure_reference": 101325.0, "title": "run 2"})
+    concatenate_sources([tmp_path / "one.h5", tmp_path / "two.h5"], tmp_path / "all.h5")
+    with h5py.File(tmp_path / "all.h5", "r") as h5:
+        assert dict(h5.attrs) == {"pressure_reference": 101325.0, "title": "run 1"}
+
+    part(tmp_path / "three.h5", [0.2], attrs={"pressure_reference": 0.0})
+    part(tmp_path / "four.h5", [0.3])
+    for other in ("three.h5", "four.h5"):
+        with pytest.raises(SourceCompatibilityError, match="pressure_reference differs"):
+            concatenate_sources([tmp_path / "two.h5", tmp_path / other], tmp_path / "wrong.h5")
+    assert not (tmp_path / "wrong.h5").exists()
 
 
 def test_existing_files_are_not_overwritten_by_accident(tmp_path):

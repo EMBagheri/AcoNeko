@@ -312,70 +312,11 @@ class AcousticStreamingProcessor:
             raise ValueError("At least two HDF5 output timesteps are required.")
 
         with self.profiler.section("temporal_scheme.initialize_from_read_and_output_steps"):
-            if hasattr(self.temporal_scheme, "initialize_from_read_and_output_steps"):
-                self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
-            else:
-                self.temporal_scheme.initialize_from_steps(output_handles, global_bounds)
+            self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
         time_values = self.temporal_scheme.output_times_for_tau()
         time_complete = self._time_complete_metadata(default_time_values=time_values)
         self._remember_time_complete(time_complete)
 
-        if self._uses_deposit_method():
-            self._run_hdf5_deposit(
-                source_layout=source_layout,
-                source_geometry=source_geometry,
-                receivers=receivers,
-                handles=handles,
-                time_values=time_values,
-                time_complete=time_complete,
-            )
-            return
-
-        writer_active = self._should_open_writer()
-        if writer_active:
-            with self.profiler.section("writer.open"):
-                self.writer.open(receivers, time_values=time_values, time_complete=time_complete)
-
-        total_pairs = len(handles) - 1
-        writer_success = False
-        try:
-            with self.profiler.section("source_reader.read_step"):
-                previous_step = self.source_reader.read_step(handles[0], source_layout)
-            for pair_index, current_handle in enumerate(handles[1:]):
-                with self.profiler.section("source_reader.read_step"):
-                    current_step = self.source_reader.read_step(current_handle, source_layout)
-                with self.profiler.section("temporal_scheme.output_time_for_pair"):
-                    output_time = self.temporal_scheme.output_time_for_pair(
-                        previous_step,
-                        current_step,
-                        time_index=pair_index,
-                    )
-                self._process_step_pair(
-                    source_geometry=source_geometry,
-                    receivers=receivers,
-                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
-                    time_index=output_time.time_index,
-                    time_value=output_time.time_value,
-                    writer_active=writer_active,
-                )
-                previous_step = current_step
-                self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
-            writer_success = True
-        finally:
-            if writer_active:
-                with self.profiler.section("writer.close"):
-                    self._finish_writer(self.writer, success=writer_success)
-
-    def _run_hdf5_deposit(
-        self,
-        *,
-        source_layout,
-        source_geometry,
-        receivers: ReceiverSet,
-        handles: list[object],
-        time_values: Array,
-        time_complete: tuple[float, float] | Array | None = None,
-    ):
         surface_partitions = self._stream_surface_partitions(
             source_layout=source_layout,
             source_geometry=source_geometry,
@@ -438,6 +379,7 @@ class AcousticStreamingProcessor:
                         output_index_max=None,
                     )
 
+                # Flush the output times that later source steps cannot reach
                 with self.profiler.section("temporal_scheme.ready_output_index_stop"):
                     ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
                 ready_stop = max(next_flush_index, ready_stop_candidate)
@@ -459,6 +401,7 @@ class AcousticStreamingProcessor:
                 previous_step = current_step
                 self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
 
+            # Flush the remaining output times on all ranks
             common_final_stop = max(next_flush_index, len(time_values))
             for pending in pending_by_surface.values():
                 if pending:
@@ -503,92 +446,6 @@ class AcousticStreamingProcessor:
         Streams the source steps of several permeable surfaces into one output file per surface.
         """
 
-        if self._uses_deposit_method():
-            self._run_adios2_deposit(
-                source_layout=source_layout,
-                source_geometry=source_geometry,
-                receivers=receivers,
-                global_bounds=global_bounds,
-            )
-            return
-
-        writer_active = self._should_open_writer()
-        if writer_active:
-            with self.profiler.section("writer.open"):
-                self.writer.open(receivers, time_values=None, time_complete=None)
-
-        previous_step: SourceStep | None = None
-        first_source_time: float | None = None
-        last_source_time: float | None = None
-        output_index = 0
-        step_count = 0
-
-        writer_success = False
-        try:
-            for handle in self.source_reader.iter_step_handles():
-                step_count += 1
-                with self.profiler.section("source_reader.read_step"):
-                    current_step = self.source_reader.read_step(handle, source_layout)
-                self._progress_stream(
-                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
-                )
-
-                if first_source_time is None:
-                    first_source_time = float(current_step.time)
-                last_source_time = float(current_step.time)
-
-                if previous_step is None:
-                    previous_step = current_step
-                    continue
-
-                if self.temporal_scheme.bounds is None:
-                    with self.profiler.section("temporal_scheme.initialize_streaming"):
-                        self.temporal_scheme.initialize_streaming(previous_step, current_step, global_bounds)
-                with self.profiler.section("temporal_scheme.output_time_for_pair"):
-                    output_time = self.temporal_scheme.output_time_for_pair(
-                        previous_step,
-                        current_step,
-                        time_index=output_index,
-                    )
-
-                if writer_active:
-                    self._refresh_stream_time_complete(
-                        first_source_time=first_source_time,
-                        last_source_time=current_step.time,
-                        last_output_index=output_index,
-                        global_bounds=global_bounds,
-                        update_writer=True,
-                    )
-
-                self._process_step_pair(
-                    source_geometry=source_geometry,
-                    receivers=receivers,
-                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
-                    time_index=output_time.time_index,
-                    time_value=output_time.time_value,
-                    writer_active=writer_active,
-                )
-                self._progress_stream(
-                    f"processed output_step={output_index + 1}, t_star={output_time.time_value:.6e}"
-                )
-
-                previous_step = current_step
-                output_index += 1
-            self._require_two_online_steps(step_count)
-            if writer_active:
-                self._update_stream_time_complete(
-                    first_source_time=first_source_time,
-                    last_source_time=last_source_time,
-                    last_output_index=output_index - 1,
-                    global_bounds=global_bounds,
-                )
-            writer_success = True
-        finally:
-            if writer_active:
-                with self.profiler.section("writer.close"):
-                    self._finish_writer(self.writer, success=writer_success)
-
-    def _run_adios2_deposit(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
         surface_partitions = self._stream_surface_partitions(
             source_layout=source_layout,
             source_geometry=source_geometry,
@@ -1007,52 +864,6 @@ class AcousticStreamingProcessor:
             ) from exc
 
 
-    def _process_step_pair(
-        self,
-        *,
-        source_geometry,
-        receivers: ReceiverSet,
-        step_pair: SourceStepPair,
-        time_index: int,
-        time_value: float,
-        writer_active: bool,
-    ):
-        reduced_blocks = []
-        for observer_slice in self._owned_observer_slices(receivers):
-            receiver_points = receivers.points[observer_slice]
-            with self.profiler.section("acoustic_analogy.compute_partial"):
-                local_block = self.acoustic_analogy.compute_partial(
-                    source_geometry=source_geometry,
-                    step_pair=step_pair,
-                    receiver_points=receiver_points,
-                    observer_slice=observer_slice,
-                    time_index=time_index,
-                    time_value=time_value,
-                    geometry_model=self.geometry_model,
-                    temporal_scheme=self.temporal_scheme,
-                )
-            with self.profiler.section("processor.reduce_block"):
-                reduced_block = self._reduce_block(local_block)
-            if writer_active and reduced_block is not None:
-                reduced_blocks.append(reduced_block)
-        if (
-            writer_active
-            and not reduced_blocks
-            and self._uses_receiver_decomposition()
-            and self.config.output_format == "hdf5"
-            and self.config.parallel.parallel_io
-        ):
-            reduced_blocks.append(
-                self._zero_block(
-                    time_index=time_index,
-                    time_value=time_value,
-                    receiver_slice=self._receiver_owned_slice(receivers),
-                )
-            )
-        if writer_active and reduced_blocks:
-            with self.profiler.section("writer.write_block"):
-                self.writer.write_blocks(reduced_blocks)
-
     def _deposit_step_pair(
         self,
         *,
@@ -1425,13 +1236,6 @@ class AcousticStreamingProcessor:
         )
         return time_complete
 
-    def _uses_deposit_method(self):
-        return (
-            self.config.acoustic_analogy.model == "curle"
-            or self.config.acoustic_analogy.model == "fwh_permeable"
-            or self.config.acoustic_analogy.model == "fwh"
-        )
-
     def _should_open_writer(self):
         if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
             return True
@@ -1478,7 +1282,6 @@ class AcousticStreamingProcessor:
             current = 0
             patterns = (
                 ("step-received", r"^received write_step=(\d+)"),
-                ("step-processed", r"^processed output_step=(\d+)"),
                 ("source-pair-processed", r"^processed source_pair=(\d+)"),
                 ("output-flushed", r"^final flush output_before=(\d+)"),
             )

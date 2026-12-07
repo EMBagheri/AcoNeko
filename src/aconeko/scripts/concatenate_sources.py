@@ -299,11 +299,16 @@ def _inspect_source(path: Path, handle: h5py.File):
             raise SourceCompatibilityError(
                 f"source '{path}' field schema changes at {key}"
             )
+
+    reference = {}
+    if "pressure_reference" in handle.attrs:
+        reference["pressure_reference"] = handle.attrs["pressure_reference"]
     return {
         "static_fingerprint": fingerprint,
         "schema": schema,
         "timestep_keys": tuple(timestep_keys),
         "times": tuple(times),
+        "pressure_reference": _attribute_schema(reference),
     }
 
 
@@ -407,6 +412,11 @@ def concatenate_sources(
                     f"source '{source}' timestep field schema differs from "
                     f"'{sources[0]}'"
                 )
+            if manifest["pressure_reference"] != first["pressure_reference"]:
+                raise SourceCompatibilityError(
+                    f"source '{source}' root attribute pressure_reference differs from "
+                    f"'{sources[0]}'"
+                )
         # Determine the first timestep time for each file, always take overlapping data from the next file
         first_times = [manifest["times"][0] for manifest in manifests]
         if any(later <= earlier for earlier, later in zip(first_times, first_times[1:])):
@@ -427,6 +437,9 @@ def concatenate_sources(
             with h5py.File(temporary, "w") as out_h5:
                 # Copy the 'static' group from the first file into the output file
                 handles[0].copy("static", out_h5)
+                # Keep the root attributes of the first file
+                for name, value in handles[0].attrs.items():
+                    out_h5.attrs[name] = value
                 # Loop over each source file in order
                 for index, (handle, manifest) in enumerate(zip(handles, manifests)):
                     # Determine the threshold: first timestep time of the next file (or None if last file)

@@ -15,13 +15,6 @@ from .data import PropagationBounds, SourceStep
 Array = np.ndarray
 
 
-@dataclass(frozen=True)
-class OutputTime:
-    time_index: int
-    time_value: float
-    dt: float
-
-
 @dataclass
 class FixedDtTemporalScheme:
     """
@@ -43,21 +36,6 @@ class FixedDtTemporalScheme:
     t_star_origin_value: float | None = None
     dt_effective: float | None = None
     bounds: PropagationBounds | None = None
-
-    def initialize_from_tau(self, tau: Sequence[float] | Array, bounds: PropagationBounds):
-        tau_array = _as_time_vector(tau)
-        dt = self.validate_fixed_dt(tau_array)
-
-        self.tau = tau_array
-        self.dt_effective = dt
-        self.bounds = bounds
-        self.t_star = self._build_t_star_from_current_times(tau_array[1:], dt, bounds)
-        self.t_star_origin_value = float(self.t_star[0])
-        return self.t_star
-
-    def initialize_from_steps(self, steps: Iterable[object], bounds: PropagationBounds):
-        tau = [float(step.time) for step in steps]
-        return self.initialize_from_tau(tau, bounds)
 
     def initialize_from_read_and_output_steps(
         self,
@@ -138,18 +116,6 @@ class FixedDtTemporalScheme:
             )
         return dt
 
-    def output_time_for_pair(self, previous_step: SourceStep, current_step: SourceStep, time_index: int):
-        dt = self.validate_step_pair(previous_step.time, current_step.time)
-        if self.bounds is None:
-            raise RuntimeError("Temporal scheme has not been initialized with propagation bounds.")
-
-        time_value = float(current_step.time) + self._time_shift(dt, self.bounds)
-        return OutputTime(
-            time_index=int(time_index),
-            time_value=time_value,
-            dt=dt,
-        )
-
     def output_times_for_tau(self):
         """
         Returns the advanced time grid t_star.
@@ -201,54 +167,6 @@ class FixedDtTemporalScheme:
             )
             + 1
         )
-
-    def interpolate_between_steps(
-        self,
-        previous_values: Array,
-        current_values: Array,
-        previous_advanced_times: Array,
-        current_advanced_times: Array,
-        target_time: float,
-        invalid_value: float = 0.0,
-    ):
-        previous_values = np.asarray(previous_values, dtype=float)
-        current_values = np.asarray(current_values, dtype=float)
-        if previous_values.shape != current_values.shape:
-            raise ValueError("previous_values and current_values must have the same shape.")
-
-        t0 = np.asarray(previous_advanced_times, dtype=float)
-        t1 = np.asarray(current_advanced_times, dtype=float)
-        t0, t1, _ = np.broadcast_arrays(t0, t1, previous_values)
-
-        denom = t1 - t0
-        valid = np.abs(denom) > self.absolute_tolerance
-        lower = np.minimum(t0, t1)
-        upper = np.maximum(t0, t1)
-        valid &= (target_time >= lower) & (target_time <= upper)
-
-        output = np.full(previous_values.shape, float(invalid_value), dtype=float)
-        weight = np.zeros(previous_values.shape, dtype=float)
-        weight[valid] = (target_time - t0[valid]) / denom[valid]
-        output[valid] = (1.0 - weight[valid]) * previous_values[valid] + weight[valid] * current_values[valid]
-        return output
-
-    def interpolate_and_sum_over_source(
-        self,
-        previous_values: Array,
-        current_values: Array,
-        previous_advanced_times: Array,
-        current_advanced_times: Array,
-        target_time: float,
-    ):
-        interpolated = self.interpolate_between_steps(
-            previous_values=previous_values,
-            current_values=current_values,
-            previous_advanced_times=previous_advanced_times,
-            current_advanced_times=current_advanced_times,
-            target_time=target_time,
-            invalid_value=0.0,
-        )
-        return np.sum(interpolated, axis=-1)
 
     @staticmethod
     def _time_shift(dt: float, bounds: PropagationBounds):

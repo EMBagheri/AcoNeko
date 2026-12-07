@@ -4,7 +4,6 @@ Curle for solid surfaces at rest and FW-H for permeable or rotating surfaces.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import hashlib
@@ -33,7 +32,7 @@ _PHASE_GRID_TOLERANCE = 1.0e-6
 _PHASE_CACHE_BYTE_BUDGET = 64 * 1024 * 1024
 
 
-class AcousticAnalogy(ABC):
+class AcousticAnalogy:
     """
     Base class of CurleAnalogy, PermeableFwhAnalogy and FwhAnalogy.
     """
@@ -45,21 +44,6 @@ class AcousticAnalogy(ABC):
             kept = self._kept_objects = {}
         kept[id(obj)] = obj
         return id(obj)
-
-    @abstractmethod
-    def compute_partial(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        step_pair: SourceStepPair,
-        receiver_points: Array,
-        observer_slice: slice,
-        time_index: int,
-        time_value: float,
-        geometry_model: Any,
-        temporal_scheme: Any,
-    ):
-        raise NotImplementedError
 
 
 @dataclass(frozen=True)
@@ -154,10 +138,6 @@ class RotatingStepPairDepositMap:
     def n_entries(self):
         return int(self.flat_index.size)
 
-    @property
-    def n_groups(self):
-        return int(self.bin_index.size)
-
 
 @dataclass(frozen=True)
 class FwhCommonFactors:
@@ -205,50 +185,6 @@ class CurleAnalogy(AcousticAnalogy):
     def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}
         self._curle_step_state_cache: dict[int, CurleStepState] = {}
-
-    def compute_partial(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        step_pair: SourceStepPair,
-        receiver_points: Array,
-        observer_slice: slice,
-        time_index: int,
-        time_value: float,
-        geometry_model: Any,
-        temporal_scheme: Any,
-    ):
-        geom = geometry_model.compute_geometry_at_time(
-            source_geometry=source_geometry,
-            observer_points=receiver_points,
-            time=step_pair.previous.time,
-        )
-
-        f_prev = self._loading_integrand(geom, step_pair.previous)
-        f_curr = self._loading_integrand(geom, step_pair.current)
-
-        t_adv_prev = float(step_pair.previous.time) + geom.r_mag / self.sound_speed
-        t_adv_curr = float(step_pair.current.time) + geom.r_mag / self.sound_speed
-
-        p_loading = temporal_scheme.interpolate_and_sum_over_source(
-            previous_values=f_prev,
-            current_values=f_curr,
-            previous_advanced_times=t_adv_prev,
-            current_advanced_times=t_adv_curr,
-            target_time=time_value,
-        )
-        p_loading = self.pressure_scale * p_loading
-        p_thickness = np.zeros_like(p_loading)
-        p_acou = p_loading + p_thickness
-
-        return AcousticBlock(
-            time_index=int(time_index),
-            time_value=float(time_value),
-            observer_slice=observer_slice,
-            p_acou=p_acou,
-            p_loading=p_loading,
-            p_thickness=p_thickness,
-        )
 
     def compute_deposited_partials(
         self,
@@ -528,16 +464,6 @@ class CurleAnalogy(AcousticAnalogy):
         params = self.config.acoustic_parameters
         return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
 
-    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep):
-        r_mag = _safe_distance(geometry.r_mag)
-        cos_theta = _cos_theta_with_unit_normals(geometry)
-        p = _source_row(source_step.p, geometry)
-        p_dot = _source_row(source_step.p_dot, geometry)
-        area = geometry.source_area[None, :]
-
-        integrand = ((p_dot / self.sound_speed) + (p / r_mag)) * cos_theta / r_mag
-        return integrand * area
-
 
 @dataclass
 class PermeableFwhAnalogy(AcousticAnalogy):
@@ -551,58 +477,6 @@ class PermeableFwhAnalogy(AcousticAnalogy):
     def __post_init__(self):
         self._stationary_deposit_maps: dict[tuple, StationaryPermeableFwhDepositMap] = {}
         self._permeable_fwh_step_state_cache: dict[int, PermeableFwhStepState] = {}
-
-    def compute_partial(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        step_pair: SourceStepPair,
-        receiver_points: Array,
-        observer_slice: slice,
-        time_index: int,
-        time_value: float,
-        geometry_model: Any,
-        temporal_scheme: Any,
-    ):
-        geom = geometry_model.compute_geometry_at_time(
-            source_geometry=source_geometry,
-            observer_points=receiver_points,
-            time=step_pair.previous.time,
-        )
-
-        loading_prev, thickness_prev = self._endpoint_integrands(geom, step_pair.previous)
-        loading_curr, thickness_curr = self._endpoint_integrands(geom, step_pair.current)
-
-        t_adv_prev = float(step_pair.previous.time) + geom.r_mag / self.sound_speed
-        t_adv_curr = float(step_pair.current.time) + geom.r_mag / self.sound_speed
-
-        p_loading = temporal_scheme.interpolate_and_sum_over_source(
-            previous_values=loading_prev,
-            current_values=loading_curr,
-            previous_advanced_times=t_adv_prev,
-            current_advanced_times=t_adv_curr,
-            target_time=time_value,
-        )
-        p_loading = self.pressure_scale * p_loading
-
-        p_thickness = temporal_scheme.interpolate_and_sum_over_source(
-            previous_values=thickness_prev,
-            current_values=thickness_curr,
-            previous_advanced_times=t_adv_prev,
-            current_advanced_times=t_adv_curr,
-            target_time=time_value,
-        )
-        p_thickness = self.pressure_scale * p_thickness
-        p_acou = p_loading + p_thickness
-
-        return AcousticBlock(
-            time_index=int(time_index),
-            time_value=float(time_value),
-            observer_slice=observer_slice,
-            p_acou=p_acou,
-            p_loading=p_loading,
-            p_thickness=p_thickness,
-        )
 
     def compute_deposited_partials(
         self,
@@ -726,25 +600,6 @@ class PermeableFwhAnalogy(AcousticAnalogy):
     def pressure_scale(self):
         params = self.config.acoustic_parameters
         return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
-
-    def _endpoint_integrands(self, geometry: GeometryBatch, source_step: SourceStep):
-        loading, loading_dot, thickness_source = self._source_terms(
-            source_normals=geometry.source_normals,
-            n_source=geometry.source_points.shape[0],
-            source_step=source_step,
-        )
-
-        r_mag = _safe_distance(geometry.r_mag)
-        area = geometry.source_area[None, :]
-        loading_r = np.einsum("osj,sj->os", geometry.r_hat, loading)
-        loading_dot_r = np.einsum("osj,sj->os", geometry.r_hat, loading_dot)
-        loading_integrand = (
-            loading_dot_r * area / (self.sound_speed * r_mag)
-            + loading_r * area / (r_mag * r_mag)
-        )
-
-        thickness_integrand = thickness_source[None, :] * area / r_mag
-        return loading_integrand, thickness_integrand
 
     def _source_terms(
         self,
@@ -1170,75 +1025,6 @@ class FwhAnalogy(AcousticAnalogy):
         self._fwh_step_state_cache: dict[tuple, FwhStepState] = {}
         self._fwh_kinematics_cache: dict[tuple, dict[str, Array]] = {}
         self._phase_cache = _RotatingPhaseCache()
-
-    def compute_partial(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        step_pair: SourceStepPair,
-        receiver_points: Array,
-        observer_slice: slice,
-        time_index: int,
-        time_value: float,
-        geometry_model: RotatingReferenceFrameGeometryModel,
-        temporal_scheme: Any,
-    ):
-        if not isinstance(geometry_model, RotatingReferenceFrameGeometryModel):
-            raise TypeError("FwhAnalogy requires RotatingReferenceFrameGeometryModel.")
-
-        geom_prev = geometry_model.compute_geometry_at_time(
-            source_geometry=source_geometry,
-            observer_points=receiver_points,
-            time=step_pair.previous.time,
-        )
-        geom_curr = geometry_model.compute_geometry_at_time(
-            source_geometry=source_geometry,
-            observer_points=receiver_points,
-            time=step_pair.current.time,
-        )
-
-        kinematics = _rotating_source_kinematics(source_geometry, geometry_model, self.sound_speed)
-
-        loading_prev = self._loading_integrand(geom_prev, step_pair.previous, kinematics)
-        loading_curr = self._loading_integrand(geom_curr, step_pair.current, kinematics)
-
-        if self.config.rotating_frame.thickness_noise:
-            thickness_prev = self._thickness_integrand(geom_prev, kinematics)
-            thickness_curr = self._thickness_integrand(geom_curr, kinematics)
-        else:
-            thickness_prev = np.zeros_like(loading_prev)
-            thickness_curr = np.zeros_like(loading_curr)
-
-        t_adv_prev = float(step_pair.previous.time) + geom_prev.r_mag / self.sound_speed
-        t_adv_curr = float(step_pair.current.time) + geom_curr.r_mag / self.sound_speed
-
-        p_loading = temporal_scheme.interpolate_and_sum_over_source(
-            previous_values=loading_prev,
-            current_values=loading_curr,
-            previous_advanced_times=t_adv_prev,
-            current_advanced_times=t_adv_curr,
-            target_time=time_value,
-        )
-        p_thickness = temporal_scheme.interpolate_and_sum_over_source(
-            previous_values=thickness_prev,
-            current_values=thickness_curr,
-            previous_advanced_times=t_adv_prev,
-            current_advanced_times=t_adv_curr,
-            target_time=time_value,
-        )
-
-        p_loading = self.pressure_scale * p_loading
-        p_thickness = self.pressure_scale * p_thickness
-        p_acou = p_loading + p_thickness
-
-        return AcousticBlock(
-            time_index=int(time_index),
-            time_value=float(time_value),
-            observer_slice=observer_slice,
-            p_acou=p_acou,
-            p_loading=p_loading,
-            p_thickness=p_thickness,
-        )
 
     def compute_deposited_partials(
         self,
@@ -1784,12 +1570,6 @@ class FwhAnalogy(AcousticAnalogy):
         ambient_density = float(self.config.acoustic_parameters.density)
         return ambient_density * (term1 + term2 + term3) * factors.area
 
-    def _loading_integrand(self, geometry: GeometryBatch, source_step: SourceStep, kin: dict[str, Array]):
-        return self._loading_integrand_from_factors(self._fwh_common_factors(geometry, kin), source_step)
-
-    def _thickness_integrand(self, geometry: GeometryBatch, kin: dict[str, Array]):
-        return self._thickness_integrand_from_factors(self._fwh_common_factors(geometry, kin))
-
 
 def _empty_rotating_deposit_map(n_observers: int):
     return RotatingStepPairDepositMap(
@@ -1854,14 +1634,6 @@ def _positive(value: float, name: str):
 
 def _safe_distance(r_mag: Array):
     return np.maximum(np.asarray(r_mag, dtype=float), _EPS)
-
-
-def _source_row(values: Array, geometry: GeometryBatch):
-    values = np.asarray(values, dtype=float)
-    n_source = geometry.source_points.shape[0]
-    if values.ndim != 1 or values.shape[0] != n_source:
-        raise ValueError(f"source array must have shape ({n_source},), got {values.shape}.")
-    return values[None, :]
 
 
 def _source_row_from_size(values: Array, n_source: int):
