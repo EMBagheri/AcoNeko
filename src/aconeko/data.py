@@ -106,7 +106,6 @@ class AcousticAnalogyConfig:
 @dataclass(frozen=True)
 class RotatingFrameConfig:
 
-    enabled: bool = False
     omega: float = 0.0
     rotation_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
     rotation_center: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -191,7 +190,6 @@ class OutputUpdateConfig:
 @dataclass(frozen=True)
 class OutputConfig:
 
-    format: str
     output_file: Path
     write_xdmf: bool = True
     hdf5_dtype: str = "float32"  # or float64
@@ -207,11 +205,6 @@ class DisplayConfig:
 
 
 @dataclass(frozen=True)
-class SimulationConfig:
-    run_mode: str = "offline"
-
-
-@dataclass(frozen=True)
 class ProfilingConfig:
 
     enabled: bool = False
@@ -220,7 +213,6 @@ class ProfilingConfig:
 @dataclass(frozen=True)
 class AconekoConfig:
 
-    simulation: SimulationConfig
     source: SourceConfig
     source_region: SourceRegionConfig
     acoustic_parameters: AcousticParameters
@@ -233,6 +225,14 @@ class AconekoConfig:
     display: DisplayConfig
     profiling: ProfilingConfig = ProfilingConfig()
     config_file: Path | None = None
+
+    @property
+    def output_format(self) -> str:
+        """
+        Format of the output file, hdf5 for a mic_array and npz for point and directivity receivers.
+        """
+
+        return "hdf5" if self.receiver.type == "mic_array" else "npz"
 
 
 @dataclass(frozen=True)

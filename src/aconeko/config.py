@@ -30,7 +30,6 @@ from .data import (
     PointReceiverConfig,
     ReceiverConfig,
     RotatingFrameConfig,
-    SimulationConfig,
     SourceConfig,
     SourceRegionConfig,
     StreamingConfig,
@@ -43,7 +42,6 @@ from .directivity import (
 )
 
 _ALLOWED_TOP_LEVEL = {
-    "simulation",
     "source",
     "source_region",
     "acoustic_parameters",
@@ -101,7 +99,6 @@ class ConfigLoader:
         self._reject_unknown_top_level(raw)
 
         config = AconekoConfig(
-            simulation=self._parse_simulation(_optional_section(raw, "simulation")),
             source=self._parse_source(_required_section(raw, "source")),
             source_region=self._parse_source_region(_optional_section(raw, "source_region")),
             acoustic_parameters=self._parse_acoustic_parameters(
@@ -126,12 +123,6 @@ class ConfigLoader:
         unknown = sorted(set(raw) - _ALLOWED_TOP_LEVEL)
         if unknown:
             raise ConfigError(f"Unknown top-level config section(s): {unknown}")
-
-    def _parse_simulation(self, raw: dict[str, Any]):
-        _reject_unknown_keys(raw, {"run_mode"}, "simulation")
-        run_mode = str(raw.get("run_mode", "offline")).lower()
-        _ensure_choice("simulation.run_mode", run_mode, {"offline", "online"})
-        return SimulationConfig(run_mode=run_mode)
 
     def _parse_source(self, raw: dict[str, Any]):
         _reject_unknown_keys(raw, {"mode", "hdf5", "adios2"}, "source")
@@ -318,7 +309,6 @@ class ConfigLoader:
         _reject_unknown_keys(
             raw,
             {
-                "enabled",
                 "omega",
                 "rotation_axis",
                 "rotation_center",
@@ -326,9 +316,7 @@ class ConfigLoader:
             },
             "rotating_frame",
         )
-        enabled = _parse_bool(raw.get("enabled", False), "rotating_frame.enabled")
         return RotatingFrameConfig(
-            enabled=enabled,
             omega=float(raw.get("omega", 0.0)),
             rotation_axis=_parse_optional_vector3(raw.get("rotation_axis"), (0.0, 0.0, 1.0), "rotating_frame.rotation_axis"),
             rotation_center=_parse_optional_vector3(raw.get("rotation_center"), (0.0, 0.0, 0.0), "rotating_frame.rotation_center"),
@@ -638,11 +626,9 @@ class ConfigLoader:
     def _parse_output(self, raw: dict[str, Any]):
         _reject_unknown_keys(
             raw,
-            {"format", "output_file", "write_xdmf", "hdf5_dtype", "update"},
+            {"output_file", "write_xdmf", "hdf5_dtype", "update"},
             "output",
         )
-        output_format = str(_required_value(raw, "format", "output")).lower()
-        _ensure_choice("output.format", output_format, {"npz", "hdf5"})
         hdf5_dtype = str(raw.get("hdf5_dtype", "float32")).lower()
         _ensure_choice("output.hdf5_dtype", hdf5_dtype, {"float32", "float64"})
         update_raw = raw.get("update", {})
@@ -698,7 +684,6 @@ class ConfigLoader:
         if update.reduction_block_size < 1:
             raise ConfigError("output.update.reduction_block_size must be >= 1.")
         return OutputConfig(
-            format=output_format,
             output_file=Path(_required_value(raw, "output_file", "output")),
             write_xdmf=_parse_bool(
                 raw.get("write_xdmf", True), "output.write_xdmf"
@@ -730,18 +715,6 @@ class ConfigLoader:
         )
 
     def _validate_cross_section_rules(self, config: AconekoConfig):
-        if config.source.mode == "hdf5_batch" and config.simulation.run_mode != "offline":
-            raise ConfigError("source.mode='hdf5_batch' requires simulation.run_mode='offline'.")
-        if config.source.mode == "adios2_stream" and config.simulation.run_mode != "online":
-            raise ConfigError("source.mode='adios2_stream' requires simulation.run_mode='online'.")
-
-        if config.acoustic_analogy.model == "curle" and config.rotating_frame.enabled:
-            raise ConfigError("acoustic_analogy.model='curle' requires rotating_frame.enabled=false.")
-        if config.acoustic_analogy.model == "fwh" and not config.rotating_frame.enabled:
-            raise ConfigError("acoustic_analogy.model='fwh' requires rotating_frame.enabled=true.")
-        if config.acoustic_analogy.model == "fwh_permeable" and config.rotating_frame.enabled:
-            raise ConfigError("acoustic_analogy.model='fwh_permeable' requires rotating_frame.enabled=false.")
-
         # Sound speed, scales and density must be positive and finite
         sound_speed = float(config.acoustic_parameters.sound_speed)
         if sound_speed <= 0.0:
@@ -757,20 +730,13 @@ class ConfigLoader:
 
         # Receiver decomposition writes parallel HDF5
         if config.parallel.decomposition == "receiver":
-            if config.output.format != "hdf5":
-                raise ConfigError("parallel.decomposition='receiver' requires output.format='hdf5'.")
+            if config.output_format != "hdf5":
+                raise ConfigError("parallel.decomposition='receiver' requires receiver.type='mic_array'.")
             if not config.parallel.parallel_io:
                 raise ConfigError("parallel.decomposition='receiver' requires parallel.parallel_io=true.")
 
-        if config.receiver.type in {"point", "directivity"} and config.output.format != "npz":
-            raise ConfigError(
-                f"receiver.type='{config.receiver.type}' requires output.format='npz'."
-            )
-        if config.receiver.type == "mic_array" and config.output.format != "hdf5":
-            raise ConfigError("receiver.type='mic_array' requires output.format='hdf5'.")
-
-        if config.output.format == "npz" and config.parallel.parallel_io:
-            raise ConfigError("parallel.parallel_io=true is only valid for HDF5 output.")
+        if config.output_format == "npz" and config.parallel.parallel_io:
+            raise ConfigError("parallel.parallel_io=true requires receiver.type='mic_array'.")
 
 
 def _optional_section(raw: dict[str, Any], key: str, parent: str | None = None):

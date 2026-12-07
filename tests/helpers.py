@@ -59,12 +59,11 @@ def solver_config(source_file, output_file, receivers=((2.0, 0.0, 0.0),), model=
     """
 
     return {
-        "simulation": {"run_mode": "offline"},
         "source": {"mode": "hdf5_batch", "hdf5": {"source_file": str(source_file)}},
         "acoustic_parameters": {"sound_speed": 343.0},
         "acoustic_analogy": {"model": model},
         "receiver": {"type": "point", "point": {"receiver_coords": [list(r) for r in receivers]}},
-        "output": {"format": "npz", "output_file": str(output_file), "write_xdmf": False},
+        "output": {"output_file": str(output_file), "write_xdmf": False},
         "display": {"show_progress": False},
     }
 

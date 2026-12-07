@@ -30,7 +30,7 @@ def mic_array(source, output, **output_options):
         "type": "mic_array", "method": "from_corners",
         "from_corners": {"corner_1": [-0.5, -0.5, 0.4], "corner_2": [0.5, 0.5, 0.4], "n_1": 4, "n_2": 3},
     }
-    config["output"] = {"format": "hdf5", "output_file": str(output), "write_xdmf": False, **output_options}
+    config["output"] = {"output_file": str(output), "write_xdmf": False, **output_options}
     return config
 
 

@@ -1,6 +1,3 @@
-simulation:
-  run_mode: online
-
 # Setup for permeable FW-H on surfaces streamed by icoFoam
 source:
   mode: adios2_stream
@@ -23,5 +20,4 @@ receiver:
       - [0.9, 0.5, 0.5]
 
 output:
-  format: npz
   output_file: openfoam_permeable_stream.npz # one file per surface, openfoam_permeable_stream_surface_0.npz and _1.npz

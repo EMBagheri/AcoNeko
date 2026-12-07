@@ -73,7 +73,6 @@ def test_a_damaged_file_is_refused_with_the_place_named(tmp_path, damage, messag
 
 def stream_reader(tmp_path):
     config = solver_config(tmp_path / "unused.h5", tmp_path / "out.npz")
-    config["simulation"] = {"run_mode": "online"}
     config["source"] = {"mode": "adios2_stream", "adios2": {"io_name": "io", "stream_name": "stream"}}
     return Adios2StreamSourceReader(ConfigLoader.load(write_config(config, tmp_path / "stream.yml")))
 

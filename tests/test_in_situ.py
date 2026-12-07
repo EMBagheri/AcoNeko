@@ -28,7 +28,6 @@ def online(config, name):
 
     stream = f"{name}_{uuid.uuid4().hex[:8]}"
     online_config = dict(config)
-    online_config["simulation"] = {"run_mode": "online"}
     online_config["source"] = {
         "mode": "adios2_stream",
         "adios2": {"io_name": f"{stream}_io", "stream_name": stream, "open_timeout_secs": 30.0},

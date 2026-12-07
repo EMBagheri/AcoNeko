@@ -194,7 +194,7 @@ class AcousticStreamingProcessor:
             return observer_slices
         if (
             self._uses_receiver_decomposition()
-            and self.config.output.format == "hdf5"
+            and self.config.output_format == "hdf5"
             and self.config.parallel.parallel_io
         ):
             return [self._receiver_owned_slice(receivers)]
@@ -220,7 +220,7 @@ class AcousticStreamingProcessor:
         n_receivers = int(receivers.count)
         ratio = float(n_receivers) / float(n_source)
 
-        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
             if ratio >= 10.0 and self.config.parallel.decomposition != "receiver":
                 print(
                     "[aconeko] INFO: "
@@ -1039,7 +1039,7 @@ class AcousticStreamingProcessor:
             writer_active
             and not reduced_blocks
             and self._uses_receiver_decomposition()
-            and self.config.output.format == "hdf5"
+            and self.config.output_format == "hdf5"
             and self.config.parallel.parallel_io
         ):
             reduced_blocks.append(
@@ -1107,7 +1107,7 @@ class AcousticStreamingProcessor:
 
     def _uses_batched_parallel_flush(self):
         return (
-            self.config.output.format == "hdf5"
+            self.config.output_format == "hdf5"
             and self.config.parallel.parallel_io
             and self.config.output.update.reduction_block_size > 1
         )
@@ -1273,7 +1273,7 @@ class AcousticStreamingProcessor:
         return slice(start, stop)
 
     def _reduce_block(self, block: AcousticBlock):
-        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
             if self._uses_receiver_decomposition():
                 return block
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
@@ -1290,7 +1290,7 @@ class AcousticStreamingProcessor:
 
         p_loading = None
         p_thickness = None
-        if self.config.output.format == "npz":
+        if self.config.output_format == "npz":
             local_loading = block.p_loading if block.p_loading is not None else block.p_acou
             local_thickness = block.p_thickness if block.p_thickness is not None else np.zeros_like(block.p_acou)
             with self.profiler.section("mpi.reduce_sum.p_loading"):
@@ -1429,11 +1429,11 @@ class AcousticStreamingProcessor:
         return (
             self.config.acoustic_analogy.model == "curle"
             or self.config.acoustic_analogy.model == "fwh_permeable"
-            or (self.config.acoustic_analogy.model == "fwh" and self.config.rotating_frame.enabled)
+            or self.config.acoustic_analogy.model == "fwh"
         )
 
     def _should_open_writer(self):
-        if self.config.output.format == "hdf5" and self.config.parallel.parallel_io:
+        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
             return True
         return self.mpi_context.is_root
 

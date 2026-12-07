@@ -104,6 +104,7 @@ class Hdf5Preprocessor:
 
         _write_processed_hdf5_serial(
             output_file=processed_file,
+            source_file=source_file,
             static_data=static_data,
             step_indices=step_indices,
             tau=tau,
@@ -190,6 +191,7 @@ class Hdf5Preprocessor:
 
         _write_processed_hdf5_parallel(
             output_file=processed_file,
+            source_file=source_file,
             mpi_context=self.mpi_context,
             static_data=static_data,
             step_indices=step_indices,
@@ -590,9 +592,18 @@ def _validate_and_get_dt(tau: Array):
     return dt
 
 
+def _copy_source_attributes(source_file: Path, root: h5py.File, static: h5py.Group):
+    with h5py.File(source_file, "r") as source:
+        for name, value in source.attrs.items():
+            root.attrs[name] = value
+        for name, value in source["static"].attrs.items():
+            static.attrs[name] = value
+
+
 def _write_processed_hdf5_serial(
     *,
     output_file: Path,
+    source_file: Path,
     static_data: dict[str, Array],
     step_indices: list[int],
     tau: Array,
@@ -604,6 +615,7 @@ def _write_processed_hdf5_serial(
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(output_file, "w") as h5:
         static = h5.create_group("static")
+        _copy_source_attributes(source_file, h5, static)
         for name, values in static_data.items():
             static.create_dataset(name, data=values)
 
@@ -623,6 +635,7 @@ def _write_processed_hdf5_serial(
 def _write_processed_hdf5_parallel(
     *,
     output_file: Path,
+    source_file: Path,
     mpi_context: MpiContext,
     static_data: dict[str, Array],
     step_indices: list[int],
@@ -643,6 +656,7 @@ def _write_processed_hdf5_parallel(
     kwargs = mpi_context.hdf5_file_kwargs(parallel_io=True)
     with h5py.File(output_file, "w", **kwargs) as h5:
         static = h5.create_group("static")
+        _copy_source_attributes(source_file, h5, static)
         for name, values in static_data.items():
             values = np.asarray(values)
             dset = static.create_dataset(name, shape=values.shape, dtype=values.dtype)

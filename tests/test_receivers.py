@@ -12,10 +12,9 @@ from aconeko.receivers import create_receiver_set
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 
-def receivers_of(tmp_path, receiver, output_format="npz"):
-    config = solver_config("input.h5", "output." + output_format)
+def receivers_of(tmp_path, receiver):
+    config = solver_config("input.h5", "output.npz")
     config["receiver"] = receiver
-    config["output"]["format"] = output_format
     return create_receiver_set(ConfigLoader.load(write_config(config, tmp_path / "case.yml")).receiver)
 
 
@@ -31,7 +30,7 @@ def test_two_corners_give_a_plane_of_quadrilaterals(tmp_path):
         "type": "mic_array", "method": "from_corners",
         "from_corners": {"corner_1": [-2.0, -1.0, 0.5], "corner_2": [2.0, 1.0, 0.5], "n_1": 5, "n_2": 3},
     }
-    receivers = receivers_of(tmp_path, receiver, "hdf5")
+    receivers = receivers_of(tmp_path, receiver)
     assert receivers.points.shape == (15, 3)
     np.testing.assert_array_equal(receivers.points[:, 2], 0.5)
     np.testing.assert_array_equal(receivers.points[:5, 0], np.linspace(-2.0, 2.0, 5))
@@ -55,7 +54,7 @@ MESH = {"type": "mic_array", "method": "from_existing_mesh", "from_existing_mesh
 def test_a_mesh_file_is_read_next_to_the_configuration(tmp_path, monkeypatch):
     write_mesh(tmp_path / "mesh.h5", np.array([[0, 1, 2]]))
     monkeypatch.chdir(tmp_path.parent)
-    receivers = receivers_of(tmp_path, MESH, "hdf5")
+    receivers = receivers_of(tmp_path, MESH)
     assert receivers.points.shape == (3, 3)
     np.testing.assert_array_equal(receivers.topology, [[0, 1, 2]])
 
@@ -71,7 +70,7 @@ def test_a_mesh_file_is_read_next_to_the_configuration(tmp_path, monkeypatch):
 def test_a_broken_mesh_is_refused(tmp_path, topology, message):
     write_mesh(tmp_path / "mesh.h5", topology)
     with pytest.raises(ValueError, match=message):
-        receivers_of(tmp_path, MESH, "hdf5")
+        receivers_of(tmp_path, MESH)
 
 
 @pytest.mark.parametrize(

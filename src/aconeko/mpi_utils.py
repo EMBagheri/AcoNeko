@@ -127,11 +127,6 @@ class MpiContext:
         if self.is_mpi:
             self.comm.Barrier()
 
-    def abort(self, error_code: int = 1):
-        if self.is_mpi:
-            self.comm.Abort(error_code)
-        raise SystemExit(error_code)
-
     def split_source_range(self, global_size: int):
         """
         Returns the start and the number of the source points of this rank as a SourceLayout.
@@ -239,18 +234,6 @@ class MpiContext:
         if not self.is_mpi:
             return [value]
         return self.comm.allgather(value)
-
-    def gather(self, value: Any, root: int = 0):
-        if not self.is_mpi:
-            return [value] if self.rank == root else None
-        return self.comm.gather(value, root=root)
-
-    def alltoall(self, values: Any):
-        if not self.is_mpi:
-            if len(values) != 1:
-                raise ValueError("Serial alltoall requires exactly one value.")
-            return [values[0]]
-        return self.comm.alltoall(values)
 
     def hdf5_file_kwargs(self, parallel_io: bool):
         """

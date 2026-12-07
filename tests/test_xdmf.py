@@ -60,7 +60,7 @@ def test_microphone_arrays_get_their_quadrilaterals(tmp_path):
         "type": "mic_array", "method": "from_corners",
         "from_corners": {"corner_1": [-1.0, -1.0, 0.5], "corner_2": [1.0, 1.0, 0.5], "n_1": 3, "n_2": 3},
     }
-    config["output"].update(format="hdf5", write_xdmf=True)
+    config["output"]["write_xdmf"] = True
     run_solver(config, tmp_path)
 
     grids, attrs = attributes(tmp_path / "mics.xdmf")

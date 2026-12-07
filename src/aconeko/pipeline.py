@@ -51,11 +51,7 @@ class AcousticPipelineFactory:
 
     def create_mpi_context(self, config: AconekoConfig):
         context = MpiContext(force_serial=self.force_serial)
-        if (
-            context.comm is not None
-            and config.simulation.run_mode == "online"
-            and config.source.mode == "adios2_stream"
-        ):
+        if context.comm is not None and config.source.mode == "adios2_stream":
             # Own communicator for an online run with an ADIOS2 stream
             world = context.comm
             return MpiContext(comm=world.Split(1, world.Get_rank()))
@@ -69,7 +65,7 @@ class AcousticPipelineFactory:
         raise ValueError(f"Unsupported source mode: {config.source.mode}")
 
     def create_geometry_model(self, config: AconekoConfig):
-        if config.rotating_frame.enabled:
+        if config.acoustic_analogy.model == "fwh":
             return RotatingReferenceFrameGeometryModel(
                 config.acoustic_parameters,
                 config.rotating_frame,
@@ -89,10 +85,10 @@ class AcousticPipelineFactory:
         raise ValueError(f"Unsupported acoustic model: {config.acoustic_analogy.model}")
 
     def create_writer(self, config: AconekoConfig, mpi_context: MpiContext):
-        if config.output.format == "npz":
+        if config.output_format == "npz":
             return NpzSignalWriter(config)
-        if config.output.format == "hdf5" and config.parallel.parallel_io:
+        if config.output_format == "hdf5" and config.parallel.parallel_io:
             return ParallelHdf5MicArrayWriter(config, mpi_context=mpi_context)
-        if config.output.format == "hdf5":
+        if config.output_format == "hdf5":
             return Hdf5MicArrayWriter(config)
-        raise ValueError(f"Unsupported output format: {config.output.format}")
+        raise ValueError(f"Unsupported output format: {config.output_format}")

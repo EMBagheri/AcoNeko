@@ -1,6 +1,3 @@
-simulation:
-  run_mode: online
-
 # Setup for Curle's analogy on a source streamed over ADIOS2/SST
 source:
   mode: adios2_stream
@@ -25,7 +22,6 @@ receiver:
     n_2: 20
 
 output:
-  format: hdf5
   output_file: adios2_streaming_mic_array.h5
   write_xdmf: true
   update:

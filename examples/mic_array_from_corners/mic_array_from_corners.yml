@@ -1,6 +1,3 @@
-simulation:
-  run_mode: offline
-
 # Setup for a planar microphone array recording
 source:
   mode: hdf5_batch
@@ -27,7 +24,6 @@ receiver:
     n_2: 20 # number of points in the second direction
 
 output:
-  format: hdf5
   output_file: mic_array_from_corners.h5 # microphone arrays write HDF5
   write_xdmf: true # for ParaView, default is true
 

@@ -46,7 +46,6 @@ def load(tmp_path, config):
 
 def test_a_minimal_file_gets_the_defaults(tmp_path):
     config = load(tmp_path, BASE)
-    assert config.simulation.run_mode == "offline"
     assert config.acoustic_analogy.model == "curle"
     assert config.source.hdf5.start_step == 1 and config.source.hdf5.end_step is None
     assert config.streaming.timestep_batch_size == 2
@@ -58,8 +57,8 @@ def test_a_minimal_file_gets_the_defaults(tmp_path):
 @pytest.mark.parametrize("name", RECEIVERS)
 def test_every_receiver_type_loads(tmp_path, name):
     receiver, output_format = RECEIVERS[name]
-    config = load(tmp_path, config_with(receiver=receiver, output__format=output_format))
-    assert config.receiver.type == receiver["type"]
+    config = load(tmp_path, config_with(receiver=receiver))
+    assert config.receiver.type == receiver["type"] and config.output_format == output_format
     if name == "mesh":
         assert config.receiver.from_existing_mesh.existing_mesh == (tmp_path / "receivers.h5").resolve()
     if name == "directivity":
@@ -72,7 +71,7 @@ def test_every_receiver_type_loads(tmp_path, name):
         ({"output__update__flush_intervall_steps": 2}, "output.update.*flush_intervall_steps"),
         ({"source__adios2": {"stram_name": "S"}}, "source.adios2.*stram_name"),
         ({"receiver__from_corners": {"typo": 1}}, "receiver.from_corners.*typo"),
-        ({"ouput": {"format": "npz"}}, "ouput"),
+        ({"ouput": {"output_file": "out.npz"}}, "ouput"),
     ],
     ids=["nested", "inactive_source", "inactive_receiver", "top_level"],
 )
@@ -85,13 +84,9 @@ def test_unknown_keys_are_refused_with_their_path(tmp_path, changes, message):
     "changes, message",
     [
         ({"acoustic_analogy__model": "curl"}, "acoustic_analogy.model"),
-        ({"simulation__run_mode": "online"}, "requires simulation.run_mode='offline'"),
         ({"acoustic_parameters__sound_speed": 0.0}, "sound_speed must be positive"),
-        ({"acoustic_analogy__model": "fwh"}, "requires rotating_frame.enabled=true"),
-        ({"rotating_frame__enabled": True}, "requires rotating_frame.enabled=false"),
-        ({"output__format": "hdf5"}, "receiver.type='point' requires output.format='npz'"),
-        ({"parallel__parallel_io": True}, "only valid for HDF5 output"),
-        ({"parallel__decomposition": "receiver"}, "requires output.format='hdf5'"),
+        ({"parallel__parallel_io": True}, "parallel_io=true requires receiver.type='mic_array'"),
+        ({"parallel__decomposition": "receiver"}, "decomposition='receiver' requires receiver.type='mic_array'"),
         ({"source__hdf5__time_interpolation": {"enabled": "false"}}, "must be a boolean"),
         ({"source__hdf5__stride": 0}, "stride must be >= 1"),
         ({"source__hdf5__filter": {"enabled": True}}, "cutoff_frequency is required"),
@@ -99,6 +94,19 @@ def test_unknown_keys_are_refused_with_their_path(tmp_path, changes, message):
     ],
 )
 def test_wrong_values_are_refused(tmp_path, changes, message):
+    with pytest.raises(ConfigError, match=message):
+        load(tmp_path, config_with(**changes))
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"simulation": {"run_mode": "offline"}}, "Unknown top-level.*simulation"),
+        ({"rotating_frame__enabled": False}, "Unknown configuration key.*rotating_frame.*enabled"),
+        ({"output__format": "npz"}, "Unknown configuration key.*output.*format"),
+    ],
+)
+def test_keys_implied_by_other_keys_are_refused(tmp_path, changes, message):
     with pytest.raises(ConfigError, match=message):
         load(tmp_path, config_with(**changes))
 

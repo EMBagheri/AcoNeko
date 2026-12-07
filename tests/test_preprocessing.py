@@ -8,8 +8,10 @@ import pytest
 from scipy.signal import butter, filtfilt
 
 from aconeko.config import ConfigLoader
+from aconeko.data import SurfaceMetadata, SurfaceSet
 from aconeko.mpi_utils import MpiContext
 from aconeko.preprocessing import Hdf5Preprocessor
+from aconeko.source_readers import read_hdf5_surface_set, write_hdf5_surface_set
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 N_SOURCE = 4
@@ -73,6 +75,33 @@ def test_uneven_steps_are_interpolated_onto_even_ones(tmp_path, model, names):
     with h5py.File(tmp_path / "processed_input.h5", "r") as h5:
         np.testing.assert_allclose(h5["tau"][...], uniform)
         np.testing.assert_allclose([h5[f"timestep_{i}"].attrs["time"] for i in range(1, 6)], uniform)
+
+
+def test_the_processed_file_keeps_the_root_and_static_attributes(tmp_path):
+    times = np.array([0.0, 0.07, 0.21, 0.33, 0.50])
+    fields = {name: series(times)[name] for name in NAMES[:4]}
+    source = write_source(
+        tmp_path / "input.h5", np.zeros((N_SOURCE, 3)), [[0.0, 0.0, 1.0]] * N_SOURCE, np.ones(N_SOURCE), times, fields,
+        attrs={"pressure_reference": 101325.0},
+    )
+    # Box with the four points of its two x faces
+    surfaces = SurfaceSet(
+        surfaces=(SurfaceMetadata(
+            surface_id=0, surface_type="box", min_corner=(-1.0, -1.0, -1.0), max_corner=(1.0, 1.0, 1.0),
+            n_cells=(1, 2, 1), open_faces=("y_min", "y_max", "z_min", "z_max"),
+        ),),
+        surface_offsets=(0, N_SOURCE),
+    )
+    with h5py.File(source, "r+") as h5:
+        write_hdf5_surface_set(h5["static"], surfaces)
+    config = solver_config(source, tmp_path / "out.npz", model="fwh_permeable")
+    config["source"]["hdf5"]["time_interpolation"] = {"enabled": True}
+    loaded = ConfigLoader.load(write_config(config, tmp_path / "case.yml"))
+    processed = Hdf5Preprocessor(loaded, MpiContext(force_serial=True)).run_if_needed().source.hdf5.source_file
+    with h5py.File(processed, "r") as h5:
+        assert h5.attrs["pressure_reference"] == 101325.0
+        assert h5.attrs["DT"] == pytest.approx(0.125)
+        assert read_hdf5_surface_set(h5["static"]) == surfaces
 
 
 def test_a_run_on_uneven_steps_uses_the_interpolated_file(tmp_path):

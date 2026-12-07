@@ -241,13 +241,9 @@ def load_surface_spec(value: str | Path | Mapping[str, Any]) -> tuple[SurfaceDef
         missing = sorted(required - set(box))
         if missing:
             raise ValueError(f"{label} is missing required key(s): {missing}")
-        unknown = sorted(
-            set(box) - required - {"quadrature", "open_faces"}
-        )
+        unknown = sorted(set(box) - required - {"open_faces"})
         if unknown:
             raise ValueError(f"{label} contains unknown key(s): {unknown}")
-        if "quadrature" in box and box["quadrature"] != "cell_centered_midpoint":
-            raise ValueError(f"{label}.quadrature must be 'cell_centered_midpoint'")
         surface_id = box["surface_id"]
         if not _is_integer(surface_id):
             raise ValueError(f"{label}.surface_id must be a nonnegative int32")

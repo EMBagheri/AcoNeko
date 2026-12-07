@@ -87,7 +87,7 @@ def rotating_case(tmp_path, name, omega=20.0):
     # The solver reads the steps between the padding at both ends
     config["source"]["hdf5"].update(start_step=PAD + 1, end_step=N_STEPS - PAD)
     config["rotating_frame"] = {
-        "enabled": True, "omega": omega, "rotation_axis": [0.0, 0.0, 1.0],
+        "omega": omega, "rotation_axis": [0.0, 0.0, 1.0],
         "rotation_center": [0.0, 0.0, 0.0], "thickness_noise": case["thickness"],
     }
     return config, tau, p, p_dot
