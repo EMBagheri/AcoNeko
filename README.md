@@ -18,6 +18,7 @@ The first line installs all required dependencies, including h5py without MPI su
 ## Running a case
 
 ```
+# save the configuration file below as config.yml
 python examples/create_artificial_source.py   # synthetic_source.h5 in this folder, the source of the configuration below
 run_aconeko config.yml                        # one process
 mpirun -np 4 run_aconeko config.yml           # source points split over four ranks
@@ -63,7 +64,7 @@ source:
       enabled: false # true resamples uneven timesteps onto even ones
     filter:
       enabled: false # zero-phase Butterworth low-pass filter of the source
-      cutoff_frequency: 400.0 # Hz, below half the sampling rate of the source
+      cutoff_frequency: 400.0 # Hz for times in seconds, else 1/(time unit of the source), below half the sampling rate
       order: 5 # default is 5
   adios2: # used with adios2_stream
     io_name: curle_insitu_io
@@ -84,12 +85,6 @@ acoustic_parameters:
 
 acoustic_analogy:
   model: curle # or fwh, fwh_permeable
-
-rotating_frame: # used by fwh only
-  omega: 0.0 # rad/s
-  rotation_axis: [0.0, 0.0, 1.0]
-  rotation_center: [0.0, 0.0, 0.0]
-  thickness_noise: false # adds the thickness term to the loading term
 
 streaming:
   timestep_batch_size: 2 # source steps per batch, default is 2
@@ -125,6 +120,7 @@ receiver:
     reference_pressure_pa: 2.0e-5 # default is 20 micropascal
 
 output: # NPZ for point and directivity receivers, HDF5 for mic_array
+  # a mic_array run keeps an earlier output as NAME_1.h5 and NAME_1.xdmf
   output_file: point_microphone_signal.npz # _surface_<id> added for several permeable surfaces
   write_xdmf: true # XDMF file of the HDF5 output for ParaView
   hdf5_dtype: float32 # or float64
@@ -133,7 +129,6 @@ output: # NPZ for point and directivity receivers, HDF5 for mic_array
     flush_interval_steps: 1 # output steps between writes, default is 1
     xdmf_update_interval_steps: null # null writes the XDMF file at the end only
     reduction_block_size: 1 # default is 1
-    atomic_npz: true # default is true
 
 display:
   show_progress: true
@@ -142,6 +137,19 @@ display:
 
 profiling:
   enabled: false # timing summary at the end of the run
+```
+
+```yaml
+# FW-H in a rotating frame, as in examples/mic_array_fwh_rotating_cylinder,
+# these two sections replace acoustic_analogy of the configuration above
+acoustic_analogy:
+  model: fwh
+
+rotating_frame: # used by fwh only
+  omega: 50.0 # rad/s
+  rotation_axis: [0.0, 0.0, 1.0]
+  rotation_center: [0.0, 0.0, 0.0]
+  thickness_noise: true # adds the thickness term to the loading term
 ```
 
 ## Receivers and output files
@@ -154,6 +162,10 @@ signal["time_vector"]     # time of every sample
 signal["p_acou"]          # acoustic pressure, one row per microphone
 signal["time_complete"]   # time range in which each signal is complete
 ```
+
+While a run goes on, the output is in the hidden file .NAME.partial.npz, or .NAME.partial.h5 and .NAME.partial.xdmf, next to the final name. It gets this name at the end unless an error or Ctrl-C removes it first.
+
+The polar table of a directivity receiver and aconeko-spectral-report use only the samples inside the complete time range of the receivers and print how many they used.
 
 ## Tools
 
@@ -180,11 +192,14 @@ For an in situ run, the CFD streams the data over ADIOS2 SST. They are read by a
 ```
 # examples/cylinder_aeolian_incompressible/run_coupled.sh, its streaming phase in the folder run after the warm-up
 run_aconeko config.yml > aconeko.log 2>&1 &
-mpirun -np 4 pisoFoam -parallel -case case > record.log 2>&1
-wait
+aconeko=$!
+solve > record.log 2>&1        # mpirun -np 4 pisoFoam -parallel -case case
+wait "$aconeko"
 ```
 
 OpenFOAM streams the data with the function objects adiosCurleWrite and adiosPermeableFwhWrite. A stream needs a fixed time between its samples. Therefore, OpenFOAM runs with adjustTimeStep set to no.
+
+In a compressible run, both function objects subtract the ambient pressure, given as pressureReference in Pa, from the streamed pressure. The mock CFD aconeko-stream-source also subtracts the pressure_reference of the source file.
 
 ## Volume sources for OpenCFS
 
@@ -241,6 +256,7 @@ cd adapter/openfoam && ./Allwmake        # four libraries in FOAM_USER_LIBBIN, n
 # a light example runs with its run_example.sh, an example with a CFD with run_coupled.sh, the comparison with compare_aeolian.py
 # run_coupled.sh needs OPENFOAM_ROOT for OpenFOAM
 # FOAM_RANKS gives the ranks of the cylinder cases (4 by default), WARMUP_END and RECORD_END shorten them
+# the last step of opencfs_volume_source needs the cfs command of OpenCFS on the PATH
 point_microphone                  Curle at two point microphones, WAV file of the first one
 mic_array_from_corners            Curle on a plane of 20 x 20 microphones from two corners
 mic_array_from_mesh               Curle on microphones read from a mesh file
@@ -251,7 +267,7 @@ permeable_fwh_monopole            permeable FW-H on a sphere around a monopole
 adios2_streaming                  Curle in situ with the mock source aconeko-stream-source
 fwh_permeable_stream              permeable FW-H in situ on a sphere and a box
 openfoam_insitu                   case file and controlDict block for Curle with OpenFOAM
-openfoam_permeable_stream         icoFoam streams a sphere and a box to permeable FW-H
+openfoam_permeable_stream         icoFoam with an oscillating lid streams a sphere and a box to permeable FW-H
 cylinder_aeolian_incompressible   aeolian tone of a cylinder, pisoFoam and Curle
 cylinder_aeolian_compressible     aeolian tone of a cylinder, rhoPimpleFoam and permeable FW-H
 cylinder_aeolian_comparison       peak frequency and level of the two cylinder tones
