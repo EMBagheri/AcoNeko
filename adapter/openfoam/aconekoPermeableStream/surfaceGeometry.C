@@ -16,9 +16,9 @@ namespace
 {
 
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
-    "the permeable surface contract requires IEEE-754 binary64 doubles");
+    "the permeable surface geometry requires IEEE-754 binary64 doubles");
 static_assert(sizeof(std::int32_t) == 4 && sizeof(std::int64_t) == 8,
-    "the permeable surface contract requires 32/64-bit fixed-width integers");
+    "the permeable surface geometry requires 32/64-bit fixed-width integers");
 
 bool finiteVector(const std::array<double, 3>& value)
 {
@@ -476,11 +476,6 @@ void validateSurfaceSpec(const SurfaceSetSpec& specification)
                 throw std::invalid_argument(
                     label + ".min_corner must be strictly below max_corner");
             }
-        }
-        if (box.quadrature != cellCenteredMidpoint)
-        {
-            throw std::invalid_argument(
-                label + ".quadrature must be 'cell_centered_midpoint'");
         }
         static_cast<void>(checkedBoxPointCount(box, index));
     }

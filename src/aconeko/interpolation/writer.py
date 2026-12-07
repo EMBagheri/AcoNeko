@@ -4,7 +4,6 @@ Writes the acoustic mesh and the interpolated nodal loads of every acoustic step
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import h5py
@@ -17,7 +16,6 @@ from .mesh import HEXA8, TET4, AcousticMesh, build_acoustic_quadrature, read_cfs
 SOURCE_LOAD = "acouRhsLoad"
 SOURCE_DENSITY = "acouRhsLoadDensity"
 H_LOAD = "lighthillHLoad"
-USER_DATA_GROUP = "UserData/aconeko_interpolated_source"
 ELEMENT_TYPE_NAMES = (
     "HEXA20", "HEXA27", "HEXA8", "LINE2", "LINE3", "POINT", "POLYGON", "POLYHEDRON",
     "PYRA13", "PYRA14", "PYRA5", "QUAD4", "QUAD8", "QUAD9", "TET10", "TET4",
@@ -107,7 +105,6 @@ class CfsSourceFile:
         self.mesh = mesh
         self.units = dict(units)
         self.times: list[float] = []
-        self.orders: list[int] = []
         self.native_sums: list[float] = []
         self._lumped: dict[int, np.ndarray] = {}
         self._handle = h5py.File(self.path, "w")
@@ -201,7 +198,6 @@ class CfsSourceFile:
                     raise InterpolationError("cfs-file-readback", f"{name} on {region} differs on reread")
         self._check_conservation(load, native_sum)
         self.times.append(float(time))
-        self.orders.append(order)
         self.native_sums.append(float(native_sum))
 
     @staticmethod
@@ -215,19 +211,10 @@ class CfsSourceFile:
             )
         return residual
 
-    def close(self, provenance: dict) -> None:
+    def close(self) -> None:
 
         if not self.times:
             raise InterpolationError("cfs-file-empty", "no acoustic step to write")
-        record = {
-            "quantities": sorted(self.units),
-            "step_count": len(self.times),
-            "quadrature_orders": self.orders,
-            "native_moment_sums": self.native_sums,
-            **provenance,
-        }
-        group = self._handle.require_group(USER_DATA_GROUP)
-        group.attrs["provenance"] = json.dumps(record, sort_keys=True)
         self._handle.close()
 
     def abort(self) -> None:

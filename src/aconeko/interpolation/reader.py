@@ -72,6 +72,11 @@ _INTEGER_ATTRIBUTES = {
     "nq_global",
     "region_count",
 }
+_FORMAT_ATTRIBUTES = {
+    "contract_name": "the format name",
+    "contract_major": "the major version",
+    "contract_minor": "the minor version",
+}
 _FLOAT_ATTRIBUTES = {
     "source_dt",
     "time_origin",
@@ -79,6 +84,10 @@ _FLOAT_ATTRIBUTES = {
     "rho0",
     "c0",
 }
+
+
+def _shown(name: str) -> str:
+    return _FORMAT_ATTRIBUTES.get(name, f"attribute '{name}'")
 
 
 def _adios_dtype(value: object) -> str:
@@ -165,7 +174,7 @@ class SourceFileReader:
         if actual_dtype != dtype:
             raise _error(
                 "attribute-type",
-                f"attribute '{name}' must have dtype {dtype}, got {actual_dtype}.",
+                f"{_shown(name)} must have dtype {dtype}, got {actual_dtype}.",
             )
         if dtype == "string":
             return [str(value) for value in attribute.DataString()]
@@ -174,9 +183,9 @@ class SourceFileReader:
     def _scalar_attribute(self, name: str, dtype: str):
         values = self._attribute(name, dtype)
         if values is None:
-            raise _error("missing-attribute", f"mandatory attribute '{name}' is missing.")
+            raise _error("missing-attribute", f"{_shown(name)} is missing from the source file.")
         if len(values) != 1:
-            raise _error("attribute-shape", f"attribute '{name}' must be scalar.")
+            raise _error("attribute-shape", f"{_shown(name)} must be scalar.")
         return values[0]
 
     def _read_attributes(self) -> VolumeSourceAttributes:
@@ -192,7 +201,7 @@ class SourceFileReader:
             elif name == "required_features":
                 encoded = self._attribute(name, "string")
                 if encoded is None:
-                    raise _error("missing-attribute", "mandatory attribute 'required_features' is missing.")
+                    raise _error("missing-attribute", "attribute 'required_features' is missing from the source file.")
                 if len(encoded) == 1 and encoded[0].startswith("["):
                     try:
                         decoded = json.loads(encoded[0])

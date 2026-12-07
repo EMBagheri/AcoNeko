@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-python3 ../create_artificial_source.py --n-steps 400 --dt 0.001 --frequency 20
+# Synthetic cylinder source with a 20 Hz lift
+python3 ../create_artificial_source.py --n-steps 1200 --dt 0.001 --frequency 20
 # Mesh of 20 x 20 points with its topology in existingMesh.h5
 python3 - <<'PY'
 import h5py

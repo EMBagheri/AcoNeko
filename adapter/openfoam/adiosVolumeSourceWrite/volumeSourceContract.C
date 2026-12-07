@@ -18,9 +18,9 @@ namespace
 {
 
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
-    "the volume-source contract requires IEEE-754 binary64 doubles");
+    "the volume-source file requires IEEE-754 binary64 doubles");
 static_assert(sizeof(std::int32_t) == 4 && sizeof(std::int64_t) == 8,
-    "the volume-source contract requires fixed-width integer types");
+    "the volume-source file requires fixed-width integer types");
 
 constexpr std::uint64_t crcPolynomial = UINT64_C(0x42F0E1EBA9EA3693);
 

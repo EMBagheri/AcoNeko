@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import h5py
@@ -18,7 +19,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 # Job variables of an MPI launch, refused by a nested mpiexec
 LAUNCH_VARIABLES = ("OMPI_COMM_WORLD_", "OMPI_UNIVERSE_SIZE", "OMPI_MCA_ess", "OMPI_MCA_orte_")
-SCHEDULER_ENVIRONMENT = {}
+PARTNER_TIMEOUT = 30.0
 
 
 def write_source(path, points, normals, area, times, fields, attrs=None, dt=None):
@@ -97,7 +98,6 @@ def load_signals(path):
 
 def command_env():
     env = {name: value for name, value in os.environ.items() if not name.startswith(LAUNCH_VARIABLES)}
-    env.update(SCHEDULER_ENVIRONMENT)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(SRC), env.get("PYTHONPATH"))))
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -145,6 +145,19 @@ def require_adios2():
         pytest.skip("needs the optional ADIOS2 Python bindings")
 
 
+@functools.lru_cache(maxsize=None)
+def _adios2_with_mpi():
+    probe = [sys.executable, "-c", "import adios2.bindings as a; raise SystemExit(not a.is_built_with_mpi)"]
+    return subprocess.run(probe, env=command_env(), capture_output=True).returncode == 0
+
+
+def require_adios2_mpi():
+
+    require_adios2()
+    if not _adios2_with_mpi():
+        pytest.skip("needs ADIOS2 built with MPI for two ranks on one stream")
+
+
 def require_pysemtools():
     """
     Skips the test if pySEMTools is not installed.
@@ -163,6 +176,7 @@ def run_pair(consumer, producer, cwd, timeout=180, stop_producer=False):
 
     processes = []
     logs = [Path(cwd) / "consumer.log", Path(cwd) / "producer.log"]
+    problem = None
     try:
         for command, log in zip((consumer, producer), logs):
             with log.open("w") as handle:
@@ -170,12 +184,28 @@ def run_pair(consumer, producer, cwd, timeout=180, stop_producer=False):
                     [str(a) for a in command], cwd=cwd, env=command_env(),
                     stdout=handle, stderr=subprocess.STDOUT,
                 ))
-        codes = [process.wait(timeout=timeout) for process in processes[: 1 if stop_producer else 2]]
+        needed = processes[: 1 if stop_producer else 2]
+        start, first_end = time.monotonic(), None
+        while True:
+            codes = [process.poll() for process in needed]
+            if None not in codes or any(code not in (None, 0) for code in codes):
+                break
+            now = time.monotonic()
+            if first_end is None and 0 in codes:
+                first_end = now
+            if first_end is not None and now - first_end > PARTNER_TIMEOUT:
+                problem = f"partner still running {PARTNER_TIMEOUT:g} s after the other process ended"
+                break
+            if now - start > timeout:
+                problem = f"stream not finished after {timeout:g} s"
+                break
+            time.sleep(0.1)
     finally:
         for process in processes:
             if process.poll() is None:
                 process.kill()
                 process.wait()
     text = "\n".join(f"--- {log.name}\n{log.read_text()}" for log in logs)
-    assert set(codes) == {0}, text
+    codes = [process.returncode for process in needed]
+    assert problem is None and set(codes) == {0}, f"{problem or 'a process failed'}, return codes {codes}\n{text}"
     return text

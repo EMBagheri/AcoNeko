@@ -38,10 +38,8 @@ class adiosPermeableFwhWrite
     word fieldName_;
     word velocityFieldName_;
     word densityFieldName_;
-    word interpolationScheme_;
     word ioName_;
     word streamName_;
-    word engineType_;
     word dataTransport_;
     densityMode requestedDensityMode_;
     scalar rhoRef_;

@@ -66,11 +66,28 @@ def test_octave_bands_levels_and_a_weighting():
     _, levels = st.band_levels(frequencies, psd, fraction=1, f_min_hz=25.0, f_max_hz=706.0)
     np.testing.assert_allclose(np.diff(levels[:, 0]), 10.0 * np.log10(2.0), atol=1.0e-9)
     overall = st.overall_level(frequencies, psd, f_min_hz=1.0, f_max_hz=1024.0)
-    assert overall[0] == pytest.approx(10.0 * np.log10(1.0e-6 * 1023.0 / 2.0e-5**2), rel=1.0e-9)
+    assert overall[0] == pytest.approx(10.0 * np.log10(1.0e-6 * 1024.0 / 2.0e-5**2), rel=1.0e-9)
 
     assert st.sound_pressure_level(np.array(1.0)) == pytest.approx(93.9794000867, abs=1.0e-8)
     for frequency, level in [(10.0, -70.4), (100.0, -19.1), (1000.0, 0.0), (10000.0, -2.5), (20000.0, -9.3)]:
         assert st.a_weighting_db(np.array(frequency)) == pytest.approx(level, abs=0.12)
+
+
+def test_the_overall_level_counts_every_bin_with_its_whole_width():
+    n = 1024
+    times = np.arange(n) / FS
+    level = 10.0 * np.log10(2.0 / st.REFERENCE_PRESSURE_PA**2)
+    # Tone on a middle bin
+    frequencies, psd = st.periodogram(2.0 * np.sin(2.0 * np.pi * 100.0 * FS / n * times + 0.3), FS)
+    assert st.overall_level(frequencies, psd) == pytest.approx(level, abs=1.0e-9)
+    # Tone on the first bin, without a taper it has no leakage
+    for phase in (0.0, 0.7, 0.5 * np.pi):
+        frequencies, psd = st.periodogram(2.0 * np.sin(2.0 * np.pi * FS / n * times + phase), FS, window="rectangle")
+        assert st.overall_level(frequencies, psd) == pytest.approx(level, abs=0.3)
+    # White noise against its level from the time signal
+    values = noise(32768)[:, 0]
+    frequencies, psd, _ = st.welch(values, FS, segment_length=1024)
+    assert st.overall_level(frequencies, psd) == pytest.approx(st.sound_pressure_level(np.var(values)), abs=0.1)
 
 
 def test_the_report_reads_a_solver_output(tmp_path, capsys):

@@ -22,10 +22,10 @@ def cylinder(n_theta, n_z):
         np.linspace(-0.5 * LENGTH, 0.5 * LENGTH, n_z),
     )
     theta, z = theta.ravel(), z.ravel()
-    normals = np.column_stack([np.cos(theta), np.sin(theta), np.zeros_like(theta)])
-    points = RADIUS * normals + np.column_stack([np.zeros_like(z), np.zeros_like(z), z])
+    radial = np.column_stack([np.cos(theta), np.sin(theta), np.zeros_like(theta)])
+    points = RADIUS * radial + np.column_stack([np.zeros_like(z), np.zeros_like(z), z])
     area = np.full(theta.size, RADIUS * 2.0 * np.pi / n_theta * LENGTH / n_z)
-    return points, normals, area, theta, z
+    return points, -radial, area, theta, z
 
 
 def main():

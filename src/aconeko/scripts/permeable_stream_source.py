@@ -662,11 +662,7 @@ def _dynamic_values(fields: MonopoleFields) -> dict[str, np.ndarray]:
     return values
 
 
-def _contract_attributes(
-    geometry: SurfaceGeometry,
-    *,
-    density_mode: str,
-) -> dict[str, str | np.ndarray]:
+def _contract_attributes(geometry: SurfaceGeometry) -> dict[str, str | np.ndarray]:
     """
     Stream attributes such as surface_offsets and sphere_radius.
     """
@@ -859,10 +855,7 @@ def publish(args, geometry: SurfaceGeometry) -> int:
     io.SetParameter("QueueLimit", "1")
     io.SetParameter("QueueFullPolicy", "Block")
 
-    attributes = _contract_attributes(
-        geometry,
-        density_mode=args.density_mode,
-    )
+    attributes = _contract_attributes(geometry)
     for name, values in attributes.items():
         io.DefineAttribute(name, values)
 

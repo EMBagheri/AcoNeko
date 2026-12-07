@@ -40,7 +40,6 @@ struct BoxSpec
     std::array<double, 3> minCorner{};
     std::array<double, 3> maxCorner{};
     std::array<std::int32_t, 3> nCells{};
-    std::string quadrature{cellCenteredMidpoint};
     // Mask of the faces left out, bit 0 for x_min to bit 5 for z_max.
     std::int32_t openFaces{0};
 };

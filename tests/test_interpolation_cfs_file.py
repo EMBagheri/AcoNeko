@@ -4,8 +4,6 @@ Checks the acoustic mesh and the CFS HDF5 file of the nodal loads.
 
 from __future__ import annotations
 
-import json
-
 import h5py
 import numpy as np
 import pytest
@@ -22,7 +20,6 @@ from aconeko.interpolation.writer import (
     H_LOAD,
     SOURCE_DENSITY,
     SOURCE_LOAD,
-    USER_DATA_GROUP,
     CfsSourceFile,
     lumped_nodal_volume,
 )
@@ -83,7 +80,7 @@ def _write(path, mesh, steps, *, mesh_file=None, units=UNITS):
     writer = CfsSourceFile(path, mesh, mesh_file=mesh_file, units=units, overwrite=False)
     for time, load, h_load in steps:
         writer.add(time, load, order=2, native_sum=float(np.sum(load)), h_load=h_load)
-    writer.close({"source_kind": "test"})
+    writer.close()
     return writer.verify()
 
 
@@ -130,8 +127,6 @@ def test_written_file_has_the_opencfs_layout_and_reads_back(tmp_path):
                     loads[step, index],
                     rtol=1.0e-14,
                 )
-        record = json.loads(handle[USER_DATA_GROUP].attrs["provenance"])
-        assert record["step_count"] == 3 and record["quadrature_orders"] == [2, 2, 2]
     reread = read_cfs_mesh(path)
     np.testing.assert_array_equal(reread.coordinates, mesh.coordinates)
     np.testing.assert_array_equal(reread.connectivity, mesh.connectivity)

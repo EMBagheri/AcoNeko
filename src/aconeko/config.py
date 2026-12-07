@@ -746,22 +746,6 @@ class ConfigLoader:
         sound_speed = float(config.acoustic_parameters.sound_speed)
         if sound_speed <= 0.0:
             raise ConfigError("acoustic_parameters.sound_speed must be positive.")
-        if config.acoustic_analogy.model == "fwh_permeable":
-            if not np.isfinite(sound_speed):
-                raise ConfigError("acoustic_parameters.sound_speed must be finite.")
-            for name in ("length_scale", "velocity_scale", "density_scale", "density"):
-                if float(getattr(config.acoustic_parameters, name)) <= 0.0:
-                    raise ConfigError(
-                        f"acoustic_parameters.{name} must be positive for "
-                        "acoustic_analogy.model='fwh_permeable'."
-                    )
-            for name in ("length_scale", "velocity_scale", "density_scale", "density"):
-                if not np.isfinite(float(getattr(config.acoustic_parameters, name))):
-                    raise ConfigError(
-                        f"acoustic_parameters.{name} must be finite for "
-                        "acoustic_analogy.model='fwh_permeable'."
-                    )
-
         if not np.isfinite(sound_speed):
             raise ConfigError("acoustic_parameters.sound_speed must be finite.")
         for name in ("length_scale", "velocity_scale", "density_scale", "density"):

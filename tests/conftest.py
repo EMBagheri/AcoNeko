@@ -19,9 +19,7 @@ sys.dont_write_bytecode = True
 _LAUNCHER_VARIABLES = ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_RANK", "MV2_COMM_WORLD_SIZE")
 if not any(name in os.environ for name in _LAUNCHER_VARIABLES):
     sys.modules.setdefault("mpi4py", None)
-    import helpers
 
     # Scheduler task variables would ask for MPI in the test process
     for name in ("SLURM_PROCID", "SLURM_NTASKS"):
-        if name in os.environ:
-            helpers.SCHEDULER_ENVIRONMENT[name] = os.environ.pop(name)
+        os.environ.pop(name, None)

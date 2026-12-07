@@ -74,7 +74,7 @@ def _component_view(values: np.ndarray) -> tuple[np.ndarray, tuple[int, ...]]:
 
 
 def canonical_native_moments(
-    owners: Sequence[int],
+    ownership: tuple[np.ndarray, np.ndarray, np.ndarray],
     point_ids: Sequence[int],
     physical_weights: Sequence[float],
     values: np.ndarray,
@@ -83,19 +83,26 @@ def canonical_native_moments(
 ) -> np.ndarray:
     """
     Computes for each acoustic cell and region the native moment of the CFD points that lie in the cell.
+    Every CFD point adds its share of w_jacobian times its zone weight times the field value to the moment of each of its cells.
+    The moments have shape (n_cells, n_regions). A vector field like lighthill_h adds a last axis of length 3.
     """
 
-    owner = np.ascontiguousarray(owners, dtype=np.int64)
+    donor = np.ascontiguousarray(ownership[0], dtype=np.int64)
+    owner = np.ascontiguousarray(ownership[1], dtype=np.int64)
+    share = np.ascontiguousarray(ownership[2], dtype=np.float64)
     ids = np.ascontiguousarray(point_ids, dtype=np.int64)
     weights = np.ascontiguousarray(physical_weights, dtype=np.float64)
     field, trailing = _component_view(values)
     zones = np.ascontiguousarray(zone_weights, dtype=np.float64)
-    count = len(owner)
-    if ids.shape != (count,) or weights.shape != (count,) or field.shape[0] != count:
+    count = len(ids)
+    if weights.shape != (count,) or field.shape[0] != count or not donor.shape == owner.shape == share.shape:
         raise InterpolationError("native-moments", "owner, point, weight, and field lengths differ")
     if zones.ndim != 2 or zones.shape[1] != count:
         raise InterpolationError("native-moments", "zone_weights must have shape (region,donor_point)")
-    if np.any(owner < 0) or np.any(owner >= int(n_cells)) or np.unique(ids).size != ids.size:
+    if (
+        np.any(owner < 0) or np.any(owner >= int(n_cells)) or np.any(donor < 0) or np.any(donor >= count)
+        or np.unique(ids).size != ids.size
+    ):
         raise InterpolationError("native-moments", "donor ownership/IDs are invalid")
     if np.any(weights <= 0.0) or not np.all(np.isfinite(field)) or not np.all(np.isfinite(zones)):
         raise InterpolationError("native-moments", "native weights must be positive and all inputs finite")
@@ -109,12 +116,14 @@ def canonical_native_moments(
 
     components = field.shape[1]
     moments = np.zeros((int(n_cells), zones.shape[0], components), dtype=np.float64)
-    order = np.lexsort((ids, owner))
+    # Sort the points by cell, then by point_gid
+    order = np.lexsort((ids[donor], owner))
+    rows = donor[order]
     for region in range(zones.shape[0]):
-        contribution = (weights * zones[region])[order]
+        contribution = (weights * zones[region])[rows] * share[order]
         for component in range(components):
             moments[:, region, component] = np.bincount(
-                owner[order], weights=contribution * field[order, component], minlength=int(n_cells)
+                owner[order], weights=contribution * field[rows, component], minlength=int(n_cells)
             )
     output_shape = (int(n_cells), zones.shape[0], *trailing)
     return np.ascontiguousarray(moments.reshape(output_shape))

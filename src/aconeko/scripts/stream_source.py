@@ -103,14 +103,15 @@ def main(argv=None):
             engine.Put(variables[name], values, adios2.Mode.Sync)
         engine.EndStep()
 
-        previous_time = None
+        # Without DT, the time to the previous step, the first takes the second
+        times = [float(h5[f"timestep_{i}"].attrs["time"]) for i in indices]
+        spacing = np.diff(times)
         for write_step, index in enumerate(indices, start=1):
             group = h5[f"timestep_{index}"]
-            time_value = float(group.attrs["time"])
+            time_value = times[write_step - 1]
             dt_value = float(group.attrs.get("DT", 0.0))
-            if dt_value <= 0.0 and previous_time is not None:
-                dt_value = time_value - previous_time
-            previous_time = time_value
+            if dt_value <= 0.0:
+                dt_value = float(spacing[max(write_step - 2, 0)])
 
             engine.BeginStep()
             engine.Put(variables["p"], np.asarray(group["p"], dtype=float), adios2.Mode.Sync)

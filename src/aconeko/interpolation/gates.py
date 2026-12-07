@@ -36,7 +36,7 @@ class GateDiagnostic:
         component = "scalar" if self.component is None else str(self.component)
         region = "global" if self.region_id is None else str(self.region_id)
         return (
-            f"gate={self.gate} component={component} region={region} "
+            f"check={self.gate} component={component} region={region} "
             f"absolute_residual={self.absolute_residual:.17g} "
             f"normalized_residual={self.normalized_residual:.17g} "
             f"tolerance={self.tolerance:.17g} scale={self.characteristic_scale:.17g} "
@@ -60,7 +60,7 @@ class ScaledRoundoffGate:
     def __init__(self, physical_floor: float, units: str):
         floor = float(physical_floor)
         if not np.isfinite(floor) or floor <= 0.0:
-            raise InterpolationError("gate-floor", "a positive finite physical floor must be configured")
+            raise InterpolationError("check-floor", "a positive finite physical floor must be configured")
         self.physical_floor = floor
         self.units = units
         self.characteristic_scale: float | None = None
@@ -75,7 +75,7 @@ class ScaledRoundoffGate:
     ) -> GateDiagnostic:
         values = np.ascontiguousarray(contributions, dtype=np.float64).reshape(-1)
         if not np.all(np.isfinite(values)):
-            raise InterpolationError("gate-nonfinite", f"{gate} contributions contain nonfinite values")
+            raise InterpolationError("check-nonfinite", f"{gate} contributions contain nonfinite values")
         absolute_scale = float(np.sum(np.abs(values), dtype=np.float64))
         # Keep the scale of the first nonzero call
         if self.characteristic_scale is None and absolute_scale > 0.0:
@@ -175,19 +175,19 @@ def mapping_gate(
     actual = np.ascontiguousarray(corrected_moments, dtype=np.float64)
     expected = np.ascontiguousarray(native_moments, dtype=np.float64)
     if actual.shape != expected.shape or actual.ndim < 2:
-        raise InterpolationError("mapping-gate", "corrected and native moment arrays must share (cell,region,...) shape")
+        raise InterpolationError("mapping-check", "corrected and native moment arrays must share (cell,region,...) shape")
     regions = np.asarray(region_ids, dtype=np.int64)
     if regions.shape != (actual.shape[1],):
-        raise InterpolationError("mapping-gate", "region IDs do not match moment rows")
+        raise InterpolationError("mapping-check", "region IDs do not match moment rows")
     trailing = int(np.prod(actual.shape[2:], dtype=np.int64)) if actual.ndim > 2 else 1
     actual_flat = actual.reshape(actual.shape[0], actual.shape[1], trailing)
     expected_flat = expected.reshape(expected.shape[0], expected.shape[1], trailing)
     contribution = np.ascontiguousarray(contribution_scales, dtype=np.float64).reshape(actual_flat.shape)
     characteristic = np.ascontiguousarray(characteristic_scales, dtype=np.float64).reshape(actual_flat.shape)
     if np.any(~np.isfinite(contribution)) or np.any(contribution < 0.0):
-        raise InterpolationError("mapping-gate", "mapping contribution scales must be finite and nonnegative")
+        raise InterpolationError("mapping-check", "mapping contribution scales must be finite and nonnegative")
     if np.any(~np.isfinite(characteristic)) or np.any(characteristic < 0.0):
-        raise InterpolationError("mapping-gate", "mapping characteristic scales must be finite and nonnegative")
+        raise InterpolationError("mapping-check", "mapping characteristic scales must be finite and nonnegative")
     diagnostics: list[GateDiagnostic] = []
     for cell in range(actual.shape[0]):
         for region in range(actual.shape[1]):

@@ -59,7 +59,9 @@ def make_case(tmp_path, name):
         "p": np.column_stack([p(s, times) for s in range(n_source)]),
         "p_dot": np.column_stack([p_dot(s, times) for s in range(n_source)]),
     }
-    source = write_source(tmp_path / "input.h5", case["points"], case["normals"], case["area"], times, fields)
+    # Normals of the file point out of the fluid
+    normals = -np.asarray(case["normals"], dtype=float)
+    source = write_source(tmp_path / "input.h5", case["points"], normals, case["area"], times, fields)
     config = solver_config(source, tmp_path / "output.npz", receivers=[case["observer"]])
     return case, config, p, p_dot
 
@@ -79,6 +81,28 @@ def test_curle_matches_the_analytic_solution(tmp_path, name):
     assert np.linalg.norm(p_acou[0] - reference) < 1.0e-4 * np.linalg.norm(reference)
     np.testing.assert_array_equal(p_loading, p_acou)
     np.testing.assert_array_equal(p_thickness, 0.0)
+
+
+def test_the_lift_on_a_plate_gives_the_dipole_far_field(tmp_path):
+    # Two sides of a small plate with normals into the plate
+    normals = np.array([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    area = np.array([0.01, 0.01])
+    side_pressure = np.array([-1.0, 1.0])
+    times = np.arange(2001) * 1.0e-4
+    w = 2.0 * np.pi * 50.0
+    fields = {"p": np.sin(w * times)[:, None] * side_pressure, "p_dot": w * np.cos(w * times)[:, None] * side_pressure}
+    source = write_source(tmp_path / "input.h5", np.zeros((2, 3)), normals, area, times, fields)
+    distance = 20.0
+    run_solver(solver_config(source, tmp_path / "output.npz", receivers=[(0.0, distance, 0.0)]), tmp_path)
+    time, p_acou, _, _ = load_signals(tmp_path / "output.npz")
+
+    # Lift on the plate, minus the force on the fluid
+    lift = np.sum(side_pressure * normals[:, 1] * area)
+    emission = time - distance / SOUND_SPEED
+    far_field = -lift * w * np.cos(w * emission) / (4.0 * np.pi * SOUND_SPEED * distance)
+    near_field = -lift * np.sin(w * emission) / (4.0 * np.pi * distance**2)
+    assert lift > 0.0 and time.size > 1900
+    assert np.max(np.abs(p_acou[0] - far_field - near_field)) < 1.0e-3 * np.max(np.abs(far_field))
 
 
 def test_two_ranks_give_the_serial_result(tmp_path):

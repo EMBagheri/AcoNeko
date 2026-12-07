@@ -1,10 +1,17 @@
+"""
+Checks the reading of Curle and permeable HDF5 source files and ADIOS2 streams and the data they refuse.
+"""
+
+from types import SimpleNamespace
+
 import h5py
 import numpy as np
 import pytest
 
 from aconeko.config import ConfigLoader
 from aconeko.data import SourceLayout
-from aconeko.source_readers import Hdf5BatchSourceReader
+from aconeko import source_readers
+from aconeko.source_readers import Adios2StreamSourceReader, Hdf5BatchSourceReader, StepHandle
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 POINTS = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
@@ -62,6 +69,46 @@ def test_a_damaged_file_is_refused_with_the_place_named(tmp_path, damage, messag
     config = solver_config(source, tmp_path / "out.npz")
     with pytest.raises((KeyError, ValueError), match=message):
         read_all(tmp_path, config)
+
+
+def stream_reader(tmp_path):
+    config = solver_config(tmp_path / "unused.h5", tmp_path / "out.npz")
+    config["simulation"] = {"run_mode": "online"}
+    config["source"] = {"mode": "adios2_stream", "adios2": {"io_name": "io", "stream_name": "stream"}}
+    return Adios2StreamSourceReader(ConfigLoader.load(write_config(config, tmp_path / "stream.yml")))
+
+
+def test_a_stream_that_cannot_open_stops_with_a_clear_message(tmp_path, monkeypatch):
+    class Io:
+        def SetEngine(self, name):
+            pass
+
+        def SetParameter(self, key, value):
+            pass
+
+        def Open(self, *arguments):
+            raise ValueError("no writer")
+
+    # ADIOS2 bindings without MPI and without a writer on the stream
+    bindings = SimpleNamespace(ADIOS=lambda *comm: SimpleNamespace(DeclareIO=lambda name: Io()), Mode=SimpleNamespace(Read=0))
+    monkeypatch.setattr(source_readers, "adios2", bindings)
+    reader = stream_reader(tmp_path)
+    reader.comm = SimpleNamespace(Get_size=lambda: 2)
+    with pytest.raises(RuntimeError, match="multi-rank launch requires ADIOS2 Python bindings built with MPI"):
+        reader.open()
+    reader.comm = None
+    with pytest.raises(RuntimeError, match=r"did not open within 5 s \(source.adios2.open_timeout_secs\): no writer"):
+        reader.open()
+
+
+def test_a_stream_step_with_non_finite_pressure_is_refused(tmp_path, monkeypatch):
+    reader = stream_reader(tmp_path)
+    handle = StepHandle(step_index=3, write_step=3, time=0.0, dt=1.0)
+    # A step of the stream with NaN in p_dot
+    reader._active_handle = handle
+    monkeypatch.setattr(reader, "_read_1d", lambda name, source_slice: np.array([1.0, np.nan if name == "p_dot" else 2.0]))
+    with pytest.raises(ValueError, match="ADIOS2 dynamic step 3: p_dot contains non-finite values"):
+        reader.read_step(handle, SourceLayout(2, 0, 2))
 
 
 def test_uneven_steps_need_time_interpolation(tmp_path):

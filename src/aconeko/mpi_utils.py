@@ -22,8 +22,6 @@ else:
 
 
 Array = np.ndarray
-TYPED_GATHER_CHUNK_BYTES = 64 * 1024 * 1024
-_MPI_INT_COUNT_MAX = int(np.iinfo(np.int32).max)
 
 _MPI_RANK_ENVIRONMENT_KEYS = (
     "OMPI_COMM_WORLD_RANK",
@@ -247,196 +245,12 @@ class MpiContext:
             return [value] if self.rank == root else None
         return self.comm.gather(value, root=root)
 
-    def gather_owned_array(
-        self,
-        local_array: Array | None,
-        shape: tuple[int, ...],
-        dtype: np.dtype | type,
-        owner: int,
-        root: int = 0,
-        *,
-        chunk_bytes: int = TYPED_GATHER_CHUNK_BYTES,
-    ):
-        owner = int(owner)
-        root = int(root)
-        if owner < 0 or owner >= self.size:
-            raise ValueError(
-                "gather_owned_array owner is outside the communicator."
-            )
-        if root < 0 or root >= self.size:
-            raise ValueError(
-                "gather_owned_array root is outside the communicator."
-            )
-        try:
-            shape = tuple(int(value) for value in shape)
-        except (TypeError, ValueError) as error:
-            raise ValueError(
-                "gather_owned_array shape must contain integer dimensions."
-            ) from error
-        if any(value < 0 for value in shape):
-            raise ValueError(
-                "gather_owned_array shape dimensions must be non-negative."
-            )
-        if (
-            isinstance(chunk_bytes, (bool, np.bool_))
-            or not isinstance(chunk_bytes, (int, np.integer))
-            or int(chunk_bytes) < 1
-        ):
-            raise ValueError(
-                "gather_owned_array chunk_bytes must be a positive integer."
-            )
-        chunk_bytes = min(int(chunk_bytes), _MPI_INT_COUNT_MAX)
-        dtype = np.dtype(dtype)
-        mpi_dtype = None if MPI is None else MPI._typedict.get(dtype.char)
-
-        total = 1
-        for dimension in shape:
-            total *= dimension
-
-        prepared = None
-        result = None
-        preparation_error = None
-        preparation_exception = None
-        try:
-            if mpi_dtype is None and self.is_mpi:
-                raise TypeError(
-                    f"gather_owned_array dtype {dtype} has no MPI typed mapping."
-                )
-            if dtype.itemsize > chunk_bytes:
-                raise ValueError(
-                    "gather_owned_array chunk_bytes is smaller than one "
-                    f"{dtype} element."
-                )
-            if self.rank == owner:
-                if local_array is None:
-                    raise ValueError(
-                        "gather_owned_array owner did not supply an array."
-                    )
-                prepared = normalize_for_mpi(local_array, dtype=dtype)
-                if prepared.shape != shape:
-                    raise ValueError(
-                        "gather_owned_array owner shape mismatch: "
-                        f"got {prepared.shape}, expected {shape}."
-                    )
-            elif local_array is not None:
-                raise ValueError(
-                    "Only gather_owned_array's owner may supply an array."
-                )
-            if self.rank == root:
-                result = (
-                    prepared
-                    if owner == root
-                    else np.empty(shape, dtype=dtype, order="C")
-                )
-        except BaseException as error:
-            preparation_exception = error
-            preparation_error = (type(error).__name__, str(error))
-
-        failures = self.allgather(preparation_error)
-        first_failure = next(
-            (
-                (rank, failure)
-                for rank, failure in enumerate(failures)
-                if failure is not None
-            ),
-            None,
-        )
-        if first_failure is not None:
-            failed_rank, (error_type, message) = first_failure
-            failure = RuntimeError(
-                "MPI typed owned-array gather preparation failed on "
-                f"rank {failed_rank}: {error_type}: {message}"
-            )
-            if failed_rank == self.rank and preparation_exception is not None:
-                raise failure from preparation_exception
-            raise failure
-
-        if not self.is_mpi:
-            return (
-                np.array(result, copy=True)
-                if self.rank == root
-                else None
-            )
-        if owner == root:
-            return result if self.rank == root else None
-
-        elements_per_chunk = max(1, chunk_bytes // dtype.itemsize)
-        elements_per_chunk = min(elements_per_chunk, _MPI_INT_COUNT_MAX)
-        local_flat = (
-            prepared.reshape(total)
-            if self.rank == owner
-            else np.empty(0, dtype=dtype)
-        )
-        result_flat = result.reshape(total) if self.rank == root else None
-        counts = [0] * self.size
-        displacements = [0] * self.size
-        for start in range(0, total, elements_per_chunk):
-            stop = min(start + elements_per_chunk, total)
-            count = stop - start
-            counts[owner] = count
-            send = (
-                local_flat[start:stop]
-                if self.rank == owner
-                else local_flat
-            )
-            receive = (
-                [
-                    result_flat[start:stop],
-                    counts,
-                    displacements,
-                    mpi_dtype,
-                ]
-                if self.rank == root
-                else None
-            )
-            self.comm.Gatherv(send, receive, root=root)
-        return result
-
     def alltoall(self, values: Any):
         if not self.is_mpi:
             if len(values) != 1:
                 raise ValueError("Serial alltoall requires exactly one value.")
             return [values[0]]
         return self.comm.alltoall(values)
-
-    def gather_rows(self, local_array: Array, global_rows: int, root: int = 0):
-        global_rows = int(global_rows)
-        if global_rows < 0:
-            raise ValueError("global_rows must be non-negative.")
-        local = normalize_for_mpi(local_array)
-        if local.ndim < 1:
-            raise ValueError("gather_rows requires an array with at least one dimension.")
-        _, expected_rows = split_range(global_rows, self.rank, self.size)
-        if local.shape[0] != expected_rows:
-            raise ValueError(
-                "gather_rows local row count does not match split_range: "
-                f"got {local.shape[0]}, expected {expected_rows}."
-            )
-        if not self.is_mpi:
-            return np.array(local, copy=True)
-
-        trailing_shape = tuple(local.shape[1:])
-        trailing_size = int(np.prod(trailing_shape, dtype=np.int64))
-        counts = []
-        displacements = []
-        for rank in range(self.size):
-            start, count = split_range(global_rows, rank, self.size)
-            counts.append(int(count * trailing_size))
-            displacements.append(int(start * trailing_size))
-
-        result = (
-            np.empty((global_rows, *trailing_shape), dtype=local.dtype)
-            if self.rank == root
-            else None
-        )
-        mpi_dtype = MPI._typedict[local.dtype.char]
-        receive = (
-            [result, counts, displacements, mpi_dtype]
-            if self.rank == root
-            else None
-        )
-        self.comm.Gatherv(local, receive, root=root)
-        return result
 
     def hdf5_file_kwargs(self, parallel_io: bool):
         """
@@ -475,9 +289,3 @@ def split_range(global_size: int, rank: int, size: int):
 
     return int(start), int(count)
 
-
-def normalize_for_mpi(array: Array, dtype: np.dtype | type | None = None):
-    arr = np.asarray(array, dtype=dtype)
-    if not arr.flags.c_contiguous:
-        arr = np.ascontiguousarray(arr)
-    return arr

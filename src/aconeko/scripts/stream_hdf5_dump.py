@@ -327,7 +327,7 @@ class _OfflineLayoutWriter:
         elif self.contract == "curle":
             fields = _CURLE_FIELDS
         else:
-            raise ValueError(f"Unsupported stream contract '{self.contract}'.")
+            raise ValueError(f"Unsupported stream type '{self.contract}'.")
 
         local_values = {
             name: self._local_array(name, getattr(step, name)) for name in fields
@@ -531,7 +531,7 @@ def dump_stream(
             global_size = int(reader.get_global_source_size())
             contract = reader.detect_stream_contract()
             if contract not in {"curle", "fwh_permeable"}:
-                raise ValueError(f"Unsupported detected stream contract '{contract}'.")
+                raise ValueError(f"Unsupported stream type '{contract}'.")
 
             # Read points, normals and area of the source surface
             layout = context.split_source_range(global_size)
@@ -543,8 +543,9 @@ def dump_stream(
                 mpi_context=context,
             )
             if context.is_root:
+                kind = "permeable FW-H" if contract == "fwh_permeable" else "Curle"
                 print(
-                    f"[stream_hdf5_dump] detected contract={contract}, "
+                    f"[stream_hdf5_dump] {kind} stream, "
                     f"HDF5 write path: {_write_path_message(writer.write_path)}.",
                     flush=True,
                 )

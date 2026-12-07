@@ -38,7 +38,6 @@ functions
         field           p;
         velocityField   U;
         densityField    rho;
-        interpolation   cellPoint;
         densityMode     incompressible;
 
         rhoRef                  1.0;
@@ -47,7 +46,6 @@ functions
 
         ioName          permeable_openfoam_example_io;
         streamName      PermeableOpenFoamExample;
-        engine          sst;
         dryRun          false;
 
         surfaces
@@ -67,7 +65,6 @@ functions
                     minCorner  (0.2 0.2 0.2);
                     maxCorner  (0.7 0.7 0.7);
                     nCells     (1 1 1);
-                    quadrature cellCenteredMidpoint;
                 }
             );
         }

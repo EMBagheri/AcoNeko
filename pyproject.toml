@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [
-  { name = "Eman Bagheri", email = "eman.m.bagheri@fau.de" }
+  { name = "Eman Bagheri", email = "mohamadi.bagheri@gmail.com" }
 ]
 keywords = [
   "aeroacoustics",

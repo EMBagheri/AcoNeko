@@ -80,7 +80,7 @@ def test_a_run_on_uneven_steps_uses_the_interpolated_file(tmp_path):
     w = 2.0 * np.pi * 5.0
     # Normal out of the fluid, the receiver lies on the fluid side
     source = write_source(
-        tmp_path / "input.h5", [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], [1.0], times,
+        tmp_path / "input.h5", [[0.0, 0.0, 0.0]], [[-1.0, 0.0, 0.0]], [1.0], times,
         {"p": np.sin(w * times)[:, None], "p_dot": w * np.cos(w * times)[:, None]},
     )
     config = solver_config(source, tmp_path / "out.npz")

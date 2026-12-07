@@ -13,7 +13,7 @@ source:
       enabled: true # uneven timesteps interpolated onto even ones
     filter:
       enabled: false # low-pass filter of the source, default is false
-      cutoff_frequency: 1200.0
+      cutoff_frequency: 400.0
 
 source_region: # default is the whole surface
   min_corner: [-1000.0, -1000.0, -1000.0]

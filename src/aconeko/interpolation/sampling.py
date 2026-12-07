@@ -17,6 +17,7 @@ COMM_PATTERN = "point_to_point"
 ELEMENT_BOX_EXPANSION = 0.01
 NEWTON_MAX_ITERATIONS = 50
 NEWTON_TOLERANCE = 10.0 * np.finfo(np.float64).eps
+ROUNDOFF = 1024.0 * np.finfo(np.float64).eps
 
 
 def _diagnostic_coordinate(point: np.ndarray) -> str:
@@ -124,21 +125,14 @@ class SpectralSampler:
         if element_ids.shape != (self.source_shape[0],):
             raise InterpolationError("sampling-source-mesh", "source_element_ids length does not match the elements")
 
-        ambiguous = ambiguous_interface_points(
+        # Points on the faces of two or more elements
+        shared = ambiguous_interface_points(
             self.active_points,
             _element_bounds(*source_arrays, element_ids),
             tolerance=max(NEWTON_TOLERANCE, 512.0 * np.finfo(np.float64).eps),
         )
-        if ambiguous:
-            index, candidates = ambiguous[0]
-            raise InterpolationError(
-                "sampling-ambiguous",
-                f"acoustic point {int(self.active_indices[index])} at "
-                f"{_diagnostic_coordinate(self.active_points[index])} lies on the "
-                f"boundary of the source elements {candidates}",
-            )
-
-        self._probes = None
+        self._shared_rows = np.asarray([row for row, _ in shared], dtype=np.int64)
+        self._groups: list = []
         if len(self.active_points) == 0:
             return
         try:
@@ -148,45 +142,93 @@ class SpectralSampler:
         except ImportError as exc:
             raise InterpolationError(
                 "dependency",
-                "spectral element sources need pySEMTools, installed with "
-                f"pip install aconeko[pysemtools] ({exc})",
+                f"spectral element sources need pySEMTools: pip install extremeflow-pysemtools ({exc})",
             ) from exc
         self._comm = MPI.COMM_SELF
-        mesh = Mesh(
-            self._comm,
-            x=source_arrays[0],
-            y=source_arrays[1],
-            z=source_arrays[2],
-            elmap=element_ids,
-            create_connectivity=False,
-            bckend="numpy",
-        )
-        self._probes = Probes(
-            self._comm,
-            probes=self.active_points,
-            msh=mesh,
-            write_coords=False,
-            progress_bar=False,
-            point_interpolator_type=POINT_INTERPOLATOR,
-            max_pts=MAX_POINTS_PER_BATCH,
-            find_points_comm_pattern=COMM_PATTERN,
-            elem_percent_expansion=ELEMENT_BOX_EXPANSION,
-            find_points_tol=NEWTON_TOLERANCE,
-            find_points_max_iter=NEWTON_MAX_ITERATIONS,
-        )
-        itp = self._probes.itp
-        err = np.ascontiguousarray(itp.err_code, dtype=np.int32)
-        misses = np.flatnonzero(err != 1)
-        if misses.size:
-            index = int(misses[0])
-            pattern = np.ascontiguousarray(itp.test_pattern, dtype=np.float64)
+
+        # Color the elements, one element of each shared point per color
+        index_of = {int(gid): index for index, gid in enumerate(element_ids)}
+        neighbours: dict[int, set[int]] = {}
+        for _, members in shared:
+            indices = {index_of[int(gid)] for gid in members}
+            for element in indices:
+                neighbours.setdefault(element, set()).update(indices)
+        colour: dict[int, int] = {}
+        for element in sorted(neighbours):
+            used = {colour.get(other) for other in neighbours[element]}
+            colour[element] = min(set(range(len(used) + 1)) - used)
+        positions: dict[int, list[int]] = {}
+        for position, (_, members) in enumerate(shared):
+            for gid in members:
+                positions.setdefault(colour[index_of[int(gid)]], []).append(position)
+        groups = [(None, np.setdiff1d(np.arange(len(self.active_points)), self._shared_rows))]
+        for value in sorted(positions):
+            elements = np.asarray(sorted(item for item, tint in colour.items() if tint == value), dtype=np.int64)
+            groups.append((elements, np.asarray(positions[value], dtype=np.int64)))
+
+        pair_shared: list[int] = []
+        pair_gid: list[int] = []
+        for elements, rows in groups:
+            if rows.size == 0:
+                continue
+            selection = slice(None) if elements is None else elements
+            mesh = Mesh(
+                self._comm,
+                x=source_arrays[0][selection],
+                y=source_arrays[1][selection],
+                z=source_arrays[2][selection],
+                elmap=element_ids[selection],
+                create_connectivity=False,
+                bckend="numpy",
+            )
+            active_rows = rows if elements is None else self._shared_rows[rows]
+            probes = Probes(
+                self._comm,
+                probes=np.ascontiguousarray(self.active_points[active_rows]),
+                msh=mesh,
+                write_coords=False,
+                progress_bar=False,
+                point_interpolator_type=POINT_INTERPOLATOR,
+                max_pts=MAX_POINTS_PER_BATCH,
+                find_points_comm_pattern=COMM_PATTERN,
+                elem_percent_expansion=ELEMENT_BOX_EXPANSION,
+                find_points_tol=NEWTON_TOLERANCE,
+                find_points_max_iter=NEWTON_MAX_ITERATIONS,
+            )
+            itp = probes.itp
+            err = np.ascontiguousarray(itp.err_code, dtype=np.int32)
+            found = err == 1
+            self._groups.append((elements, rows, probes, found))
+            if elements is not None:
+                pair_shared.extend(rows[found].tolist())
+                pair_gid.extend(element_ids[elements[np.asarray(itp.el_owner)[found]]].tolist())
+                continue
+            # Every active point must lie in an element
+            misses = np.flatnonzero(~found)
+            if misses.size:
+                index = int(active_rows[misses[0]])
+                pattern = np.ascontiguousarray(itp.test_pattern, dtype=np.float64)
+                raise InterpolationError(
+                    "sampling-uncovered",
+                    f"acoustic point {int(self.active_indices[index])} at "
+                    f"{_diagnostic_coordinate(self.active_points[index])} is not inside a "
+                    f"source element (err_code={int(err[misses[0]])}, "
+                    f"residual={float(pattern[misses[0]]):.17g})",
+                )
+
+        # Every shared point must lie in one of its elements
+        self._pair_shared = np.asarray(pair_shared, dtype=np.int64)
+        self._pair_gid = np.asarray(pair_gid, dtype=np.int64)
+        missing = np.setdiff1d(np.arange(len(shared)), self._pair_shared)
+        if missing.size:
+            index = int(self._shared_rows[missing[0]])
             raise InterpolationError(
                 "sampling-uncovered",
                 f"acoustic point {int(self.active_indices[index])} at "
-                f"{_diagnostic_coordinate(self.active_points[index])} is not inside a "
-                f"source element (err_code={int(err[index])}, "
-                f"residual={float(pattern[index]):.17g})",
+                f"{_diagnostic_coordinate(self.active_points[index])} is not inside a source element",
             )
+        order = np.lexsort((self._pair_gid, self._pair_shared))
+        self._chosen = order[np.searchsorted(self._pair_shared[order], np.arange(len(shared)))]
 
     def sample(self, fields: Sequence[np.ndarray], *, time: float) -> np.ndarray:
         """
@@ -198,14 +240,38 @@ class SpectralSampler:
             if field.shape != self.source_shape or not np.all(np.isfinite(field)):
                 raise InterpolationError("sampling-fields", f"field {ordinal} must be finite with shape {self.source_shape}")
         result = np.zeros((len(self.points), len(local_fields)), dtype=np.float64)
-        if self._probes is not None:
-            self._probes.interpolate_from_field_list(
-                float(time), local_fields, self._comm, write_data=False
+        pairs = []
+        for elements, rows, probes, found in self._groups:
+            probes.interpolate_from_field_list(
+                float(time),
+                local_fields if elements is None else [field[elements] for field in local_fields],
+                self._comm,
+                write_data=False,
             )
-            interpolated = np.asarray(self._probes.interpolated_fields, dtype=np.float64)
-            if interpolated.shape != (len(self.active_indices), len(local_fields) + 1):
+            interpolated = np.asarray(probes.interpolated_fields, dtype=np.float64)
+            if interpolated.shape != (len(rows), len(local_fields) + 1):
                 raise InterpolationError("sampling-result", "pySEMTools returned an unexpected result shape")
-            result[self.active_indices] = interpolated[:, 1:]
+            if elements is None:
+                result[self.active_indices[rows]] = interpolated[:, 1:]
+            else:
+                pairs.append(interpolated[found, 1:])
+        if pairs:
+            values = np.concatenate(pairs)
+            chosen = values[self._chosen]
+            # The elements of a shared point must agree to round-off
+            spread = np.abs(values - chosen[self._pair_shared])
+            limit = ROUNDOFF * np.asarray([np.max(np.abs(field)) for field in local_fields])
+            above = np.argwhere(spread > limit[None, :])
+            if above.size:
+                pair, ordinal = (int(value) for value in above[0])
+                shared = int(self._pair_shared[pair])
+                raise InterpolationError(
+                    "sampling-discontinuous",
+                    f"field {ordinal} differs by {spread[pair, ordinal]:.3g} between elements "
+                    f"{int(self._pair_gid[self._chosen[shared]])} and {int(self._pair_gid[pair])} "
+                    f"at acoustic point {int(self.active_indices[self._shared_rows[shared]])}",
+                )
+            result[self.active_indices[self._shared_rows]] = chosen
         return np.ascontiguousarray(result)
 
 

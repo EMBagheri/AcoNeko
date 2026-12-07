@@ -21,6 +21,8 @@ from ..spectral_toolkit import (
 )
 from .npz_signal import load_npz_signals
 
+DEFAULT_SEGMENT_STEPS = 1024
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -67,8 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--segment-steps",
         type=int,
-        default=1024,
-        help="Welch segment length in samples",
+        default=None,
+        help=f"Welch segment length in samples, default is {DEFAULT_SEGMENT_STEPS} or the signal length if shorter",
     )
     parser.add_argument(
         "--overlap",
@@ -102,15 +104,26 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"'{args.input}': {error}") from error
     # Welch PSD with the mean timestep of the signals
     dt = float(np.mean(np.diff(times)))
-    frequencies, psd, n_segments = welch(
-        values,
-        1.0 / dt,
-        segment_length=args.segment_steps,
-        overlap=args.overlap,
-        window=args.window,
-    )
+    segment = args.segment_steps
+    if segment is None:
+        segment = min(DEFAULT_SEGMENT_STEPS, values.shape[0])
+        if segment < DEFAULT_SEGMENT_STEPS:
+            print(
+                f"[aconeko] signal shorter than {DEFAULT_SEGMENT_STEPS} samples, one segment of {segment} samples used.",
+                file=sys.stderr,
+            )
+    try:
+        frequencies, psd, n_segments = welch(
+            values,
+            1.0 / dt,
+            segment_length=segment,
+            overlap=args.overlap,
+            window=args.window,
+        )
+    except ValueError as error:
+        raise SystemExit(f"'{args.input}': {error}") from error
     print(
-        f"[aconeko] Welch: {n_segments} segment(s) of {args.segment_steps} samples, "
+        f"[aconeko] Welch: {n_segments} segment(s) of {segment} samples, "
         f"overlap {args.overlap:g}, window '{args.window}'.",
         file=sys.stderr,
     )
@@ -118,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     # A-weighting of the PSD if requested
     weighted = apply_a_weighting(frequencies, psd) if args.a_weighting else psd
     suffix = "db_a" if args.a_weighting else "db"
+    psd_name = "psd_a_weighted_pa2_per_hz" if args.a_weighting else "psd_pa2_per_hz"
 
     # Narrowband level from the PSD times the frequency spacing
     spacing = float(np.mean(np.diff(frequencies)))
@@ -128,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         header = ["frequency_hz"]
         columns = [frequencies]
         for index in range(psd.shape[1]):
-            header.append(f"psd_pa2_per_hz_receiver_{index}")
+            header.append(f"{psd_name}_receiver_{index}")
             columns.append(weighted[:, index])
         for index in range(psd.shape[1]):
             header.append(f"level_{suffix}_receiver_{index}")

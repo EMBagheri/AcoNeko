@@ -178,27 +178,6 @@ class ProgressReporter:
             )
         )
 
-    def flushed(self, output_file: str):
-        self.stream_event(
-            f"output_file={output_file}",
-            force=True,
-            stage="output-flushed",
-        )
-
-    def done(self, message: str = "done"):
-        if not self._enabled():
-            return
-        write_progress_line(
-            format_progress_line(
-                "pipeline",
-                "done",
-                1,
-                1,
-                elapsed=_format_seconds(time.time() - self._start_time),
-                message=message,
-            )
-        )
-
     def _enabled(self):
         return bool(self.config.display.show_progress)
 

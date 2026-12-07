@@ -154,7 +154,7 @@ MpiLayout validateMpiLayout(
         || localCount != expectedStop - expectedStart)
     {
         throw std::invalid_argument(
-            "static slab does not use the contract floor-boundary decomposition");
+            "static slab does not use the floor-boundary decomposition");
     }
     return layout;
 }
@@ -731,7 +731,7 @@ extern "C" aconeko_permeable_status aconeko_permeable_writer_open(
     {
         return fail(
             ACONEKO_PERMEABLE_INVALID_ARGUMENT,
-            "contract and static slab pointers must not be null",
+            "metadata and static slab pointers must not be null",
             errorMessage,
             errorMessageCapacity);
     }

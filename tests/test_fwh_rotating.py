@@ -80,7 +80,7 @@ def rotating_case(tmp_path, name, omega=20.0):
     p_dot = amplitude * w * np.cos(w * tau)
     # File normal out of the fluid, reference normal into it
     source = write_source(
-        tmp_path / "input.h5", [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]], [case["area"]], tau,
+        tmp_path / "input.h5", [[1.0, 0.0, 0.0]], [[0.0, -1.0, 0.0]], [case["area"]], tau,
         {"p": p[:, None], "p_dot": p_dot[:, None]}, dt=DT,
     )
     config = solver_config(source, tmp_path / "output.npz", receivers=[case["observer"]], model="fwh")

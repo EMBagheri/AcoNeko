@@ -10,16 +10,9 @@ from typing import Iterable
 
 import numpy as np
 
-TIME_KEYS = ("time", "time_vector", "t", "tau", "t_star")
-PRESSURE_KEYS = (
-    "p_acou",
-    "aco_pressure",
-    "p_loading",
-    "p_thickness",
-    "p",
-    "pressure",
-    "signal",
-)
+# Names of the time and pressure arrays, in order of preference
+TIME_KEYS = ("time_vector",)
+PRESSURE_KEYS = ("p_acou", "aco_pressure", "p_loading", "p_thickness")
 
 
 def _first_existing_key(data: np.lib.npyio.NpzFile, keys: Iterable[str]):

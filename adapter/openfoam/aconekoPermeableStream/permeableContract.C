@@ -17,9 +17,9 @@ namespace
 {
 
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
-    "the permeable stream contract requires IEEE-754 binary64 doubles");
+    "the permeable stream requires IEEE-754 binary64 doubles");
 static_assert(sizeof(std::int32_t) == 4 && sizeof(std::int64_t) == 8,
-    "the permeable stream contract requires fixed-width integer types");
+    "the permeable stream requires fixed-width integer types");
 
 std::size_t checkedSize(const std::uint64_t value, const char* label)
 {

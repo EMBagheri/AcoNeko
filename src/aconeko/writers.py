@@ -8,7 +8,6 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
-from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -149,7 +148,7 @@ class NpzSignalWriter(AcousticWriter):
             return
         try:
             self.prepare()
-            publish_prepared_writers_atomically([self])
+            move_outputs_into_place([self])
         except BaseException:
             self.abort()
             raise
@@ -228,19 +227,10 @@ class NpzSignalWriter(AcousticWriter):
         self._staging_path = None
         self._prepared = False
 
-    def _publication_plan(self):
+    def _finished_files(self):
         if not self._prepared:
             raise RuntimeError("NpzSignalWriter must be prepared first.")
-        return _WriterPublicationPlan(
-            writer=self,
-            installs=(
-                (self._require_staging_path(), self._require_output_path()),
-            ),
-            archive_base=None,
-        )
-
-    def _mark_published(self):
-        self._reset_open_state()
+        return [(self._require_staging_path(), self._require_output_path())]
 
 
 @dataclass
@@ -326,7 +316,7 @@ class Hdf5MicArrayWriter(AcousticWriter):
             return
         try:
             self.prepare()
-            publish_prepared_writers_atomically([self])
+            move_outputs_into_place([self])
         except BaseException:
             self.abort()
             raise
@@ -437,27 +427,13 @@ class Hdf5MicArrayWriter(AcousticWriter):
         self._staging_xdmf_path = None
         self._prepared = False
 
-    def _publication_plan(self):
+    def _finished_files(self):
         if not self._prepared:
-            raise RuntimeError(
-                "Hdf5MicArrayWriter must be prepared first."
-            )
-        installs = [(self._require_staging_path(), self._require_output_path())]
+            raise RuntimeError("Hdf5MicArrayWriter must be prepared first.")
+        files = [(self._require_staging_path(), self._require_output_path())]
         if self.config.output.write_xdmf:
-            installs.append(
-                (
-                    self._require_staging_xdmf_path(),
-                    self._require_output_path().with_suffix(".xdmf"),
-                )
-            )
-        return _WriterPublicationPlan(
-            writer=self,
-            installs=tuple(installs),
-            archive_base=self._require_output_path(),
-        )
-
-    def _mark_published(self):
-        self._reset_open_state()
+            files.append((self._require_staging_xdmf_path(), self._require_output_path().with_suffix(".xdmf")))
+        return files
 
 
 @dataclass
@@ -596,7 +572,7 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
             return
         try:
             self.prepare()
-            publish_prepared_writers_atomically([self])
+            move_outputs_into_place([self])
         except BaseException:
             self.abort()
             raise
@@ -733,27 +709,13 @@ class ParallelHdf5MicArrayWriter(AcousticWriter):
         self._staging_xdmf_path = None
         self._prepared = False
 
-    def _publication_plan(self):
+    def _finished_files(self):
         if not self._prepared:
-            raise RuntimeError(
-                "ParallelHdf5MicArrayWriter must be prepared first."
-            )
-        installs = [(self._require_staging_path(), self._require_output_path())]
+            raise RuntimeError("ParallelHdf5MicArrayWriter must be prepared first.")
+        files = [(self._require_staging_path(), self._require_output_path())]
         if self.config.output.write_xdmf:
-            installs.append(
-                (
-                    self._require_staging_xdmf_path(),
-                    self._require_output_path().with_suffix(".xdmf"),
-                )
-            )
-        return _WriterPublicationPlan(
-            writer=self,
-            installs=tuple(installs),
-            archive_base=self._require_output_path(),
-        )
-
-    def _mark_published(self):
-        self._reset_open_state()
+            files.append((self._require_staging_xdmf_path(), self._require_output_path().with_suffix(".xdmf")))
+        return files
 
 
 
@@ -763,188 +725,52 @@ def _partial_output_path(output_path: Path):
     )
 
 
-@dataclass(frozen=True)
-class _WriterPublicationPlan:
-    writer: object
-    installs: tuple[tuple[Path, Path], ...]
-    archive_base: Path | None
+def move_outputs_into_place(writers) -> None:
+    """
+    Moves the finished files of the writers to their output names.
+    """
 
-
-def publish_prepared_writers_atomically(writers) -> None:
     writers = list(writers)
-    if not writers:
-        return
-    plans = [writer._publication_plan() for writer in writers]
-    parallel_writers = [
-        writer
-        for writer in writers
-        if isinstance(writer, ParallelHdf5MicArrayWriter)
-    ]
-    if parallel_writers:
-        if len(parallel_writers) != len(writers):
-            raise RuntimeError(
-                "Cannot save parallel and serial writers together."
-            )
-        mpi_context = parallel_writers[0].mpi_context
-        if any(
-            writer.mpi_context is not mpi_context
-            for writer in parallel_writers[1:]
-        ):
-            raise RuntimeError(
-                "Parallel writers saved together must share an MPI context."
-            )
-        publication_error = None
+    if writers and isinstance(writers[0], ParallelHdf5MicArrayWriter):
+        # Rank 0 moves the files, the other ranks get its error
+        mpi_context = writers[0].mpi_context
+        error = None
         if mpi_context.is_root:
             try:
-                _publish_plans_locally(plans)
+                for writer in writers:
+                    _move_into_place(writer)
             except BaseException as exc:
-                publication_error = f"{type(exc).__name__}: {exc}"
-        publication_error = mpi_context.bcast(publication_error, root=0)
-        if publication_error is not None:
-            raise RuntimeError(
-                "Saving the parallel HDF5 output failed on rank 0: "
-                f"{publication_error}"
-            )
+                error = f"{type(exc).__name__}: {exc}"
+        error = mpi_context.bcast(error, root=0)
+        if error is not None:
+            raise RuntimeError(f"Saving the parallel HDF5 output failed on rank 0: {error}")
     else:
-        _publish_plans_locally(plans)
+        for writer in writers:
+            _move_into_place(writer)
 
     for writer in writers:
-        writer._mark_published()
+        writer._reset_open_state()
 
 
-def _publish_plans_locally(plans: list[_WriterPublicationPlan]) -> None:
-    _validate_publication_plans(plans)
-    reserved_paths = {
-        _path_key(path)
-        for plan in plans
-        for install in plan.installs
-        for path in install
-    }
-    for plan in plans:
-        if plan.archive_base is not None:
-            reserved_paths.update(
-                {
-                    _path_key(plan.archive_base),
-                    _path_key(plan.archive_base.with_suffix(".xdmf")),
-                }
-            )
-    moved: list[tuple[Path, Path, bool]] = []
-    installed: list[Path] = []
-    try:
-        for plan in plans:
-            if plan.archive_base is not None:
-                output_path = plan.archive_base
-                xdmf_path = output_path.with_suffix(".xdmf")
-                output_archive, xdmf_archive = _next_archive_pair(
-                    output_path,
-                    xdmf_path,
-                    forbidden=reserved_paths,
-                )
-                reserved_paths.update(
-                    {_path_key(output_archive), _path_key(xdmf_archive)}
-                )
-                for original, backup in (
-                    (output_path, output_archive),
-                    (xdmf_path, xdmf_archive),
-                ):
-                    if _path_lexists(original):
-                        os.replace(original, backup)
-                        moved.append((original, backup, True))
-            else:
-                for _, output_path in plan.installs:
-                    if _path_lexists(output_path):
-                        backup = output_path.with_name(
-                            f".{output_path.name}.rollback-{uuid4().hex}"
-                        )
-                        os.replace(output_path, backup)
-                        moved.append((output_path, backup, False))
-
-        for plan in plans:
-            for staging_path, output_path in plan.installs:
-                os.replace(staging_path, output_path)
-                installed.append(output_path)
-    except BaseException:
-        for output_path in reversed(installed):
-            _unlink_if_present(output_path)
-        for original, backup, _ in reversed(moved):
-            if _path_lexists(backup):
-                os.replace(backup, original)
-        raise
-
-    for original, backup, retain in moved:
-        if retain:
-            print(f"[aconeko] archived existing output {original} as {backup}")
-        else:
-            try:
-                _unlink_if_present(backup)
-            except OSError as exc:
-                print(
-                    "[aconeko] warning: could not remove "
-                    f"backup {backup}: {exc}"
-                )
+def _move_into_place(writer) -> None:
+    files = writer._finished_files()
+    if not isinstance(writer, NpzSignalWriter):
+        # Keep an existing HDF5 output and its XDMF file under the next free number
+        output = files[0][1]
+        xdmf = output.with_suffix(".xdmf")
+        index = 1
+        while os.path.lexists(_numbered(output, index)) or os.path.lexists(_numbered(xdmf, index)):
+            index += 1
+        for original in (output, xdmf):
+            if os.path.lexists(original):
+                os.replace(original, _numbered(original, index))
+                print(f"[aconeko] archived existing output {original} as {_numbered(original, index)}")
+    for temporary, output in files:
+        os.replace(temporary, output)
 
 
-def _validate_publication_plans(plans: list[_WriterPublicationPlan]) -> None:
-    owners: dict[str, int] = {}
-    for plan_index, plan in enumerate(plans):
-        if not plan.installs:
-            raise RuntimeError("Prepared writer has no files to save.")
-        custody_paths = [output for _, output in plan.installs]
-        if plan.archive_base is not None:
-            custody_paths.extend(
-                [plan.archive_base, plan.archive_base.with_suffix(".xdmf")]
-            )
-        for path in custody_paths:
-            key = _path_key(path)
-            prior_owner = owners.setdefault(key, plan_index)
-            if prior_owner != plan_index:
-                raise RuntimeError(
-                    "Writers saved together share output path "
-                    f"{path}."
-                )
-        for staging_path, output_path in plan.installs:
-            if not staging_path.is_file():
-                raise RuntimeError(
-                    f"Temporary output file is missing: {staging_path}."
-                )
-            if _path_key(staging_path) == _path_key(output_path):
-                raise RuntimeError(
-                    f"Temporary and final output paths are identical: {output_path}."
-                )
-
-
-def _path_key(path: Path) -> str:
-    return os.path.normcase(os.path.abspath(os.fspath(path)))
-
-
-def _path_lexists(path: Path) -> bool:
-    return os.path.lexists(os.fspath(path))
-
-
-def _unlink_if_present(path: Path) -> None:
-    if _path_lexists(path):
-        path.unlink()
-
-
-def _next_archive_pair(
-    output_path: Path,
-    xdmf_path: Path,
-    *,
-    forbidden: set[str] | None = None,
-):
-    forbidden = set() if forbidden is None else forbidden
-    index = 1
-    while True:
-        output_archive = output_path.with_name(f"{output_path.stem}_{index}{output_path.suffix}")
-        xdmf_archive = xdmf_path.with_name(f"{xdmf_path.stem}_{index}{xdmf_path.suffix}")
-        if (
-            _path_key(output_archive) not in forbidden
-            and _path_key(xdmf_archive) not in forbidden
-            and not _path_lexists(output_archive)
-            and not _path_lexists(xdmf_archive)
-        ):
-            return output_archive, xdmf_archive
-        index += 1
+def _numbered(path: Path, index: int):
+    return path.with_name(f"{path.stem}_{index}{path.suffix}")
 
 
 def _normalize_time_complete(time_complete: tuple[float, float] | Array | None):

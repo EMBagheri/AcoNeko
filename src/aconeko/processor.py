@@ -76,6 +76,9 @@ class AcousticStreamingProcessor:
                 source_layout = self._source_layout_for_decomposition(global_source_size)
             with self.profiler.section("source_reader.read_static_geometry"):
                 source_geometry = self.source_reader.read_static_geometry(source_layout)
+            if self.config.acoustic_analogy.model != "fwh_permeable":
+                # Wall normals point out of the fluid, the analogies take them into the fluid
+                source_geometry = replace(source_geometry, normals=-source_geometry.normals)
             with self.profiler.section("receiver_provider.get_receivers"):
                 receivers = self.receiver_provider.get_receivers()
             self._print_run_recommendations(global_source_size, receivers)
@@ -395,7 +398,7 @@ class AcousticStreamingProcessor:
                         )
                     opened_writers.append(writer)
             except BaseException:
-                self._finish_writers_atomically(
+                self._finish_writers(
                     opened_writers, success=False
                 )
                 raise
@@ -490,7 +493,7 @@ class AcousticStreamingProcessor:
         finally:
             if opened_writers:
                 with self.profiler.section("writer.close"):
-                    self._finish_writers_atomically(
+                    self._finish_writers(
                         opened_writers, success=writer_success
                     )
 
@@ -613,7 +616,7 @@ class AcousticStreamingProcessor:
                         writer.open(receivers, time_values=None, time_complete=None)
                     opened_writers.append(writer)
             except BaseException:
-                self._finish_writers_atomically(
+                self._finish_writers(
                     opened_writers, success=False
                 )
                 raise
@@ -741,7 +744,7 @@ class AcousticStreamingProcessor:
         finally:
             if opened_writers:
                 with self.profiler.section("writer.close"):
-                    self._finish_writers_atomically(
+                    self._finish_writers(
                         opened_writers, success=writer_success
                     )
 
@@ -1442,7 +1445,8 @@ class AcousticStreamingProcessor:
         writer.abort()
 
     @staticmethod
-    def _finish_writers_atomically(writers, *, success: bool):
+    def _finish_writers(writers, *, success: bool):
+
         writers = list(writers)
         if not success:
             for writer in reversed(writers):
@@ -1452,9 +1456,9 @@ class AcousticStreamingProcessor:
         try:
             for writer in writers:
                 writer.prepare()
-            from .writers import publish_prepared_writers_atomically
+            from .writers import move_outputs_into_place
 
-            publish_prepared_writers_atomically(writers)
+            move_outputs_into_place(writers)
         except BaseException:
             for writer in reversed(writers):
                 writer.abort()

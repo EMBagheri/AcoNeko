@@ -20,8 +20,6 @@ from .geometry import GeometryBatch, RotatingReferenceFrameGeometryModel, rotati
 Array = np.ndarray
 _EPS = 1.0e-300
 
-_RETAINED_ONLY = ("retained-only",)
-
 # Smallest 1-M_r allowed on the rotating surface
 _MIN_ONE_MINUS_MR = 1.0e-3
 
@@ -34,67 +32,19 @@ _PHASE_GRID_TOLERANCE = 1.0e-6
 
 _PHASE_CACHE_BYTE_BUDGET = 64 * 1024 * 1024
 
-_PHASE_CACHE_PROBE_LOOKUPS = 64
-
-_PHASE_CACHE_MIN_HIT_RATE = 0.25
-
-
-class BuildOnceViolation(RuntimeError):
-    pass
-
 
 class AcousticAnalogy(ABC):
     """
     Base class of CurleAnalogy, PermeableFwhAnalogy and FwhAnalogy.
     """
 
-    def _identity_registry(self) -> dict[int, tuple[Any, tuple]]:
-        registry = getattr(self, "_build_once_identities", None)
-        if registry is None:
-            registry = {}
-            object.__setattr__(self, "_build_once_identities", registry)
-        return registry
-
-    def _retain_build_once(self, obj: Any) -> int:
-        address = id(obj)
-        self._identity_registry()[address] = (obj, _RETAINED_ONLY)
-        return address
-
-    def _retained_key(self, obj: Any, role: str) -> int:
-        address = id(obj)
-        slot = self._identity_registry().get(address)
-        if slot is None or slot[0] is not obj:
-            raise BuildOnceViolation(
-                f"{type(self).__name__} step-state cache was keyed on a {role} "
-                "this analogy does not retain."
-            )
-        return address
-
-    def _identity_key(self, obj: Any, role: str) -> int:
-        registry = self._identity_registry()
-        address = id(obj)
-        slot = registry.get(address)
-        if slot is None:
-            _seal_build_once_arrays(obj)
-            registry[address] = (obj, _build_once_fingerprint(obj))
-            return address
-        if slot[0] is not obj:
-            raise BuildOnceViolation(
-                f"{type(self).__name__} cache key for {role} reused address "
-                f"{address}, now held by a different object."
-            )
-        return address
-
-    def _assert_build_once_unmutated(self, obj: Any, role: str) -> None:
-        slot = self._identity_registry().get(id(obj))
-        if slot is None or slot[0] is not obj:
-            return
-        if slot[1] != _build_once_fingerprint(obj):
-            raise BuildOnceViolation(
-                f"{role} was mutated after use as an "
-                f"{type(self).__name__} cache key. Build a new "
-                f"{type(obj).__name__}."
-            )
+    def _object_key(self, obj: Any) -> int:
+        # Store the object to keep its id unique
+        kept = getattr(self, "_kept_objects", None)
+        if kept is None:
+            kept = self._kept_objects = {}
+        kept[id(obj)] = obj
+        return id(obj)
 
     @abstractmethod
     def compute_partial(
@@ -358,7 +308,7 @@ class CurleAnalogy(AcousticAnalogy):
         with _profile_section(self, "curle.compute_loading_from_cached_map"):
             state_prev = self._get_or_compute_curle_step_state(deposit_map, step_pair.previous)
             state_curr = self._compute_curle_step_state(deposit_map, step_pair.current)
-            self._curle_step_state_cache[self._retained_key(deposit_map, "Curle deposit map")] = state_curr
+            self._curle_step_state_cache[self._object_key(deposit_map)] = state_curr
 
             weight = deposit_map.weight_sorted[sorted_start:sorted_stop]
             loading_prev = state_prev.loading_sorted[sorted_start:sorted_stop]
@@ -404,7 +354,7 @@ class CurleAnalogy(AcousticAnalogy):
         deposit_map: StationaryCurleDepositMap,
         source_step: SourceStep,
     ):
-        key = self._retained_key(deposit_map, "Curle deposit map")
+        key = self._object_key(deposit_map)
         cached = self._curle_step_state_cache.get(key)
         if cached is not None and np.isclose(cached.time, float(source_step.time), rtol=1.0e-12, atol=1.0e-14):
             with _profile_section(self, "curle.reuse_step_state"):
@@ -444,7 +394,7 @@ class CurleAnalogy(AcousticAnalogy):
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         key = (
-            self._identity_key(source_geometry, "source_geometry"),
+            self._object_key(source_geometry),
             start,
             stop,
             _array_cache_fingerprint(receiver_points),
@@ -505,7 +455,6 @@ class CurleAnalogy(AcousticAnalogy):
                 base_group_starts=np.array([0], dtype=np.int64),
             )
             self._stationary_deposit_maps[key] = deposit_map
-            self._retain_build_once(deposit_map)
             return deposit_map
 
         base_flat = base_index.ravel()[valid_idx]
@@ -555,7 +504,6 @@ class CurleAnalogy(AcousticAnalogy):
             base_group_starts=base_group_starts,
         )
         self._stationary_deposit_maps[key] = deposit_map
-        self._retain_build_once(deposit_map)
         return deposit_map
 
     @staticmethod
@@ -721,7 +669,7 @@ class PermeableFwhAnalogy(AcousticAnalogy):
                 source_geometry,
                 step_pair.current,
             )
-            self._permeable_fwh_step_state_cache[self._retained_key(deposit_map, "permeable-FWH deposit map")] = state_curr
+            self._permeable_fwh_step_state_cache[self._object_key(deposit_map)] = state_curr
 
             weight = deposit_map.weight_sorted[sorted_start:sorted_stop]
             loading_prev = state_prev.loading_sorted[sorted_start:sorted_stop]
@@ -845,7 +793,7 @@ class PermeableFwhAnalogy(AcousticAnalogy):
         source_geometry: SourceGeometry,
         source_step: SourceStep,
     ):
-        key = self._retained_key(deposit_map, "permeable-FWH deposit map")
+        key = self._object_key(deposit_map)
         cached = self._permeable_fwh_step_state_cache.get(key)
         if cached is not None and np.isclose(
             cached.time,
@@ -911,7 +859,7 @@ class PermeableFwhAnalogy(AcousticAnalogy):
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         key = (
-            self._identity_key(source_geometry, "source_geometry"),
+            self._object_key(source_geometry),
             start,
             stop,
             _array_cache_fingerprint(receiver_points),
@@ -974,7 +922,6 @@ class PermeableFwhAnalogy(AcousticAnalogy):
                 base_group_starts=np.array([0], dtype=np.int64),
             )
             self._stationary_deposit_maps[key] = deposit_map
-            self._retain_build_once(deposit_map)
             return deposit_map
 
         base_flat = base_index.ravel()[valid_idx]
@@ -1026,7 +973,6 @@ class PermeableFwhAnalogy(AcousticAnalogy):
             base_group_starts=base_group_starts,
         )
         self._stationary_deposit_maps[key] = deposit_map
-        self._retain_build_once(deposit_map)
         return deposit_map
 
     @staticmethod
@@ -1077,7 +1023,6 @@ class _PhaseKeyState:
     time_reference: float
     entries: dict[int, _PhaseEntry] = field(default_factory=dict)
     nbytes: int = 0
-    lookups: int = 0
     hits: int = 0
     armed: bool = True
 
@@ -1164,27 +1109,15 @@ class _RotatingPhaseCache:
         rotation = _rotating_frame_state(geometry_model, time)
         slot = (key, phase, rotation)
 
-        state.lookups += 1
         entry = state.entries.get(phase)
         if (
             entry is not None
             and np.array_equal(entry.rotation, rotation)
         ):
             state.hits += 1
-            self._maybe_judge(state)
             return slot, entry
 
-        self._maybe_judge(state)
         return slot, None
-
-    def _maybe_judge(self, state: _PhaseKeyState):
-        window = state.n_period + _PHASE_CACHE_PROBE_LOOKUPS
-        if state.lookups != window:
-            return
-        steady_lookups = _PHASE_CACHE_PROBE_LOOKUPS
-        steady_hits = state.hits
-        if steady_hits / steady_lookups < _PHASE_CACHE_MIN_HIT_RATE:
-            self._disarm(state)
 
     def store(self, slot, *, factors: "FwhCommonFactors", thickness: Array | None):
         if slot is None:
@@ -1407,8 +1340,8 @@ class FwhAnalogy(AcousticAnalogy):
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         return (
-            self._identity_key(source_geometry, "source_geometry"),
-            self._identity_key(geometry_model, "geometry_model"),
+            self._object_key(source_geometry),
+            self._object_key(geometry_model),
             start,
             stop,
             _array_cache_fingerprint(receiver_points),
@@ -1426,8 +1359,8 @@ class FwhAnalogy(AcousticAnalogy):
     ):
 
         return (
-            self._identity_key(source_geometry, "source_geometry"),
-            self._identity_key(geometry_model, "geometry_model"),
+            self._object_key(source_geometry),
+            self._object_key(geometry_model),
             _array_cache_fingerprint(receiver_points),
             bool(self.config.rotating_frame.thickness_noise),
             float(self.sound_speed),
@@ -1489,8 +1422,8 @@ class FwhAnalogy(AcousticAnalogy):
         geometry_model: RotatingReferenceFrameGeometryModel,
     ):
         key = (
-            self._identity_key(source_geometry, "source_geometry"),
-            self._identity_key(geometry_model, "geometry_model"),
+            self._object_key(source_geometry),
+            self._object_key(geometry_model),
             float(self.sound_speed),
         )
         cached = self._fwh_kinematics_cache.get(key)
@@ -1894,37 +1827,6 @@ def _quadrupole_advisory(max_mach: float) -> None:
         f"surface reaches |v|/c={max_mach:.3g}, above {_QUADRUPOLE_ADVISORY_MACH}.",
         file=sys.stderr,
     )
-
-
-_BUILD_ONCE_ARRAYS = ("points", "normals", "area")
-
-
-def _seal_build_once_arrays(obj: Any) -> None:
-    for name in _BUILD_ONCE_ARRAYS:
-        value = getattr(obj, name, None)
-        if isinstance(value, np.ndarray) and value.flags.owndata:
-            try:
-                value.flags.writeable = False
-            except ValueError:
-                pass
-
-
-def _build_once_fingerprint(obj: Any) -> tuple:
-    parts: list[Any] = [type(obj).__name__]
-    for name in ("points", "normals", "area", "center", "omega_vector", "axis"):
-        value = getattr(obj, name, None)
-        if value is None:
-            continue
-        parts.append((name, _array_cache_fingerprint(np.asarray(value, dtype=float))))
-    for name in ("global_size", "omega", "sound_speed"):
-        value = getattr(obj, name, None)
-        if value is not None:
-            parts.append((name, float(value)))
-    source_slice = getattr(obj, "source_slice", None)
-    if isinstance(source_slice, slice):
-        parts.append(("source_slice", source_slice.start, source_slice.stop, source_slice.step))
-    parts.append(("propagation", _geometry_propagation_cache_key(obj)))
-    return tuple(parts)
 
 
 def _geometry_propagation_cache_key(geometry_model: Any):

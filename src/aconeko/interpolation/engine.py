@@ -106,7 +106,8 @@ class _TargetResource:
     quadrature: AcousticQuadrature
     zone_weights: np.ndarray
     independently_damped_regions: np.ndarray
-    sampler: SpectralSampler | OnePointSampler
+    region_mask: np.ndarray
+    active_mask: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -183,8 +184,14 @@ class Interpolator:
             )
         # Find the owner cells of each CFD point
         donor_points = np.column_stack((static.x.reshape(-1), static.y.reshape(-1), static.z.reshape(-1)))
-        self.donor_owners = donor_to_cell_ownership(
-            mesh, donor_points, static.point_gid.reshape(-1)
+        element_centres = np.column_stack(
+            [np.mean(values.reshape(len(values), -1), axis=1) for values in (static.x, static.y, static.z)]
+        )
+        self.donor_ownership = donor_to_cell_ownership(
+            mesh,
+            donor_points,
+            static.point_gid.reshape(-1),
+            np.repeat(element_centres, static.x[0].size, axis=0),
         )
         _, self.native_zone_weights, native_region_values = native_window_data(static)
         self.native_independently_damped_regions = independently_damped_region_mask(
@@ -201,9 +208,10 @@ class Interpolator:
             indices = [source_index[int(gid)] for gid in static.region_element_gid[start:stop]]
             self.source_region_membership[region, indices] = True
         self.resources = tuple(self._build_resource(order) for order in config.quadrature_orders)
+        self._samplers: dict[int, SpectralSampler | OnePointSampler] = {}
         self.source_cells = np.zeros(mesh.n_cells, dtype=bool)
         for resource in self.resources:
-            self.source_cells[resource.quadrature.cell_ids[resource.sampler.active_mask]] = True
+            self.source_cells[resource.quadrature.cell_ids[resource.active_mask]] = True
         self._selected_index = 0
         self.crighton = (
             CrightonGateSuite(
@@ -242,27 +250,35 @@ class Interpolator:
         active = region_values > 0.0
         overlapping = np.any(active & (np.sum(active, axis=0) > 1)[None, :], axis=1)
         independent = np.ascontiguousarray(np.any(active, axis=1) & ~overlapping, dtype=bool)
-        if self.setup.attributes.resolved_element_type == ONE_POINT:
-            sampler: SpectralSampler | OnePointSampler = OnePointSampler(
-                quadrature.points,
-                static.x,
-                static.y,
-                static.z,
-                static.element_gid,
-                source_region_membership=self.source_region_membership,
-                target_region_mask=active,
-                active_mask=combined > 0.0,
-            )
-        else:
-            sampler = SpectralSampler(
-                quadrature.points,
-                static.x,
-                static.y,
-                static.z,
-                static.element_gid,
-                active_mask=combined > 0.0,
-            )
-        return _TargetResource(order, quadrature, zones, independent, sampler)
+        return _TargetResource(order, quadrature, zones, independent, active, combined > 0.0)
+
+    def _sampler(self, resource: _TargetResource) -> SpectralSampler | OnePointSampler:
+        """
+        Sampler of one quadrature order, built when the order is first used.
+        """
+        if resource.order not in self._samplers:
+            static = self.setup.static
+            if self.setup.attributes.resolved_element_type == ONE_POINT:
+                self._samplers[resource.order] = OnePointSampler(
+                    resource.quadrature.points,
+                    static.x,
+                    static.y,
+                    static.z,
+                    static.element_gid,
+                    source_region_membership=self.source_region_membership,
+                    target_region_mask=resource.region_mask,
+                    active_mask=resource.active_mask,
+                )
+            else:
+                self._samplers[resource.order] = SpectralSampler(
+                    resource.quadrature.points,
+                    static.x,
+                    static.y,
+                    static.z,
+                    static.element_gid,
+                    active_mask=resource.active_mask,
+                )
+        return self._samplers[resource.order]
 
     def _record(self, diagnostics: Iterable[GateDiagnostic]) -> None:
         for item in diagnostics:
@@ -272,7 +288,7 @@ class Interpolator:
     def _native_moments(self, values: np.ndarray) -> np.ndarray:
         static = self.setup.static
         return canonical_native_moments(
-            self.donor_owners,
+            self.donor_ownership,
             static.point_gid.reshape(-1),
             static.w_jacobian.reshape(-1),
             values.reshape(-1, *values.shape[4:]),
@@ -291,7 +307,8 @@ class Interpolator:
         fields = [record.source]
         if record.lighthill_h is not None:
             fields.extend(record.lighthill_h[..., component] for component in range(3))
-        if isinstance(resource.sampler, OnePointSampler):
+        sampler = self._sampler(resource)
+        if isinstance(sampler, OnePointSampler):
             gradients = None
             if record.source_gradient is not None:
                 gradients = [record.source_gradient]
@@ -302,9 +319,9 @@ class Interpolator:
                             "Lighthill one_point reconstruction requires all h gradients",
                         )
                     gradients.extend(record.h_gradients)
-            sampled = resource.sampler.sample(fields, gradients=gradients)
+            sampled = sampler.sample(fields, gradients=gradients)
         else:
-            sampled = resource.sampler.sample(fields, time=time_value)
+            sampled = sampler.sample(fields, time=time_value)
         static = self.setup.static
         source_projection = conservative_correction(
             sampled[:, 0],

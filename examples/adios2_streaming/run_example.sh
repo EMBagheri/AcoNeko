@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-python3 ../create_artificial_source.py --n-steps 200 --dt 0.001 --frequency 20
+# Synthetic cylinder source with a 20 Hz lift
+python3 ../create_artificial_source.py --n-steps 400 --dt 0.001 --frequency 20
 # Solver in the background, both programs in this folder for the SST contact file
 run_aconeko adios2_streaming.yml &
 # Mock CFD streaming the source file

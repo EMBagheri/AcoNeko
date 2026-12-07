@@ -703,6 +703,7 @@ class VolumeSourceValidator:
         self.last_producer_step = -1
         self.ended = False
         self._region_weights: np.ndarray | None = None
+        self._independent_regions: np.ndarray | None = None
         self._source_characteristic_scale: float | None = None
         self._h_characteristic_scale: np.ndarray | None = None
         self._gradient_step_presence: bool | None = None
@@ -728,6 +729,10 @@ class VolumeSourceValidator:
             out=np.zeros_like(region_values),
             where=denominator[None, ...] != 0.0,
         )
+        # Regions whose window support no other region overlaps
+        support = region_values > 0.0
+        overlap = np.any(support & (np.sum(support, axis=0) > 1)[None, ...], axis=(1, 2, 3, 4))
+        self._independent_regions = np.flatnonzero(np.any(support, axis=(1, 2, 3, 4)) & ~overlap)
         active = denominator > 0.0
         if np.any(active):
             partition = np.sum(self._region_weights, axis=0)
@@ -746,11 +751,11 @@ class VolumeSourceValidator:
     def _validate_attributes(self, attributes: VolumeSourceAttributes) -> None:
         if attributes.contract_name != CONTRACT_NAME:
             raise _error(
-                "contract-name", "contract_name must be exactly 'aconeko.volume_source'."
+                "contract-name", "the format name of the source file is not 'aconeko.volume_source'."
             )
+        if not (_is_integer(attributes.contract_major) and _is_integer(attributes.contract_minor)):
+            raise _error("attribute-type", "the version numbers of the source file must be integers.")
         for name in (
-            "contract_major",
-            "contract_minor",
             "minimum_consumer_minor",
             "expected_dynamic_steps",
             "producer_rank_count",
@@ -765,10 +770,13 @@ class VolumeSourceValidator:
             if not _is_integer(getattr(attributes, name)):
                 raise _error("attribute-type", f"attribute '{name}' must be an integer.")
         if int(attributes.contract_major) != CONTRACT_MAJOR:
-            raise _error("contract-major", "unsupported contract_major, expected 1.")
+            raise _error(
+                "contract-major",
+                f"unsupported major version {int(attributes.contract_major)} of the source file, expected 1.",
+            )
         if int(attributes.contract_minor) < 0 or int(attributes.minimum_consumer_minor) < 0:
             raise _error(
-                "contract-minor", "contract_minor and minimum_consumer_minor must be nonnegative."
+                "contract-minor", "the minor version and minimum_consumer_minor must be nonnegative."
             )
         if attributes.element_type is not None and not isinstance(
             attributes.element_type, str
@@ -782,18 +790,18 @@ class VolumeSourceValidator:
         ):
             raise _error(
                 "element-type-version",
-                "attribute 'element_type' requires contract_minor 1 or newer, "
+                "attribute 'element_type' requires minor version 1 or newer, "
                 f"got {int(attributes.contract_minor)}.",
             )
         if int(attributes.minimum_consumer_minor) > int(attributes.contract_minor):
             raise _error(
                 "contract-minor",
-                "minimum_consumer_minor cannot exceed contract_minor.",
+                "minimum_consumer_minor cannot exceed the minor version of the file.",
             )
         if CONTRACT_MINOR < int(attributes.minimum_consumer_minor):
             raise _error(
                 "contract-minor",
-                f"this reader implements contract minor {CONTRACT_MINOR}, below "
+                f"this reader reads minor version {CONTRACT_MINOR}, below "
                 f"minimum_consumer_minor {int(attributes.minimum_consumer_minor)}.",
             )
         if attributes.element_type is not None:
@@ -1237,7 +1245,7 @@ class VolumeSourceValidator:
         if present_names and int(attributes.contract_minor) < 1:
             raise _error(
                 "gradient-version",
-                "gradient variables require contract_minor 1 or newer, "
+                "gradient variables require minor version 1 or newer, "
                 f"got {int(attributes.contract_minor)}.",
             )
         if present_names and attributes.resolved_element_type != ONE_POINT:
@@ -1503,9 +1511,9 @@ class VolumeSourceValidator:
                 "crighton-momentum",
                 "Lighthill lighthill_h fails the global Crighton momentum-zero check.",
             )
-        assert self._region_weights is not None
+        assert self._region_weights is not None and self._independent_regions is not None
         weights = self._region_weights
-        for region in range(weights.shape[0]):
+        for region in self._independent_regions:
             source_region = source_contributions * weights[region]
             h_region = h_contributions * weights[region, ..., None]
             source_region_abs = float(np.sum(np.abs(source_region), dtype=np.float64))

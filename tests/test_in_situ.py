@@ -5,16 +5,18 @@ Checks that a source streamed over ADIOS2/SST gives the result of the offline ru
 import json
 import sys
 import uuid
+from unittest import mock
 
 import h5py
 import numpy as np
 
+from aconeko.scripts import stream_source
 from aconeko.scripts.permeable_stream_source import (
     DEFAULT_DT, DEFAULT_Q0, DEFAULT_RHO0, DEFAULT_SOUND_SPEED,
     analytic_monopole_fields, build_surface_geometry, load_surface_spec, monopole_center,
 )
 from helpers import (
-    load_signals, mpiexec, python_module, require_adios2, run_pair, run_solver,
+    load_signals, mpiexec, python_module, require_adios2, require_adios2_mpi, run_pair, run_solver,
     solver_config, write_config, write_source,
 )
 
@@ -70,6 +72,32 @@ def test_curle_stream_gives_the_offline_result(tmp_path):
     )
     assert "received final ADIOS2 stream marker" in log
     compare(tmp_path / "online.npz", tmp_path / "offline.npz")
+
+
+def test_a_file_without_dt_streams_the_spacing_of_its_times(tmp_path, monkeypatch):
+    source = write_source(
+        tmp_path / "input.h5", [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], [1.0], [0.0, 0.01, 0.02],
+        {"p": np.zeros((3, 1)), "p_dot": np.zeros((3, 1))},
+    )
+    with h5py.File(source, "a") as h5:
+        for step in (1, 2, 3):
+            del h5[f"timestep_{step}"].attrs["DT"]
+
+    # Mock ADIOS2 bindings
+    adios2 = mock.MagicMock()
+    io = adios2.ADIOS.return_value.DeclareIO.return_value
+    io.DefineVariable.side_effect = lambda name, *rest: name
+    metas = []
+
+    def put(name, values, mode):
+        if name == "meta":
+            metas.append(np.array(values))
+
+    io.Open.return_value.Put.side_effect = put
+    monkeypatch.setattr(stream_source, "adios2", adios2)
+    stream_source.main([str(source)])
+    # dt of each step and of the end marker
+    np.testing.assert_allclose([meta[1] for meta in metas], [0.01, 0.01, 0.01, 0.0], rtol=1.0e-12)
 
 
 SPHERE = {"sphere": {"surface_id": 0, "center": [0.0, 0.0, 0.0], "radius": 0.25, "n_points": 64}}
@@ -153,7 +181,7 @@ def test_permeable_stream_gives_the_offline_result(tmp_path):
 
 
 def test_two_solver_ranks_read_the_stream_like_one(tmp_path):
-    require_adios2()
+    require_adios2_mpi()
     config = permeable_offline(tmp_path)
     online_config, stream = online(config, "two_ranks")
     online_config["output"]["output_file"] = str(tmp_path / "two_ranks.npz")

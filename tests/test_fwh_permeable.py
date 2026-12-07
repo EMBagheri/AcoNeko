@@ -101,10 +101,12 @@ def test_zero_surface_velocity_gives_the_curle_result(tmp_path):
     fields = {"p": p, "p_dot": w * np.cos(w * times[:, None] + phase), "u": np.zeros((300, 6, 3))}
     fields["u_dot"] = fields["u"]
     source = write_source(tmp_path / "input.h5", points, normals, area, times, fields)
+    # The wall file holds the normals out of the fluid
+    wall = write_source(tmp_path / "wall.h5", points, -normals, area, times, {"p": p, "p_dot": fields["p_dot"]})
 
     outputs = []
-    for model in ("curle", "fwh_permeable"):
-        config = solver_config(source, tmp_path / f"{model}.npz", receivers=[(2.0, 0.5, -0.3), (-1.0, 1.2, 0.7)], model=model)
+    for model, path in (("curle", wall), ("fwh_permeable", source)):
+        config = solver_config(path, tmp_path / f"{model}.npz", receivers=[(2.0, 0.5, -0.3), (-1.0, 1.2, 0.7)], model=model)
         config["acoustic_parameters"].update(sound_speed=25.0, density=1.7, density_scale=1.2, velocity_scale=2.0)
         run_solver(config, tmp_path, model)
         outputs.append(load_signals(tmp_path / f"{model}.npz"))

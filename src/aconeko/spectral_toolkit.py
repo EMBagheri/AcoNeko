@@ -290,6 +290,19 @@ def octave_band_edges(fraction: int, centers: Array) -> tuple[Array, Array]:
     return centers / half, centers * half
 
 
+def _bin_width(frequencies: Array, bin_width_hz: float | None) -> float:
+    if bin_width_hz is None:
+        spacing = np.diff(frequencies)
+        width = float(np.mean(spacing))
+        if width <= 0.0 or not np.allclose(spacing, width, rtol=1.0e-6, atol=0.0):
+            raise ValueError("bin_width_hz is needed for a non-uniform frequency grid.")
+        return width
+    width = float(bin_width_hz)
+    if not np.isfinite(width) or width <= 0.0:
+        raise ValueError("bin_width_hz must be finite and positive.")
+    return width
+
+
 def band_power(
     frequencies: Array,
     psd: Array,
@@ -313,18 +326,7 @@ def band_power(
         density = density[:, None]
     if density.shape[0] != frequencies.size:
         raise ValueError("psd must have shape (n_frequencies,) or (n_frequencies, n_signals).")
-    if bin_width_hz is None:
-        spacing = np.diff(frequencies)
-        width = float(np.mean(spacing))
-        if width <= 0.0 or not np.allclose(spacing, width, rtol=1.0e-6, atol=0.0):
-            raise ValueError(
-                "band_power needs bin_width_hz for a non-uniform "
-                "frequency grid."
-            )
-    else:
-        width = float(bin_width_hz)
-        if not np.isfinite(width) or width <= 0.0:
-            raise ValueError("bin_width_hz must be finite and positive.")
+    width = _bin_width(frequencies, bin_width_hz)
 
     lower = np.atleast_1d(np.asarray(lower_hz, dtype=float))
     upper = np.atleast_1d(np.asarray(upper_hz, dtype=float))
@@ -483,9 +485,13 @@ def overall_level(
     density = psd
     if a_weighted:
         density = apply_a_weighting(frequencies, psd)
-    low = float(frequencies[frequencies > 0.0][0]) if f_min_hz is None else float(f_min_hz)
+    density = np.asarray(density, dtype=float)
+    if frequencies.ndim != 1 or frequencies.size < 2:
+        raise ValueError("frequencies must be a 1D array of at least two bins.")
+    if density.shape[0] != frequencies.size:
+        raise ValueError("psd must have shape (n_frequencies,) or (n_frequencies, n_signals).")
+    low = float(frequencies[0]) if f_min_hz is None else float(f_min_hz)
     high = float(frequencies[-1]) if f_max_hz is None else float(f_max_hz)
-    powers = band_power(
-        frequencies, density, np.array([low]), np.array([high]), bin_width_hz=bin_width_hz
-    )
+    inside = (frequencies >= low) & (frequencies <= high)
+    powers = _bin_width(frequencies, bin_width_hz) * np.sum(density[inside], axis=0, keepdims=True)
     return sound_pressure_level(powers, reference_pressure_pa=reference_pressure_pa)[0]

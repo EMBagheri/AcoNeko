@@ -13,6 +13,7 @@ from scipy.io import loadmat, savemat, wavfile
 
 from aconeko import run_aconeko
 from aconeko.scripts.plot_csv import build_parser as plot_csv_parser, resolve_export_request
+from aconeko.scripts.spectral_report import main as spectral_report
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 SCRIPTS = dict(re.findall(r'^([\w-]+) = "([\w.]+:\w+)"$', PYPROJECT.read_text().split("[project.scripts]")[1], re.M))
@@ -108,6 +109,11 @@ def test_an_npz_receiver_becomes_a_wav_file(tmp_path):
     assert sample_rate == rate and samples.dtype == np.float32
     np.testing.assert_allclose(samples, (100.0 * p_acou[1]).astype(np.float32))
 
+    # The pressure may also be named aco_pressure
+    np.savez(tmp_path / "aco.npz", time_vector=time, aco_pressure=p_acou, configFile={"output-name": "aco.npz"})
+    run_aconeko.main(["wav", str(tmp_path / "aco.npz"), "100"])
+    np.testing.assert_allclose(wavfile.read(tmp_path / "aco.wav")[1], (100.0 * p_acou[0]).astype(np.float32))
+
 
 def test_a_mat_signal_is_converted_and_an_uneven_one_refused(tmp_path):
     time = np.arange(100) / 1000.0
@@ -121,3 +127,16 @@ def test_a_mat_signal_is_converted_and_an_uneven_one_refused(tmp_path):
     with pytest.raises(ValueError, match="uniformly sampled"):
         run_aconeko.main(["wav", str(tmp_path / "uneven.npz")])
     assert not (tmp_path / "uneven.wav").exists()
+
+
+def test_a_signal_shorter_than_a_segment_is_one_segment_and_the_weighted_psd_is_named(tmp_path, capsys):
+    time = np.arange(1015) / 8000.0
+    np.savez(tmp_path / "short.npz", time_vector=time, p_acou=np.sin(2.0 * np.pi * 440.0 * time)[None, :])
+    narrow = tmp_path / "narrow.csv"
+    assert spectral_report([str(tmp_path / "short.npz"), "--narrowband-csv", str(narrow), "--a-weighting"]) == 0
+    assert "one segment of 1015 samples used" in capsys.readouterr().err
+    assert narrow.read_text().startswith("frequency_hz,psd_a_weighted_pa2_per_hz_receiver_0,level_db_a_receiver_0\n")
+
+    # An explicit segment longer than the signal stays an error
+    with pytest.raises(SystemExit, match="at least segment_length=2048 samples, got 1015"):
+        spectral_report([str(tmp_path / "short.npz"), "--segment-steps", "2048"])

@@ -226,9 +226,9 @@ void Foam::functionObjects::adiosPermeableFwhWrite::parseInitialDictionary
         "type", "libs", "enabled", "errors", "log", "useNamePrefix",
         "region", "timeStart", "timeEnd", "executeControl",
         "executeInterval", "writeControl", "writeInterval", "field",
-        "velocityField", "densityField", "interpolation", "densityMode",
+        "velocityField", "densityField", "densityMode",
         "rhoRef", "pressureIsKinematic", "pressureReference", "ioName",
-        "streamName", "engine", "dataTransport", "dryRun", "surfaces"
+        "streamName", "dataTransport", "dryRun", "surfaces"
     };
     validateKeys(dict, topLevelKeys, "adiosPermeableFwhWrite dictionary");
 
@@ -263,16 +263,6 @@ void Foam::functionObjects::adiosPermeableFwhWrite::parseInitialDictionary
     fieldName_ = dict.getOrDefault<word>("field", "p");
     velocityFieldName_ = dict.getOrDefault<word>("velocityField", "U");
     densityFieldName_ = dict.getOrDefault<word>("densityField", "rho");
-    interpolationScheme_ =
-        dict.getOrDefault<word>("interpolation", "cellPoint");
-    if (interpolationScheme_ != "cellPoint")
-    {
-        FatalIOErrorInFunction(dict)
-            << "interpolation must be "
-            << "'cellPoint', got '"
-            << interpolationScheme_ << "'"
-            << exit(FatalIOError);
-    }
 
     ioName_ = dict.getOrDefault<word>
     (
@@ -284,14 +274,6 @@ void Foam::functionObjects::adiosPermeableFwhWrite::parseInitialDictionary
         "streamName",
         "PermeableFwhStream"
     );
-    engineType_ = dict.getOrDefault<word>("engine", "sst");
-    if (lowerCase(engineType_) != "sst")
-    {
-        FatalIOErrorInFunction(dict)
-            << "engine must be 'sst' for version 1, got '"
-            << engineType_ << "'"
-            << exit(FatalIOError);
-    }
     dataTransport_ =
         dict.getOrDefault<word>("dataTransport", word::null);
     dryRun_ = dict.getOrDefault<bool>("dryRun", false);
@@ -412,7 +394,7 @@ void Foam::functionObjects::adiosPermeableFwhWrite::parseInitialDictionary
                 boxDict,
                 {
                     "surfaceId", "minCorner", "maxCorner", "nCells",
-                    "quadrature", "openFaces"
+                    "openFaces"
                 },
                 "surfaces.boxes entry"
             );
@@ -448,15 +430,6 @@ void Foam::functionObjects::adiosPermeableFwhWrite::parseInitialDictionary
                 }
                 box.nCells[axis] = static_cast<std::int32_t>(count);
             }
-            const word quadrature = boxDict.get<word>("quadrature");
-            if (quadrature != "cellCenteredMidpoint")
-            {
-                FatalIOErrorInFunction(boxDict)
-                    << "boxes[" << boxIndex << "].quadrature must be "
-                    << "'cellCenteredMidpoint', got '" << quadrature << "'"
-                    << exit(FatalIOError);
-            }
-            box.quadrature = aconeko::permeable::cellCenteredMidpoint;
             if (boxDict.found("openFaces", keyType::LITERAL))
             {
                 const wordList openFaces = boxDict.get<wordList>("openFaces");
@@ -1895,10 +1868,8 @@ Foam::functionObjects::adiosPermeableFwhWrite::adiosPermeableFwhWrite
     fieldName_("p"),
     velocityFieldName_("U"),
     densityFieldName_("rho"),
-    interpolationScheme_("cellPoint"),
     ioName_("permeable_fwh_insitu_io"),
     streamName_("PermeableFwhStream"),
-    engineType_("sst"),
     dataTransport_(),
     requestedDensityMode_(densityMode::autoDetect),
     rhoRef_(1),

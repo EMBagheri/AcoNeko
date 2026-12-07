@@ -20,6 +20,7 @@ TET4 = 9
 HEXA8 = 11
 SUPPORTED_ELEMENT_TYPES = (TET4, HEXA8)
 GENERATED_REGIONS = ("source_support", "propagation_margin", "pml")
+INWARD_STEP = 1.0e-6
 
 
 def _triple(value: float | Sequence[float], name: str) -> tuple[float, float, float]:
@@ -575,16 +576,24 @@ def donor_to_cell_ownership(
     mesh: AcousticMesh,
     points: np.ndarray,
     point_ids: Sequence[int],
+    element_centres: np.ndarray,
     *,
     tolerance: float = 512.0 * np.finfo(np.float64).eps,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Finds the acoustic cells that contain each CFD point.
+    A point held by several cells is moved a small step toward the center of its element, the cells that still hold it share it equally.
+
+    Returns
+    -------
+    tuple of ndarray
+        Index of the point, zero-based index of the cell and share of each pair.
     """
 
     xyz = np.ascontiguousarray(points, dtype=np.float64)
     ids = np.asarray(point_ids, dtype=np.int64)
-    if xyz.ndim != 2 or xyz.shape[1] != 3 or ids.shape != (len(xyz),):
+    element_xyz = np.ascontiguousarray(element_centres, dtype=np.float64)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or ids.shape != (len(xyz),) or element_xyz.shape != xyz.shape:
         raise InterpolationError("donor-ownership", "donor points/IDs have inconsistent shapes")
     bounds_min = np.empty((mesh.n_cells, 3), dtype=np.float64)
     bounds_max = np.empty_like(bounds_min)
@@ -596,7 +605,9 @@ def donor_to_cell_ownership(
     centres = 0.5 * (bounds_min + bounds_max)
     radius = float(np.max(np.linalg.norm(bounds_max - bounds_min, axis=1))) * 0.5 + 4.0 * tolerance
     nearby = cKDTree(centres).query_ball_point(xyz, radius)
-    owners = np.full(len(xyz), -1, dtype=np.int64)
+    donors: list[int] = []
+    owners: list[int] = []
+    shares: list[float] = []
     for point_index, point in enumerate(xyz):
         candidates = np.asarray(sorted(nearby[point_index]), dtype=np.int64)
         candidates = candidates[
@@ -610,5 +621,14 @@ def donor_to_cell_ownership(
                 "donor-coverage",
                 f"donor point_id={int(ids[point_index])} coordinate=({coordinate}) has no acoustic-cell owner",
             )
-        owners[point_index] = min(hits)
-    return owners
+        if len(hits) > 1:
+            moved = point + INWARD_STEP * (element_xyz[point_index] - point)
+            hits = [cell for cell in hits if _point_in_cell(mesh, cell, moved, tolerance)] or hits
+        donors.extend([point_index] * len(hits))
+        owners.extend(hits)
+        shares.extend([1.0 / len(hits)] * len(hits))
+    return (
+        np.asarray(donors, dtype=np.int64),
+        np.asarray(owners, dtype=np.int64),
+        np.asarray(shares, dtype=np.float64),
+    )

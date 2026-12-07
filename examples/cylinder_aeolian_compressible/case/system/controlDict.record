@@ -38,7 +38,6 @@ functions
         field           p;
         velocityField   U;
         densityField    rho;
-        interpolation   cellPoint;
 
         densityMode             compressible;
         rhoRef                  1.0;
@@ -47,7 +46,6 @@ functions
 
         ioName          cylinder_aeolian_permeable_io;
         streamName      CylinderAeolianPermeable;
-        engine          sst;
         dryRun          false;
 
         surfaces
@@ -60,7 +58,6 @@ functions
                     maxCorner  ( 1.20  0.40  0.05);
                     nCells     (48 20 1);
                     openFaces  (zMin zMax);
-                    quadrature cellCenteredMidpoint;
                 }
             );
         }

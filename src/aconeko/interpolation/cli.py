@@ -14,6 +14,7 @@ from .case import DEFAULT_INTEGRAL_FLOOR, CaseError, load_case
 from .contract import LIGHTHILL, PCWE_NONCONVECTIVE, VolumeSourceContractError
 from .engine import InterpolationConfig, Interpolator
 from .errors import InterpolationError
+from .gates import EPS_FACTOR
 from .mesh import GENERATED_REGIONS, generate_structured_mesh, read_cfs_mesh
 from .reader import SourceFileReader
 from .writer import H_LOAD, SOURCE_DENSITY, SOURCE_LOAD, CfsSourceFile
@@ -22,6 +23,19 @@ from .writer import H_LOAD, SOURCE_DENSITY, SOURCE_LOAD, CfsSourceFile
 UNITS = {
     LIGHTHILL: {SOURCE_LOAD: "Pa*m", SOURCE_DENSITY: "Pa/m^2", H_LOAD: "Pa*m^2"},
     PCWE_NONCONVECTIVE: {SOURCE_LOAD: "m^3/s", SOURCE_DENSITY: "1/s"},
+}
+CHECKS = {
+    "filtered-element-integral": "filtered fields summed over each element against their element integrals",
+    "per-cell-per-zone-mapping": "integral of each acoustic cell and region",
+    "zone-reconstruction": "region loads added up against the total load",
+    "native-crighton-mass": "zero source integral at the CFD points",
+    "native-crighton-momentum": "zero lighthill_h integral at the CFD points",
+    "native-crighton-region-mass": "zero source integral of each region at the CFD points",
+    "native-crighton-region-momentum": "zero lighthill_h integral of each region at the CFD points",
+    "mapped-crighton-mass": "zero source integral at the acoustic points",
+    "mapped-crighton-momentum": "zero lighthill_h integral at the acoustic points",
+    "mapped-crighton-region-mass": "zero source integral of each region at the acoustic points",
+    "mapped-crighton-region-momentum": "zero lighthill_h integral of each region at the acoustic points",
 }
 
 
@@ -107,25 +121,7 @@ def _run(case_path: Path, overwrite: bool) -> None:
                     native_sum=step.native_sum,
                     h_load=step.h_load,
                 )
-            fir = interpolator.fir
-            writer.close(
-                {
-                    "source_kind": attributes.source_kind,
-                    "element_type": attributes.resolved_element_type,
-                    "source_dt": attributes.source_dt,
-                    "acoustic_dt": interpolator.acoustic_dt,
-                    "fade_in_s": case.fade_in_s,
-                    "filter": None
-                    if fir is None
-                    else {
-                        "up": fir.up,
-                        "down": fir.down,
-                        "taps": len(fir.coefficients),
-                        "passband_hz": fir.passband_hz,
-                        "measured_stopband_db": fir.measured_stopband_db,
-                    },
-                }
-            )
+            writer.close()
             # Reread the written file
             check = writer.verify()
         except BaseException:
@@ -143,8 +139,10 @@ def _run(case_path: Path, overwrite: bool) -> None:
         f"quadrature order {interpolator.selected_quadrature_order}, "
         f"largest correction ratio {interpolator.maximum_correction_ratio:.3g}"
     )
-    for gate, value in sorted(interpolator.maximum_normalized_residual.items()):
-        print(f"largest normalized residual of {gate}: {value:.3g}")
+    print(f"largest relative error of each check, limit {EPS_FACTOR:.3g}:")
+    for name, label in CHECKS.items():
+        if name in interpolator.maximum_normalized_residual:
+            print(f"  {label}: {interpolator.maximum_normalized_residual[name]:.3g}")
 
 
 def main(argv: list[str] | None = None) -> int:

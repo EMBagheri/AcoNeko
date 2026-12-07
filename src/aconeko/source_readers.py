@@ -404,16 +404,7 @@ class Hdf5BatchSourceReader(SourceReader):
             u_dot = None
             rho = None
             rho_dot = None
-            if not _all_finite(p):
-                raise ValueError(
-                    f"Source file '{self.source_file.resolve()}' dataset "
-                    f"'/{group_name}/p' contains non-finite values."
-                )
-            if not _all_finite(p_dot):
-                raise ValueError(
-                    f"Source file '{self.source_file.resolve()}' dataset "
-                    f"'/{group_name}/p_dot' contains non-finite values."
-                )
+            _check_finite(group_name, {"p": p, "p_dot": p_dot})
 
         return SourceStep(
             step_index=handle.step_index,
@@ -488,8 +479,6 @@ class Hdf5BatchSourceReader(SourceReader):
         start_pos = int(np.searchsorted(aligned_times, needed_source_start, side="right") - 1)
         end_pos = int(np.searchsorted(aligned_times, needed_source_end, side="left"))
 
-        clamped_before = start_pos < 0
-        clamped_after = end_pos >= len(aligned)
         start_pos = max(0, start_pos)
         end_pos = min(len(aligned) - 1, end_pos)
         if end_pos <= start_pos:
@@ -546,18 +535,10 @@ class Hdf5BatchSourceReader(SourceReader):
                 f"time_complete={complete_text} "
                 f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
             )
-            if clamped_before or clamped_after or common_start > output_start or common_end < output_end:
-                sides = []
-                if clamped_before or common_start > output_start:
-                    sides.append("before the first available step")
-                if clamped_after or common_end < output_end:
-                    sides.append("after the last available step")
-                side_text = " and ".join(sides) if sides else "at the selected boundary"
-                print(
-                    "[aconeko] WARNING: requested observer-time window needs source data "
-                    f"from t={needed_source_start:.6e} to t={needed_source_end:.6e}, "
-                    f"missing {side_text}."
-                )
+            # Warn if no output time is complete at all receivers
+            if not has_complete_range or common_start > common_end:
+                spread = float(bounds.t_max_delay) - float(bounds.t_min_delay)
+                print(f"[aconeko] warning: time_complete is empty, the source record must be longer than {spread:.3e} s.")
 
     def output_step_handles(self):
         """
@@ -744,14 +725,6 @@ class Hdf5BatchSourceReader(SourceReader):
             source_file=self.source_file,
         )
 
-    def _should_print(self):
-        if self.comm is None:
-            return True
-        try:
-            return int(self.comm.Get_rank()) == 0
-        except Exception:
-            return True
-
     def _uses_permeable_contract(self):
         return self.config.acoustic_analogy.model == "fwh_permeable"
 
@@ -813,6 +786,8 @@ class Adios2StreamSourceReader(SourceReader):
         self._detected_stream_contract = None
 
         use_comm = self.comm is not None and self.comm.Get_size() > 1
+        if use_comm and not bool(getattr(adios2, "is_built_with_mpi", False)):
+            raise RuntimeError("multi-rank launch requires ADIOS2 Python bindings built with MPI")
         self.ad = adios2.ADIOS(self.comm) if use_comm else adios2.ADIOS()
         self.io = self.ad.DeclareIO(self.adios_config.io_name)
         self.io.SetEngine("SST")
@@ -833,12 +808,11 @@ class Adios2StreamSourceReader(SourceReader):
                     self.adios_config.stream_name, mode_read
                 )
         except Exception as exc:
+            # Name the open_timeout_secs entry only for a run from a config file
+            key = " (source.adios2.open_timeout_secs)" if isinstance(self.config, AconekoConfig) else ""
             raise RuntimeError(
-                "ADIOS2 stream "
-                f"'{self.adios_config.stream_name}' did not open within "
-                f"source.adios2.open_timeout_secs="
-                f"{self.adios_config.open_timeout_secs:g}: "
-                f"{exc}"
+                f"ADIOS2 stream '{self.adios_config.stream_name}' did not open within "
+                f"{self.adios_config.open_timeout_secs:g} s{key}: {exc}"
             ) from exc
 
     def close(self):
@@ -1147,6 +1121,7 @@ class Adios2StreamSourceReader(SourceReader):
                 rho_dot=rho_dot,
             )
 
+        _check_finite(f"ADIOS2 dynamic step {handle.step_index}", {"p": p, "p_dot": p_dot})
         return SourceStep(
             step_index=handle.step_index,
             write_step=handle.write_step,
@@ -2039,9 +2014,7 @@ def validate_permeable_step_values(
     if rho_dot is not None:
         values_by_name["rho_dot"] = rho_dot
 
-    for name, values in values_by_name.items():
-        if not _all_finite(values):
-            raise ValueError(f"{group_name}: {name} contains non-finite values.")
+    _check_finite(group_name, values_by_name)
 
     if rho is not None and np.any(np.asarray(rho) <= 0.0):
         raise ValueError(f"{group_name}: rho must be positive.")
@@ -2117,6 +2090,12 @@ def _all_finite(values):
         return bool(np.all(np.isfinite(values)))
     except TypeError:
         return False
+
+
+def _check_finite(label: str, values_by_name: dict[str, Array]):
+    for name, values in values_by_name.items():
+        if not _all_finite(values):
+            raise ValueError(f"{label}: {name} contains non-finite values.")
 
 
 def _parse_meta(meta: Array):
