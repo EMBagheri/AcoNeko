@@ -1,0 +1,49 @@
+// Function objects for system/controlDict, needs a fixed time step (adjustTimeStep no)
+
+functions
+{
+    // Reads UPrime2Mean (m^2/s^2) from the start time folder, keep it before volumeSource
+    readMeanProduct
+    {
+        type            readFields;
+        libs            (fieldFunctionObjects);
+        fields          (UPrime2Mean);
+    }
+
+    volumeSource
+    {
+        type                     adiosVolumeSourceWrite;
+        // Built by adapter/openfoam/Allwmake
+        libs                     (adiosVolumeSourceWrite);
+
+        executeControl           timeStep;
+        executeInterval          1;
+        writeControl             timeStep;
+        writeInterval            1;
+
+        velocityField            U;
+        meanVelocityProductField UPrime2Mean;
+        rho0                     1.2;
+        c0                       343;
+        // Number of writes, the run ends at the last one
+        expectedDynamicSteps     10;
+        sourceDt                 0.00390625;    // the time step deltaT
+        timeOrigin               0.00390625;    // time of the first write
+        emitGradients            true;
+
+        // Set source: in case.yml to this file
+        file                     volume_source.bp;
+
+        regions
+        (
+            {
+                type        box;
+                regionId    1;
+                minCorner   (-0.5 -0.5 -0.5);
+                maxCorner   ( 0.5  0.5  0.5);
+                windowCore  (0.25 0.25 0.25);
+                windowWidth (0.25 0.25 0.25);
+            }
+        );
+    }
+}

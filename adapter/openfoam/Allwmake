@@ -24,3 +24,4 @@ fi
 wmake $targetType adiosCurleWrite
 wmake $targetType aconekoPermeableStream
 wmake $targetType adiosPermeableFwhWrite
+wmake $targetType adiosVolumeSourceWrite

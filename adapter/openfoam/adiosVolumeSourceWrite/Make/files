@@ -1,0 +1,5 @@
+volumeSourceContract.C
+volumeSourceWriter.C
+adiosVolumeSourceWrite.C
+
+LIB = $(FOAM_USER_LIBBIN)/libadiosVolumeSourceWrite
