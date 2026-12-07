@@ -116,6 +116,9 @@ class ConfigLoader:
             profiling=self._parse_profiling(_optional_section(raw, "profiling")),
             config_file=self.config_file,
         )
+        model = config.acoustic_analogy.model
+        if _optional_section(raw, "rotating_frame") and model != "fwh":
+            raise ConfigError(f"Section 'rotating_frame' is used by model fwh only, not by model '{model}'.")
         self._validate_cross_section_rules(config)
         return config
 
@@ -641,7 +644,6 @@ class ConfigLoader:
                 "flush_interval_steps",
                 "xdmf_update_interval_steps",
                 "reduction_block_size",
-                "atomic_npz",
             },
             "output.update",
         )
@@ -673,9 +675,6 @@ class ConfigLoader:
             ),
             xdmf_update_interval_steps=xdmf_update_interval_steps,
             reduction_block_size=reduction_block_size,
-            atomic_npz=_parse_bool(
-                update_raw.get("atomic_npz", True), "output.update.atomic_npz"
-            ),
         )
         if update.flush_interval_steps < 1:
             raise ConfigError("output.update.flush_interval_steps must be >= 1.")

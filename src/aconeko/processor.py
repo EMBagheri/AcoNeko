@@ -131,9 +131,9 @@ class AcousticStreamingProcessor:
             for surface_id in sorted(surface_writers)
         ] or [Path(self.config.output.output_file)]
         for output_file in outputs:
-            npz_path, csv_path = write_directivity_polar_table(self.config, output_file)
+            npz_path, csv_path, used, total = write_directivity_polar_table(self.config, output_file)
             if self.mpi_context.should_print(self.config.display.print_rank):
-                print(f"[aconeko] polar table: {npz_path} and {csv_path}", flush=True)
+                print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
 
     def _apply_preprocessing_if_needed(self):
         """

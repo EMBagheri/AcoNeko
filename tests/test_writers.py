@@ -93,12 +93,15 @@ def test_reruns_replace_npz_and_archive_hdf5_and_a_failed_run_publishes_nothing(
     npz = solver_config(source, tmp_path / "out.npz")
     run_solver(npz, tmp_path, "npz")
     first = load_signals(tmp_path / "out.npz")
-    hdf5 = mic_array(source, tmp_path / "out.h5")
+    hdf5 = mic_array(source, tmp_path / "out.h5", write_xdmf=True)
     for _ in range(2):
         run_solver(npz, tmp_path, "npz")
         run_solver(hdf5, tmp_path, "hdf5")
     assert not (tmp_path / "out_1.npz").exists()
     assert (tmp_path / "out_1.h5").is_file() and not (tmp_path / "out_2.h5").exists()
+    kept = (tmp_path / "out_1.xdmf").read_text()
+    assert ">out_1.h5:/" in kept and ">out.h5:/" not in kept
+    assert ">out.h5:/" in (tmp_path / "out.xdmf").read_text()
 
     read_step = Hdf5BatchSourceReader.read_step
 

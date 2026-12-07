@@ -11,6 +11,11 @@ internalField   uniform 0;
 
 boundaryField
 {
+    lid
+    {
+        type zeroGradient;
+    }
+
     walls
     {
         type zeroGradient;

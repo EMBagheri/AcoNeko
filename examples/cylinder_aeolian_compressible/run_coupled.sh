@@ -35,6 +35,7 @@ solve > warmup.log 2>&1
 # Streaming phase, aconeko reads the stream through the SST contact file in this folder
 phase record "${RECORD_END:-}"
 run_aconeko config.yml > aconeko.log 2>&1 &
+aconeko=$!
 solve > record.log 2>&1
-wait
+wait "$aconeko"
 echo "microphone signal: $(pwd)/cylinder_aeolian_permeable.npz"

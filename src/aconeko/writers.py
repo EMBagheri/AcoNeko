@@ -132,16 +132,12 @@ class NpzSignalWriter(AcousticWriter):
         output_file = self._require_staging_path()
 
         arrays = self._build_arrays()
-        if self.config.output.update.atomic_npz:
-            tmp_file = output_file.with_name(
-                f".{output_file.stem}.tmp{output_file.suffix}"
-            )
-            with tmp_file.open("wb") as stream:
-                np.savez(stream, **arrays)
-            os.replace(tmp_file, output_file)
-        else:
-            with output_file.open("wb") as stream:
-                np.savez(stream, **arrays)
+        tmp_file = output_file.with_name(
+            f".{output_file.stem}.tmp{output_file.suffix}"
+        )
+        with tmp_file.open("wb") as stream:
+            np.savez(stream, **arrays)
+        os.replace(tmp_file, output_file)
 
     def close(self):
         if self.n_receivers <= 0:
@@ -765,6 +761,13 @@ def _move_into_place(writer) -> None:
             if os.path.lexists(original):
                 os.replace(original, _numbered(original, index))
                 print(f"[aconeko] archived existing output {original} as {_numbered(original, index)}")
+        # Update the HDF5 name in the kept XDMF file
+        kept = _numbered(xdmf, index)
+        if os.path.lexists(kept):
+            text = kept.read_text(encoding="utf-8")
+            temporary = kept.with_name(f".{kept.name}.tmp")
+            temporary.write_text(text.replace(f">{output.name}:", f">{_numbered(output, index).name}:"), encoding="utf-8")
+            os.replace(temporary, kept)
     for temporary, output in files:
         os.replace(temporary, output)
 

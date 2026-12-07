@@ -282,6 +282,10 @@ def main(argv: list[str] | None = None) -> int:
     except XdmfOutputCollisionError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    except (OSError, KeyError, ValueError) as exc:
+        message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"create_xdmf: error: {message}", file=sys.stderr)
+        return 1
     print(f"Wrote {xdmf_file}")
     return 0
 

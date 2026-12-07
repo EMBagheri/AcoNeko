@@ -91,6 +91,7 @@ def test_unknown_keys_are_refused_with_their_path(tmp_path, changes, message):
         ({"source__hdf5__stride": 0}, "stride must be >= 1"),
         ({"source__hdf5__filter": {"enabled": True}}, "cutoff_frequency is required"),
         ({"streaming__timestep_batch_size": 1}, "timestep_batch_size must be >= 2"),
+        ({"rotating_frame__omega": 100.0}, "used by model fwh only, not by model 'curle'"),
     ],
 )
 def test_wrong_values_are_refused(tmp_path, changes, message):

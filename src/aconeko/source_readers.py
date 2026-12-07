@@ -1250,7 +1250,7 @@ class Adios2StreamSourceReader(SourceReader):
             ) from exc
         if contract_major != 1:
             raise ValueError(
-                "ADIOS2 permeable FW-H contract major version must be 1, "
+                "ADIOS2 attribute 'contract_version' must have major version 1, "
                 f"got '{contract_version}'."
             )
 

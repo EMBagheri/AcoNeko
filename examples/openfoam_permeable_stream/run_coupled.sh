@@ -10,6 +10,7 @@ rm -rf run && mkdir run && cp -r case config.yml run/ && cd run
 blockMesh -case case > blockMesh.log
 # aconeko in the background, both programs in this folder for the SST contact file
 run_aconeko config.yml > aconeko.log 2>&1 &
+aconeko=$!
 icoFoam -case case > icoFoam.log 2>&1
-wait
+wait "$aconeko"
 echo "surface signals and logs are in $(pwd)"

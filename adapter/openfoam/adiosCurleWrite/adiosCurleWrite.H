@@ -1,5 +1,53 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Eman Bagheri
+/*---------------------------------------------------------------------------*\
+    aconeko OpenFOAM adapter
+
+    functionObjects::adiosCurleWrite
+
+    Streams the wall pressure for Curle's acoustic analogy to aconeko through
+    ADIOS2. The first step holds the face centers x, y, z, the unit face normals
+    nx, ny, nz and the face areas area. The normals point out of the fluid.
+    Every streamInterval timesteps a step holds the pressure p, its time
+    derivative p_dot and meta. meta holds time, dt, tstep and write_step of
+    each rank. The last step holds meta with tstep and write_step set to -1.
+
+    p_dot is the second-order backward difference over the write step and the
+    two timesteps before it. This needs executeControl timeStep and
+    executeInterval 1. A kinematic pressure field is multiplied by rhoRef.
+
+    Example controlDict entry:
+    \verbatim
+    functions
+    {
+        curleSurfaceStream
+        {
+            type            adiosCurleWrite;
+            libs            ("libadiosCurleWrite.so");
+
+            executeControl  timeStep;
+            executeInterval 1;
+
+            patches         (cylinderWall);
+            field           p;
+
+            streamInterval  10;
+
+            ioName          curle_insitu_io;
+            streamName      CurleStream_wall_2;
+            engine          SST;
+
+            rhoRef          1.0;
+            pressureIsKinematic true;
+            pressureReference 0.0;
+        }
+    }
+    \endverbatim
+
+    SourceFiles
+        adiosCurleWrite.C
+
+\*---------------------------------------------------------------------------*/
 
 #ifndef functionObjects_adiosCurleWrite_H
 #define functionObjects_adiosCurleWrite_H
@@ -59,6 +107,9 @@ class adiosCurleWrite
 
         //- Reference density of a kinematic pressure field.
         scalar rhoRef_;
+
+        //- Pressure in Pa subtracted from p before it is streamed (default is 0).
+        scalar pressureReference_;
 
         //- pressureIsKinematic as 1 or 0, -1 if the dimensions decide.
         int pressureIsKinematic_;

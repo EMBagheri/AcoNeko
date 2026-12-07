@@ -11,10 +11,25 @@ import time as time_module
 import h5py
 import numpy as np
 
+from aconeko.source_readers import _finite_scalar_attribute
+
 try:
     import adios2.bindings as adios2
 except Exception:  # pragma: no cover - exercised only without ADIOS2
     adios2 = None
+
+
+def _pressure_reference(h5: h5py.File):
+    """
+    Returns the attribute pressure_reference of / or /static, 0 if the file has none.
+    """
+    for holder, label in ((h5, "/"), (h5.get("static"), "/static")):
+        if holder is not None and "pressure_reference" in holder.attrs:
+            raw = holder.attrs["pressure_reference"]
+            return _finite_scalar_attribute(
+                raw, f"attribute '{label}@pressure_reference' must be a finite scalar in Pa, got {raw!r}."
+            )
+    return 0.0
 
 
 def _sorted_step_indices(h5: h5py.File):
@@ -54,6 +69,7 @@ def main(argv=None):
         normals = np.asarray(h5["static/normals"], dtype=float)
         area = np.asarray(h5["static/area"], dtype=float)
         n = int(points.shape[0])
+        reference = _pressure_reference(h5)
 
         # Timesteps between start-step and end-step
         indices = _sorted_step_indices(h5)
@@ -113,8 +129,13 @@ def main(argv=None):
             if dt_value <= 0.0:
                 dt_value = float(spacing[max(write_step - 2, 0)])
 
+            pressure = np.asarray(group["p"], dtype=float)
+            # Subtract pressure_reference from p
+            if reference != 0.0:
+                pressure = pressure - reference
+
             engine.BeginStep()
-            engine.Put(variables["p"], np.asarray(group["p"], dtype=float), adios2.Mode.Sync)
+            engine.Put(variables["p"], pressure, adios2.Mode.Sync)
             engine.Put(variables["p_dot"], np.asarray(group["p_dot"], dtype=float),
                        adios2.Mode.Sync)
             # Step meta: time, dt, timestep, write step

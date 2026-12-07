@@ -29,7 +29,10 @@ def build_parser():
     Builds the parser of the solver command line.
     """
 
-    parser = argparse.ArgumentParser(description=_DESCRIPTION)
+    parser = argparse.ArgumentParser(
+        description=_DESCRIPTION,
+        epilog=f"operations: run_aconeko {{{','.join(OPERATION_REGISTRY)}}} [arguments], each with its own --help",
+    )
     parser.add_argument(
         "config_file",
         type=Path,

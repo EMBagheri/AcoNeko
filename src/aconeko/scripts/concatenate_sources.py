@@ -300,15 +300,21 @@ def _inspect_source(path: Path, handle: h5py.File):
                 f"source '{path}' field schema changes at {key}"
             )
 
-    reference = {}
+    # Reference pressure that the reader subtracts from p
+    reference = None
     if "pressure_reference" in handle.attrs:
-        reference["pressure_reference"] = handle.attrs["pressure_reference"]
+        value = np.asarray(handle.attrs["pressure_reference"])
+        if value.shape != () or value.dtype.kind not in "iuf":
+            raise SourceCompatibilityError(
+                f"source '{path}' root attribute pressure_reference must be a real number"
+            )
+        reference = float(value)
     return {
         "static_fingerprint": fingerprint,
         "schema": schema,
         "timestep_keys": tuple(timestep_keys),
         "times": tuple(times),
-        "pressure_reference": _attribute_schema(reference),
+        "pressure_reference": reference,
     }
 
 
@@ -489,10 +495,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None):
     args = build_parser().parse_args(argv)
-    source_files, output_file = _read_config(args.config_file)
-    concatenate_sources(
-        source_files, output_file, overwrite=bool(args.overwrite)
-    )
+    try:
+        source_files, output_file = _read_config(args.config_file)
+        concatenate_sources(
+            source_files, output_file, overwrite=bool(args.overwrite)
+        )
+    except (ConcatenationError, OSError, KeyError, ValueError, yaml.YAMLError) as exc:
+        message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"concatenate_sources: error: {message}", file=sys.stderr)
+        return 1
     print(f"Wrote {output_file}")
     return 0
 

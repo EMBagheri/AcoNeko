@@ -57,6 +57,13 @@ def test_a_yaml_file_is_solved_and_an_unknown_word_is_refused(monkeypatch, capsy
     assert all(operation in error for operation in run_aconeko.OPERATION_REGISTRY)
 
 
+def test_the_help_of_run_aconeko_lists_its_operations(capsys):
+    with pytest.raises(SystemExit):
+        run_aconeko.main(["--help"])
+    out = capsys.readouterr().out
+    assert all(operation in out for operation in run_aconeko.OPERATION_REGISTRY)
+
+
 def test_plot_csv_exports_next_to_the_state_file(tmp_path):
     state = tmp_path / "profile.json"
     for options, expected in [

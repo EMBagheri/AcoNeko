@@ -9,6 +9,7 @@ from unittest import mock
 
 import h5py
 import numpy as np
+import pytest
 
 from aconeko.scripts import stream_source
 from aconeko.scripts.permeable_stream_source import (
@@ -45,7 +46,8 @@ def compare(online_file, offline_file):
         np.testing.assert_allclose(ours, theirs, rtol=1.0e-10, atol=1.0e-12 * scale)
 
 
-def test_curle_stream_gives_the_offline_result(tmp_path):
+@pytest.mark.parametrize("reference", [None, 101325.0])
+def test_curle_stream_gives_the_offline_result(tmp_path, reference):
     require_adios2()
     rng = np.random.default_rng(3)
     times = np.arange(80) * 1.0e-3
@@ -54,8 +56,8 @@ def test_curle_stream_gives_the_offline_result(tmp_path):
     source = write_source(
         tmp_path / "input.h5", rng.uniform(-0.1, 0.1, (8, 3)), rng.normal(size=(8, 3)),
         rng.uniform(0.5, 1.0, 8), times,
-        {"p": np.sin(w * times[:, None] + phase), "p_dot": w * np.cos(w * times[:, None] + phase)},
-        dt=1.0e-3,
+        {"p": (reference or 0.0) + np.sin(w * times[:, None] + phase), "p_dot": w * np.cos(w * times[:, None] + phase)},
+        attrs=None if reference is None else {"pressure_reference": reference}, dt=1.0e-3,
     )
     config = solver_config(source, tmp_path / "offline.npz", receivers=[(3.0, 0.0, 0.0), (0.0, 2.0, 1.0)])
     run_solver(config, tmp_path, "offline")

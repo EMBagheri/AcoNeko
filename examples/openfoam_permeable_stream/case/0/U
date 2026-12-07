@@ -11,6 +11,18 @@ internalField   uniform (0 0 0);
 
 boundaryField
 {
+    lid
+    {
+        type            uniformFixedValue;
+        uniformValue
+        {
+            type        sine;
+            frequency   2;
+            scale       (1 0 0);
+            level       (0 0 0);
+        }
+    }
+
     walls
     {
         type  fixedValue;

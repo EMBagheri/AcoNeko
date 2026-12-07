@@ -76,6 +76,41 @@ def _as_signal_matrix(values: Array, n_times: int) -> tuple[Array, bool]:
     return values, False
 
 
+def complete_samples(times: Array, values: Array, time_complete: Array) -> Array:
+    """
+    Returns the samples of each receiver inside its time_complete range, cut to the shortest range.
+
+    Parameters
+    ----------
+    times : ndarray
+        Times of the samples, shape (n_times,).
+    values : ndarray
+        Signal of each receiver, shape (n_times, n_receivers).
+    time_complete : ndarray
+        Complete range of all receivers, shape (2,), or of each receiver, shape (n_receivers, 2).
+
+    Returns
+    -------
+    ndarray
+        Samples from the start of each range, shape (n_complete, n_receivers).
+    """
+
+    times = np.asarray(times, dtype=float)
+    values = np.asarray(values, dtype=float)
+    ranges = np.asarray(time_complete, dtype=float).reshape(-1, 2)
+    if ranges.shape[0] not in (1, values.shape[1]):
+        raise ValueError(f"time_complete has {ranges.shape[0]} rows for {values.shape[1]} receivers.")
+    inside = (times[:, None] >= ranges[:, 0]) & (times[:, None] <= ranges[:, 1])
+    inside = np.broadcast_to(inside, values.shape)
+    counts = np.sum(inside, axis=0)
+    if np.min(counts) == 0:
+        raise ValueError(f"receiver {int(np.argmin(counts))} has no sample inside its time_complete range.")
+    if np.min(counts) == times.size:
+        return values
+    rows = np.argmax(inside, axis=0)[None, :] + np.arange(np.min(counts))[:, None]
+    return np.take_along_axis(values, rows, axis=0)
+
+
 
 
 def _fold_one_sided(power: Array, n: int) -> Array:

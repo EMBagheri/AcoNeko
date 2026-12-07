@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from aconeko.config import ConfigLoader
+from aconeko.directivity import write_directivity_polar_table
 from aconeko.mesh import generate_plane_grid_with_topology
 from aconeko.receivers import create_receiver_set
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
@@ -123,3 +124,19 @@ def test_an_arc_around_a_dipole_gives_the_cosine_pattern_in_the_polar_table(tmp_
     for index in (1, 2, 4, 5):
         assert overall[index] == pytest.approx(overall[0] + 20.0 * np.log10(abs(np.cos(np.deg2rad(angles[index])))), abs=0.05)
     assert overall[3] < overall[0] - 100.0
+
+    # Samples outside time_complete do not count
+    with np.load(tmp_path / "arc.npz") as data:
+        signals = dict(data)
+    times = signals["time_vector"]
+    signals["time_complete"] = np.tile([times[100], times[900]], (7, 1))
+    tables = []
+    for value in (None, 1.0e3):
+        if value is not None:
+            signals["p_acou"][:, :100] = signals["p_acou"][:, 901:] = value
+        np.savez(tmp_path / "arc.npz", **signals)
+        _, _, used, total = write_directivity_polar_table(ConfigLoader.load(tmp_path / "case.yml"), tmp_path / "arc.npz")
+        with np.load(tmp_path / "arc_polar.npz") as table:
+            tables.append(table["level_db"])
+    assert (used, total) == (801, times.size)
+    np.testing.assert_array_equal(tables[0], tables[1])

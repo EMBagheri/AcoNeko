@@ -12,6 +12,7 @@ import numpy as np
 
 from .spectral_toolkit import (
     REFERENCE_PRESSURE_PA,
+    complete_samples,
     octave_band_spectrum,
     overall_level,
     periodogram,
@@ -27,7 +28,7 @@ POLAR_TABLE_SCHEMA = "aconeko.directivity.polar_table.v1"
 POLAR_TABLE_WINDOW = "hann"
 HISTORY_LEVEL_CONVENTION = (
     "L = 10 log10 of band power over p_ref^2, from the one-sided PSD. The PSD "
-    "uses the whole mean-removed receiver pressure history and a Hann taper."
+    "uses the mean-removed receiver pressure inside time_complete and a Hann taper."
 )
 HEMISPHERE_RESOLUTION_NOTE = (
     "The half-sphere grid is equal-angle in latitude and longitude. The pole is sampled once."
@@ -517,20 +518,31 @@ def history_polar_table(
     )
 
 
-def write_directivity_polar_table(config, output_file) -> tuple[Path, Path]:
+def write_directivity_polar_table(config, output_file) -> tuple[Path, Path, int, int]:
+    """
+    Reads time_vector, p_acou and time_complete from the NPZ output file and writes its polar table.
+    Returns the paths of the table, the samples used per receiver and the samples in the file.
+    """
+
     settings = config.receiver.directivity
     output_file = Path(output_file)
     with np.load(output_file, allow_pickle=False) as signals:
         time = np.asarray(signals["time_vector"], dtype=np.float64)
         pressure = np.asarray(signals["p_acou"], dtype=np.float64)
+        time_complete = signals["time_complete"] if "time_complete" in signals.files else None
+    if time_complete is not None:
+        try:
+            pressure = complete_samples(time, pressure.T, time_complete).T
+        except ValueError as error:
+            raise ValueError(f"polar table of {output_file.name}: {error}") from error
     table = history_polar_table(
         build_directivity_preset(settings),
-        time,
+        time[: pressure.shape[1]],
         pressure,
         bands=settings.bands,
         reference_pressure_pa=settings.reference_pressure_pa,
     )
-    return write_polar_table(output_file, table, name=output_file.stem)
+    return (*write_polar_table(output_file, table, name=output_file.stem), pressure.shape[1], time.size)
 
 
 def polar_table_paths(output_file: str | Path) -> tuple[Path, Path]:

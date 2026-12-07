@@ -66,6 +66,24 @@ def test_the_joined_file_keeps_the_pressure_reference_the_parts_agree_on(tmp_pat
             concatenate_sources([tmp_path / "two.h5", tmp_path / other], tmp_path / "wrong.h5")
     assert not (tmp_path / "wrong.h5").exists()
 
+    part(tmp_path / "five.h5", [0.4], attrs={"pressure_reference": 101325})
+    concatenate_sources([tmp_path / "two.h5", tmp_path / "five.h5"], tmp_path / "integer.h5")
+    assert step_times(tmp_path / "integer.h5") == [0.1, 0.4]
+
+
+def test_the_command_reports_bad_input_in_one_line(tmp_path, capsys):
+    part(tmp_path / "one.h5", [0.0])
+    part(tmp_path / "two.h5", [0.1], shift=1.0)
+    config = tmp_path / "join.yml"
+    for sources in (["one.h5", "missing.h5"], ["one.h5", "two.h5"]):
+        config.write_text(yaml.safe_dump({"concatenate_source": {"source_files": sources, "output_file": "all.h5"}}))
+        assert main([str(config)]) == 1
+        error = capsys.readouterr().err
+        assert error.startswith("concatenate_sources: error: ") and error.count("\n") == 1
+    assert main([str(tmp_path / "absent.yml")]) == 1
+    assert capsys.readouterr().err.count("\n") == 1
+    assert not (tmp_path / "all.h5").exists()
+
 
 def test_existing_files_are_not_overwritten_by_accident(tmp_path):
     part(tmp_path / "one.h5", [0.0])

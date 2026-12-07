@@ -233,7 +233,11 @@ def _gll(count):
     legendre = np.polynomial.legendre
     coefficients = np.zeros(count)
     coefficients[-1] = 1.0
-    nodes = np.concatenate(([-1.0], np.sort(legendre.legroots(legendre.legder(coefficients))), [1.0]))
+    # Inner nodes from the symmetric Jacobi matrix
+    k = np.arange(1.0, count - 2)
+    off_diagonal = np.sqrt(k * (k + 2.0) / ((2.0 * k + 1.0) * (2.0 * k + 3.0)))
+    inner = np.linalg.eigvalsh(np.diag(off_diagonal, -1)) if count > 2 else []
+    nodes = np.concatenate(([-1.0], inner, [1.0]))
     return nodes, 2.0 / (count * (count - 1) * legendre.legval(nodes, coefficients) ** 2)
 
 

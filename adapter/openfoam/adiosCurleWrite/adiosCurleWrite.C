@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Eman Bagheri
 /*---------------------------------------------------------------------------*\
     aconeko OpenFOAM adapter, implementation of adiosCurleWrite
+
     Stream layout and usage in adiosCurleWrite.H
 \*---------------------------------------------------------------------------*/
 
@@ -13,6 +14,8 @@
 #include "Pstream.H"
 #include "globalIndex.H"
 #include "addToRunTimeSelectionTable.H"
+
+#include <cmath>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -101,7 +104,7 @@ void Foam::functionObjects::adiosCurleWrite::resolvePressureScale()
     Info<< type() << " " << name() << ": field " << fieldName_
         << (kinematic ? " is kinematic pressure" : " is physical pressure")
         << ", streaming p_physical = " << pressureScale_
-        << " * " << fieldName_ << nl;
+        << " * " << fieldName_ << " - " << pressureReference_ << nl;
 
     if (!kinematic && rhoRef_ != 1.0)
     {
@@ -351,10 +354,17 @@ void Foam::functionObjects::adiosCurleWrite::writeTimestep
 
     double meta[4] = {t, dt, double(tstep), double(writeStep)};
 
+    // The reference is subtracted from p only, p_dot is unchanged
+    std::vector<double> pStream(p_);
+    for (double& value : pStream)
+    {
+        value -= double(pressureReference_);
+    }
+
     engine_.BeginStep();
     if (nLocalFaces_ > 0)
     {
-        engine_.Put(varP_, p_.data(), adios2::Mode::Sync);
+        engine_.Put(varP_, pStream.data(), adios2::Mode::Sync);
         engine_.Put(varPDot_, pDot_.data(), adios2::Mode::Sync);
     }
     engine_.Put(varMeta_, meta, adios2::Mode::Sync);
@@ -407,6 +417,7 @@ Foam::functionObjects::adiosCurleWrite::adiosCurleWrite
     dataTransport_(),
     adiosParameters_(),
     rhoRef_(1.0),
+    pressureReference_(0.0),
     pressureIsKinematic_(-1),
     pressureScale_(1.0),
     nLocalFaces_(0),
@@ -466,6 +477,8 @@ bool Foam::functionObjects::adiosCurleWrite::read(const dictionary& dict)
     dataTransport_ = dict.getOrDefault<word>("dataTransport", word::null);
     adiosParameters_ = dict.subOrEmptyDict("adiosParameters");
     rhoRef_ = dict.getOrDefault<scalar>("rhoRef", 1.0);
+    pressureReference_ =
+        dict.getOrDefault<scalar>("pressureReference", 0.0);
 
     if (dict.found("pressureIsKinematic"))
     {
@@ -487,6 +500,13 @@ bool Foam::functionObjects::adiosCurleWrite::read(const dictionary& dict)
     {
         FatalIOErrorInFunction(dict)
             << "rhoRef must be positive, got " << rhoRef_
+            << exit(FatalIOError);
+    }
+
+    if (!std::isfinite(double(pressureReference_)))
+    {
+        FatalIOErrorInFunction(dict)
+            << "pressureReference must be finite, got " << pressureReference_
             << exit(FatalIOError);
     }
 

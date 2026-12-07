@@ -15,6 +15,7 @@ from ..spectral_toolkit import (
     WINDOW_NAMES,
     apply_a_weighting,
     band_levels,
+    complete_samples,
     overall_level,
     sound_pressure_level,
     welch,
@@ -100,6 +101,12 @@ def main(argv: list[str] | None = None) -> int:
     # Read the receiver signals
     try:
         times, values, _ = load_npz_signals(args.input)
+        with np.load(args.input, allow_pickle=False) as data:
+            time_complete = data["time_complete"] if "time_complete" in data.files else None
+        if time_complete is not None:
+            total = values.shape[0]
+            values = complete_samples(times, values, time_complete)
+            print(f"[aconeko] {values.shape[0]} complete samples of {total} used per receiver.", file=sys.stderr)
     except (KeyError, ValueError) as error:
         raise SystemExit(f"'{args.input}': {error}") from error
     # Welch PSD with the mean timestep of the signals

@@ -113,6 +113,23 @@ def test_the_report_reads_a_solver_output(tmp_path, capsys):
         spectral_report([str(tmp_path / "junk.npz")])
 
 
+def test_the_report_uses_only_the_samples_inside_time_complete(tmp_path, capsys):
+    times = np.arange(3000) / FS
+    signals = np.vstack([2.0 * np.sin(2.0 * np.pi * 256.0 * times), 0.2 * np.sin(2.0 * np.pi * 512.0 * times)])
+    ranges = np.array([[times[100], times[2499]], [times[300], times[2999]]])
+    for name, value in (("clean", None), ("junk", 1.0e3)):
+        if value is not None:
+            signals[0, :100] = signals[0, 2500:] = signals[1, :300] = value
+        np.savez(tmp_path / f"{name}.npz", time_vector=times, p_acou=signals, time_complete=ranges)
+        assert spectral_report([str(tmp_path / f"{name}.npz"), "--band-csv", str(tmp_path / f"{name}.csv")]) == 0
+    assert (tmp_path / "clean.csv").read_text() == (tmp_path / "junk.csv").read_text()
+    assert "2400 complete samples of 3000 used per receiver" in capsys.readouterr().err
+
+    np.savez(tmp_path / "empty.npz", time_vector=times, p_acou=signals, time_complete=np.array([np.nan, np.nan]))
+    with pytest.raises(SystemExit, match="receiver 0 has no sample inside its time_complete range"):
+        spectral_report([str(tmp_path / "empty.npz")])
+
+
 @pytest.mark.parametrize("window", GUI_WINDOW_NAMES)
 def test_the_gui_psd_is_the_averaged_tapered_periodogram(window):
     sample_rate = 8192.0
