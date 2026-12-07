@@ -20,6 +20,7 @@ OPERATION_REGISTRY = {
     "wav": "aconeko.scripts.convert_to_wav:main",
     "plot-spectrum": "aconeko.scripts.plot_spectrum:main",
     "plot-csv": "aconeko.scripts.plot_csv:main",
+    "interpolate": "aconeko.interpolation.cli:main",
 }
 
 

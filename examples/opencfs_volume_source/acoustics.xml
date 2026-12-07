@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<cfsSimulation xmlns="http://www.cfs++.org/simulation">
+  <fileFormats>
+    <input><hdf5 fileName="acoustic_sources.cfs"/></input>
+    <output><hdf5/></output>
+    <materialData file="mat.xml" format="xml"/>
+  </fileFormats>
+  <domain geometryType="3d">
+    <regionList>
+      <region name="source_support" material="air"/>
+      <region name="propagation_margin" material="air"/>
+      <region name="pml" material="air"/>
+    </regionList>
+  </domain>
+  <sequenceStep>
+    <analysis>
+      <transient>
+        <numSteps>15</numSteps>
+        <deltaT>0.0625</deltaT>
+      </transient>
+    </analysis>
+    <pdeList>
+      <acoustic>
+        <regionList>
+          <region name="source_support"/>
+          <region name="propagation_margin"/>
+          <region name="pml" dampingId="absorber"/>
+        </regionList>
+        <dampingList>
+          <pml id="absorber">
+            <type>inverseDist</type>
+            <dampFactor>1</dampFactor>
+          </pml>
+        </dampingList>
+        <bcsAndLoads>
+          <rhsValues name="source_support">
+            <grid>
+              <defaultGrid quantity="acouRhsLoad" dependtype="GENERAL" definedOn="node" snapToCFSTimeStep="true"/>
+            </grid>
+          </rhsValues>
+        </bcsAndLoads>
+        <storeResults>
+          <nodeResult type="acouPressure"><allRegions/></nodeResult>
+        </storeResults>
+      </acoustic>
+    </pdeList>
+    <linearSystems>
+      <system><solverList><directLU/></solverList></system>
+    </linearSystems>
+  </sequenceStep>
+</cfsSimulation>

@@ -38,6 +38,9 @@ dependencies = [
 adios2 = [
   "adios2",
 ]
+pysemtools = [
+  "extremeflow-pysemtools",
+]
 dev = [
   "pytest>=7",
   "build",
@@ -58,6 +61,7 @@ aconeko-stream-source = "aconeko.scripts.stream_source:main"
 aconeko-permeable-stream-source = "aconeko.scripts.permeable_stream_source:main"
 aconeko-stream-hdf5-dump = "aconeko.scripts.stream_hdf5_dump:main"
 aconeko-spectral-report = "aconeko.scripts.spectral_report:main"
+aconeko-interpolate = "aconeko.interpolation.cli:main"
 aconeko-volume-source = "aconeko.scripts.mock_volume_source:main"
 
 [tool.setuptools]

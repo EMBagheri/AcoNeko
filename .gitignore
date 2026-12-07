@@ -13,4 +13,8 @@ examples/**/*.wav
 examples/**/*.xdmf
 examples/**/*.csv
 examples/**/*.sst
+examples/**/*.bp
+examples/**/*.cfs
 examples/**/*.log
+examples/opencfs_volume_source/results_hdf5/
+examples/opencfs_volume_source/acoustics.info.xml

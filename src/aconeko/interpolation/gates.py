@@ -5,6 +5,7 @@ Conservation checks for the filtered and interpolated source fields.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 import numpy as np
 
@@ -102,6 +103,61 @@ class ScaledRoundoffGate:
         return diagnostic
 
 
+def filtered_element_integrals(
+    name: str,
+    terms: np.ndarray,
+    advertised: np.ndarray,
+    element_gid: np.ndarray,
+    *,
+    physical_floor: float,
+    units: str,
+) -> tuple[GateDiagnostic, ...]:
+    """
+    Checks the filtered element integrals against the filtered field summed over each element.
+
+    Parameters
+    ----------
+    terms : ndarray
+        w_jacobian times the filtered field, shape (nel, n_points) or (nel, n_points, 3).
+    advertised : ndarray
+        Filtered element integrals, shape (nel,) or (nel, 3).
+    """
+
+    actual = np.sum(terms, axis=1, dtype=np.float64)
+    diagnostics: list[GateDiagnostic] = []
+    for index in np.ndindex(advertised.shape):
+        element = index[0]
+        component = index[1] if len(index) > 1 else None
+        contribution = terms[element] if component is None else terms[element, :, component]
+        scale = max(
+            float(np.sum(np.abs(contribution), dtype=np.float64)),
+            abs(float(advertised[index])),
+            float(physical_floor),
+        )
+        residual = float(actual[index] - advertised[index])
+        tolerance = EPS_FACTOR * scale
+        diagnostic = GateDiagnostic(
+            "filtered-element-integral",
+            component,
+            int(element_gid[element]),
+            abs(residual),
+            abs(residual) / scale,
+            tolerance,
+            scale,
+            float(physical_floor),
+            units,
+            abs(residual) <= tolerance,
+        )
+        diagnostics.append(diagnostic)
+        if not diagnostic.passed:
+            raise InterpolationError(
+                "filtered-element-integral",
+                f"filtered {name} disagrees with its filtered element integral "
+                f"for element_gid={int(element_gid[element])} {diagnostic.log_line()}",
+            )
+    return tuple(diagnostics)
+
+
 def mapping_gate(
     corrected_moments: np.ndarray,
     native_moments: np.ndarray,
@@ -185,3 +241,78 @@ def zone_reconstruction_gate(
     if not diagnostic.passed:
         raise InterpolationError("zone-reconstruction", diagnostic.log_line())
     return diagnostic
+
+
+class CrightonGateSuite:
+    """
+    A class to check the Crighton zero sums (mass and momentum) of the Lighthill source and lighthill_h.
+    Each check keeps its own scale, globally and for each region it is given.
+    """
+
+    def __init__(
+        self,
+        *,
+        source_floor: float,
+        source_units: str,
+        h_floor: float,
+        h_units: str,
+    ):
+        self._source_floor = float(source_floor)
+        self._source_units = source_units
+        self._h_floor = float(h_floor)
+        self._h_units = h_units
+        self.source_gate = ScaledRoundoffGate(source_floor, source_units)
+        self.h_gates = tuple(ScaledRoundoffGate(h_floor, h_units) for _ in range(3))
+        self._region_source_gates: dict[int, ScaledRoundoffGate] = {}
+        self._region_h_gates: dict[int, tuple[ScaledRoundoffGate, ...]] = {}
+
+    def evaluate(
+        self,
+        source_contributions: np.ndarray,
+        h_contributions: np.ndarray,
+        *,
+        region_weights: np.ndarray | None,
+        region_ids: Sequence[int],
+        prefix: str,
+    ) -> tuple[GateDiagnostic, ...]:
+        source = np.ascontiguousarray(source_contributions, dtype=np.float64)
+        h = np.ascontiguousarray(h_contributions, dtype=np.float64)
+        if h.shape != (*source.shape, 3):
+            raise InterpolationError("crighton-shape", "h contributions must append three components to source shape")
+        diagnostics = [self.source_gate.evaluate_zero(source, gate=f"{prefix}-crighton-mass")]
+        for component in range(3):
+            diagnostics.append(
+                self.h_gates[component].evaluate_zero(
+                    h[..., component], gate=f"{prefix}-crighton-momentum", component=component
+                )
+            )
+        # Zero sums of each region
+        if region_weights is None:
+            return tuple(diagnostics)
+        regions = np.asarray(region_weights, dtype=np.float64)
+        ids = np.asarray(region_ids, dtype=np.int64)
+        if regions.shape[1:] != source.shape or ids.shape != (regions.shape[0],):
+            raise InterpolationError("crighton-region", "region weights/IDs do not match contribution shape")
+        for region in range(regions.shape[0]):
+            region_id = int(ids[region])
+            source_gate = self._region_source_gates.setdefault(
+                region_id, ScaledRoundoffGate(self._source_floor, self._source_units)
+            )
+            h_gates = self._region_h_gates.setdefault(
+                region_id,
+                tuple(ScaledRoundoffGate(self._h_floor, self._h_units) for _ in range(3)),
+            )
+            diagnostics.append(
+                source_gate.evaluate_zero(
+                    source * regions[region], gate=f"{prefix}-crighton-region-mass",
+                    region_id=region_id,
+                )
+            )
+            for component in range(3):
+                diagnostics.append(
+                    h_gates[component].evaluate_zero(
+                        h[..., component] * regions[region], gate=f"{prefix}-crighton-region-momentum",
+                        component=component, region_id=region_id,
+                    )
+                )
+        return tuple(diagnostics)

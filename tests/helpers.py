@@ -145,6 +145,15 @@ def require_adios2():
         pytest.skip("needs the optional ADIOS2 Python bindings")
 
 
+def require_pysemtools():
+    """
+    Skips the test if pySEMTools is not installed.
+    """
+
+    if not _importable("pysemtools.interpolation.probes"):
+        pytest.skip("needs pySEMTools for spectral element sources")
+
+
 def run_pair(consumer, producer, cwd, timeout=180, stop_producer=False):
     """
     Runs a stream reader and a stream writer in one folder and returns their logs.

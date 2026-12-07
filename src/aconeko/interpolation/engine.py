@@ -1,0 +1,583 @@
+"""
+Interpolates the CFD volume sources onto the acoustic mesh, one acoustic step at a time.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from typing import Iterable, Iterator
+
+import numpy as np
+
+from .contract import (
+    LIGHTHILL,
+    ONE_POINT,
+    VolumeDynamicRecord,
+    VolumeEndRecord,
+    VolumeSourceAttributes,
+    VolumeSourceValidator,
+    VolumeStaticData,
+)
+from .errors import InterpolationError, RetryableQuadratureError
+from .gates import (
+    CrightonGateSuite,
+    GateDiagnostic,
+    filtered_element_integrals,
+    mapping_gate,
+    zone_reconstruction_gate,
+)
+from .mesh import AcousticMesh, AcousticQuadrature, build_acoustic_quadrature, donor_to_cell_ownership
+from .projection import (
+    GalerkinResult,
+    ProjectionConfig,
+    ProjectionResult,
+    assemble_galerkin_load,
+    canonical_native_moments,
+    conservative_correction,
+)
+from .resampling import (
+    FirDesign,
+    TemporalPassthrough,
+    TemporalResampler,
+    design_fir,
+    resolve_passband_hz,
+)
+from .sampling import OnePointSampler, SpectralSampler
+from .windows import independently_damped_region_mask, native_window_data, target_window_data
+
+
+H_INTEGRAL_UNITS = "Pa*m^2"
+GRADIENT_FIELDS = (
+    "lighthill_h_x_gradient",
+    "lighthill_h_y_gradient",
+    "lighthill_h_z_gradient",
+)
+
+
+@dataclass(frozen=True)
+class ResamplingConfig:
+    """
+    Settings of the time resampling.
+    """
+
+    acoustic_dt_s: float
+    highest_frequency_of_interest_hz: float | None
+    acoustic_mesh_band_hz: float | None
+    producer_resolved_band_hz: float | None
+    transition_hz: float
+    attenuation_db: float
+    max_rational_denominator: int
+
+
+@dataclass(frozen=True)
+class InterpolationConfig:
+    quadrature_orders: tuple[int, ...]
+    projection: ProjectionConfig
+    source_integral_floor: float
+    h_integral_floor: float
+    resampling: ResamplingConfig | None
+    fade_in_s: float
+
+    def __post_init__(self) -> None:
+        orders = tuple(int(value) for value in self.quadrature_orders)
+        if not orders or any(value < 1 for value in orders) or any(b <= a for a, b in zip(orders, orders[1:])):
+            raise InterpolationError("config", "quadrature_orders must be strictly increasing positive integers")
+        floors = np.asarray((self.source_integral_floor, self.h_integral_floor), dtype=np.float64)
+        if not np.all(np.isfinite(floors)) or np.any(floors <= 0.0):
+            raise InterpolationError("config", "conservation checks require positive physical floors")
+        if not np.isfinite(self.fade_in_s) or self.fade_in_s < 0.0:
+            raise InterpolationError("config", "fade_in_s must be finite and nonnegative")
+        object.__setattr__(self, "quadrature_orders", orders)
+
+
+@dataclass(frozen=True)
+class InterpolatedStep:
+    time: float
+    nodal_load: np.ndarray
+    h_load: np.ndarray | None
+    quadrature_order: int
+    native_sum: float
+
+
+@dataclass(frozen=True)
+class _TargetResource:
+    order: int
+    quadrature: AcousticQuadrature
+    zone_weights: np.ndarray
+    independently_damped_regions: np.ndarray
+    sampler: SpectralSampler | OnePointSampler
+
+
+@dataclass(frozen=True)
+class _FilteredRecord:
+    source: np.ndarray
+    element_integral_source: np.ndarray
+    lighthill_h: np.ndarray | None
+    element_integral_h: np.ndarray | None
+    source_gradient: np.ndarray | None
+    h_gradients: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+
+
+class Interpolator:
+    """
+    A class to turn the source steps into nodal loads on the acoustic mesh.
+    The source fields of each acoustic step are first filtered in time.
+    Native moments of the CFD points are summed per acoustic cell and region.
+    The source samples at the Gauss points are corrected to these moments and assembled into the nodal load.
+    """
+
+    def __init__(
+        self,
+        attributes: VolumeSourceAttributes,
+        static: VolumeStaticData,
+        mesh: AcousticMesh,
+        config: InterpolationConfig,
+    ):
+        self.mesh = mesh
+        self.config = config
+        self.validator = VolumeSourceValidator(
+            lighthill_source_integral_floor=config.source_integral_floor,
+            lighthill_h_integral_floor=config.h_integral_floor,
+        )
+        self.setup = self.validator.validate_setup(attributes, static)
+        self.source_units = f"{attributes.source_units}*m^3"
+        self.fir: FirDesign | None = None
+        if config.resampling is None:
+            self.acoustic_dt = float(attributes.source_dt)
+            self.resampler: TemporalResampler | TemporalPassthrough = TemporalPassthrough(
+                attributes.source_dt,
+                attributes.expected_dynamic_steps,
+                attributes.time_origin,
+                fade_in_duration=config.fade_in_s,
+            )
+        else:
+            settings = config.resampling
+            passband = resolve_passband_hz(
+                source_dt=attributes.source_dt,
+                acoustic_dt=settings.acoustic_dt_s,
+                highest_frequency_of_interest_hz=settings.highest_frequency_of_interest_hz,
+                acoustic_mesh_band_hz=settings.acoustic_mesh_band_hz,
+                producer_resolved_band_hz=settings.producer_resolved_band_hz,
+            )
+            if passband is None:
+                raise InterpolationError(
+                    "resampling",
+                    "resampling needs at least one band when the acoustic time step does not decimate",
+                )
+            self.acoustic_dt = float(settings.acoustic_dt_s)
+            self.fir = design_fir(
+                source_dt=attributes.source_dt,
+                acoustic_dt=self.acoustic_dt,
+                passband_hz=passband,
+                transition_hz=settings.transition_hz,
+                attenuation_db=settings.attenuation_db,
+                fixed_dt_tolerance=attributes.fixed_dt_tolerance,
+                max_denominator=settings.max_rational_denominator,
+            )
+            self.resampler = TemporalResampler(
+                self.fir,
+                attributes.expected_dynamic_steps,
+                attributes.time_origin,
+                fade_in_duration=config.fade_in_s,
+            )
+        # Find the owner cells of each CFD point
+        donor_points = np.column_stack((static.x.reshape(-1), static.y.reshape(-1), static.z.reshape(-1)))
+        self.donor_owners = donor_to_cell_ownership(
+            mesh, donor_points, static.point_gid.reshape(-1)
+        )
+        _, self.native_zone_weights, native_region_values = native_window_data(static)
+        self.native_independently_damped_regions = independently_damped_region_mask(
+            native_region_values
+        )
+        # Mark the elements of each source region
+        self.source_region_membership = np.zeros(
+            (len(static.region_id), attributes.nel_global), dtype=bool
+        )
+        source_index = {int(gid): index for index, gid in enumerate(static.element_gid)}
+        for region in range(len(static.region_id)):
+            start = int(static.region_element_offsets[region])
+            stop = int(static.region_element_offsets[region + 1])
+            indices = [source_index[int(gid)] for gid in static.region_element_gid[start:stop]]
+            self.source_region_membership[region, indices] = True
+        self.resources = tuple(self._build_resource(order) for order in config.quadrature_orders)
+        self.source_cells = np.zeros(mesh.n_cells, dtype=bool)
+        for resource in self.resources:
+            self.source_cells[resource.quadrature.cell_ids[resource.sampler.active_mask]] = True
+        self._selected_index = 0
+        self.crighton = (
+            CrightonGateSuite(
+                source_floor=config.source_integral_floor,
+                source_units=self.source_units,
+                h_floor=config.h_integral_floor,
+                h_units=H_INTEGRAL_UNITS,
+            )
+            if attributes.source_kind == LIGHTHILL
+            else None
+        )
+        self._source_mapping_scales: np.ndarray | None = None
+        self._h_mapping_scales: np.ndarray | None = None
+        self.maximum_normalized_residual: dict[str, float] = {}
+        self.maximum_correction_ratio = 0.0
+
+    @property
+    def output_count(self) -> int:
+        return int(self.resampler.schedule.output_count)
+
+    @property
+    def first_output_time(self) -> float:
+        return float(self.resampler.schedule.first_output_time)
+
+    @property
+    def selected_quadrature_order(self) -> int:
+        return int(self.resources[self._selected_index].order)
+
+    def _build_resource(self, order: int) -> _TargetResource:
+        """
+        Quadrature and zone weights of one quadrature order.
+        """
+        quadrature = build_acoustic_quadrature(self.mesh, order)
+        static = self.setup.static
+        combined, zones, region_values = target_window_data(static, quadrature.points)
+        active = region_values > 0.0
+        overlapping = np.any(active & (np.sum(active, axis=0) > 1)[None, :], axis=1)
+        independent = np.ascontiguousarray(np.any(active, axis=1) & ~overlapping, dtype=bool)
+        if self.setup.attributes.resolved_element_type == ONE_POINT:
+            sampler: SpectralSampler | OnePointSampler = OnePointSampler(
+                quadrature.points,
+                static.x,
+                static.y,
+                static.z,
+                static.element_gid,
+                source_region_membership=self.source_region_membership,
+                target_region_mask=active,
+                active_mask=combined > 0.0,
+            )
+        else:
+            sampler = SpectralSampler(
+                quadrature.points,
+                static.x,
+                static.y,
+                static.z,
+                static.element_gid,
+                active_mask=combined > 0.0,
+            )
+        return _TargetResource(order, quadrature, zones, independent, sampler)
+
+    def _record(self, diagnostics: Iterable[GateDiagnostic]) -> None:
+        for item in diagnostics:
+            previous = self.maximum_normalized_residual.get(item.gate, 0.0)
+            self.maximum_normalized_residual[item.gate] = max(previous, float(item.normalized_residual))
+
+    def _native_moments(self, values: np.ndarray) -> np.ndarray:
+        static = self.setup.static
+        return canonical_native_moments(
+            self.donor_owners,
+            static.point_gid.reshape(-1),
+            static.w_jacobian.reshape(-1),
+            values.reshape(-1, *values.shape[4:]),
+            self.native_zone_weights.reshape(len(static.region_id), -1),
+            self.mesh.n_cells,
+        )
+
+    def _project(
+        self,
+        resource: _TargetResource,
+        record: _FilteredRecord,
+        source_native: np.ndarray,
+        h_native: np.ndarray | None,
+        time_value: float,
+    ) -> tuple[np.ndarray, ProjectionResult, GalerkinResult, ProjectionResult | None, GalerkinResult | None]:
+        fields = [record.source]
+        if record.lighthill_h is not None:
+            fields.extend(record.lighthill_h[..., component] for component in range(3))
+        if isinstance(resource.sampler, OnePointSampler):
+            gradients = None
+            if record.source_gradient is not None:
+                gradients = [record.source_gradient]
+                if record.lighthill_h is not None:
+                    if record.h_gradients is None:
+                        raise InterpolationError(
+                            "sampling-gradients",
+                            "Lighthill one_point reconstruction requires all h gradients",
+                        )
+                    gradients.extend(record.h_gradients)
+            sampled = resource.sampler.sample(fields, gradients=gradients)
+        else:
+            sampled = resource.sampler.sample(fields, time=time_value)
+        static = self.setup.static
+        source_projection = conservative_correction(
+            sampled[:, 0],
+            resource.quadrature,
+            resource.zone_weights,
+            source_native,
+            static.region_id,
+            config=self.config.projection,
+        )
+        source_galerkin = assemble_galerkin_load(
+            self.mesh,
+            resource.quadrature,
+            source_projection.corrected,
+            resource.zone_weights,
+            source_native,
+            moment_floor=self.config.projection.moment_floor,
+        )
+        h_projection = h_galerkin = None
+        if record.lighthill_h is not None and h_native is not None:
+            h_projection = conservative_correction(
+                sampled[:, 1:4],
+                resource.quadrature,
+                resource.zone_weights,
+                h_native,
+                static.region_id,
+                config=self.config.projection,
+            )
+            h_galerkin = assemble_galerkin_load(
+                self.mesh,
+                resource.quadrature,
+                h_projection.corrected,
+                resource.zone_weights,
+                h_native,
+                moment_floor=self.config.projection.moment_floor,
+            )
+        return sampled, source_projection, source_galerkin, h_projection, h_galerkin
+
+    @staticmethod
+    def _freeze_scales(previous: np.ndarray | None, current: np.ndarray) -> np.ndarray:
+        """
+        Keeps the first nonzero scale of each entry.
+        """
+        values = np.ascontiguousarray(current, dtype=np.float64)
+        if previous is None:
+            return values.copy()
+        fixed = np.asarray(previous, dtype=np.float64).copy()
+        unset = fixed == 0.0
+        fixed[unset & (values > 0.0)] = values[unset & (values > 0.0)]
+        return fixed
+
+    def _check_filtered_integrals(self, record: _FilteredRecord) -> None:
+        static = self.setup.static
+        weights = static.w_jacobian
+        nel = weights.shape[0]
+        self._record(
+            filtered_element_integrals(
+                "source",
+                (weights * record.source).reshape(nel, -1),
+                record.element_integral_source,
+                static.element_gid,
+                physical_floor=self.config.source_integral_floor,
+                units=self.source_units,
+            )
+        )
+        if record.lighthill_h is not None and record.element_integral_h is not None:
+            self._record(
+                filtered_element_integrals(
+                    "lighthill_h",
+                    (weights[..., None] * record.lighthill_h).reshape(nel, -1, 3),
+                    record.element_integral_h,
+                    static.element_gid,
+                    physical_floor=self.config.h_integral_floor,
+                    units=H_INTEGRAL_UNITS,
+                )
+            )
+
+    def _interpolate(self, record: _FilteredRecord, time_value: float) -> InterpolatedStep:
+        """
+        Interpolates one filtered source step onto the acoustic mesh.
+        """
+        self._check_filtered_integrals(record)
+        source_native = self._native_moments(record.source)
+        h_native = None if record.lighthill_h is None else self._native_moments(record.lighthill_h)
+
+        result = None
+        last_retry: RetryableQuadratureError | None = None
+        # Higher quadrature order on a failed projection
+        for index in range(self._selected_index, len(self.resources)):
+            try:
+                result = self._project(
+                    self.resources[index], record, source_native, h_native, time_value
+                )
+            except RetryableQuadratureError as exc:
+                last_retry = exc
+                continue
+            self._selected_index = index
+            break
+        if result is None:
+            raise InterpolationError(
+                "quadrature-retry-exhausted",
+                f"orders={self.config.quadrature_orders} final={last_retry}",
+            )
+        selected = self.resources[self._selected_index]
+        _, source_projection, source_galerkin, h_projection, h_galerkin = result
+        static = self.setup.static
+        self.maximum_correction_ratio = max(
+            self.maximum_correction_ratio, source_projection.maximum_correction_ratio
+        )
+
+        # Moment check of each cell and region
+        source_scales = source_projection.moment_scales
+        self._source_mapping_scales = self._freeze_scales(self._source_mapping_scales, source_scales)
+        self._record(
+            mapping_gate(
+                source_projection.corrected_moments,
+                source_projection.native_moments,
+                static.region_id,
+                physical_floor=self.config.source_integral_floor,
+                units=self.source_units,
+                contribution_scales=source_scales,
+                characteristic_scales=self._source_mapping_scales,
+            )
+        )
+        if h_projection is not None:
+            self.maximum_correction_ratio = max(
+                self.maximum_correction_ratio, h_projection.maximum_correction_ratio
+            )
+            h_scales = h_projection.moment_scales
+            self._h_mapping_scales = self._freeze_scales(self._h_mapping_scales, h_scales)
+            self._record(
+                mapping_gate(
+                    h_projection.corrected_moments,
+                    h_projection.native_moments,
+                    static.region_id,
+                    physical_floor=self.config.h_integral_floor,
+                    units=H_INTEGRAL_UNITS,
+                    contribution_scales=h_scales,
+                    characteristic_scales=self._h_mapping_scales,
+                )
+            )
+        self._record(
+            (
+                zone_reconstruction_gate(
+                    source_galerkin.zone_global_loads,
+                    source_galerkin.global_load,
+                    physical_floor=self.config.source_integral_floor,
+                    units=self.source_units,
+                ),
+            )
+        )
+        if self.crighton is not None and record.lighthill_h is not None:
+            assert h_galerkin is not None and h_projection is not None
+            self._record(
+                (
+                    zone_reconstruction_gate(
+                        h_galerkin.zone_global_loads,
+                        h_galerkin.global_load,
+                        physical_floor=self.config.h_integral_floor,
+                        units=H_INTEGRAL_UNITS,
+                    ),
+                )
+            )
+            # Regions without overlap at the CFD and the Gauss points
+            independently_damped = (
+                self.native_independently_damped_regions & selected.independently_damped_regions
+            )
+            independent_ids = static.region_id[independently_damped]
+            any_independent = bool(np.any(independently_damped))
+            self._record(
+                self.crighton.evaluate(
+                    static.w_jacobian * record.source,
+                    static.w_jacobian[..., None] * record.lighthill_h,
+                    region_weights=(
+                        self.native_zone_weights[independently_damped] if any_independent else None
+                    ),
+                    region_ids=independent_ids,
+                    prefix="native",
+                )
+            )
+            weights = selected.quadrature.weights
+            self._record(
+                self.crighton.evaluate(
+                    weights * np.asarray(source_projection.corrected),
+                    weights[:, None] * np.asarray(h_projection.corrected),
+                    region_weights=(
+                        selected.zone_weights[independently_damped] if any_independent else None
+                    ),
+                    region_ids=independent_ids,
+                    prefix="mapped",
+                )
+            )
+        return InterpolatedStep(
+            time_value,
+            np.asarray(source_galerkin.global_load),
+            None if h_galerkin is None else np.asarray(h_galerkin.global_load),
+            selected.order,
+            float(np.sum(source_native)),
+        )
+
+    def _filter(
+        self,
+        delay: tuple[VolumeDynamicRecord, ...],
+        *,
+        window_start: int,
+        output_position: int,
+    ) -> _FilteredRecord:
+        """
+        Filters every source field of the delay line for one acoustic step.
+        """
+        def filtered(name: str) -> np.ndarray:
+            window = np.stack([getattr(item, name) for item in delay], axis=0)
+            return self.resampler.filter_window(
+                window, window_start=window_start, output_position=output_position
+            )
+
+        lighthill = self.setup.attributes.source_kind == LIGHTHILL
+        gradients = delay[0].source_gradient is not None
+        return _FilteredRecord(
+            source=filtered("source"),
+            element_integral_source=filtered("element_integral_source"),
+            lighthill_h=filtered("lighthill_h") if lighthill else None,
+            element_integral_h=filtered("element_integral_h") if lighthill else None,
+            source_gradient=filtered("source_gradient") if gradients else None,
+            h_gradients=(
+                tuple(filtered(name) for name in GRADIENT_FIELDS)
+                if gradients and lighthill
+                else None
+            ),
+        )
+
+    def run(
+        self, records: Iterable[VolumeDynamicRecord | VolumeEndRecord]
+    ) -> Iterator[InterpolatedStep]:
+        """
+        Yields the nodal load of each acoustic step once the dynamic steps of its FIR support are read.
+        Only the source steps of one FIR support are kept in memory.
+        """
+
+        delay_length = self.resampler.delay_length
+        delay: deque[VolumeDynamicRecord] = deque()
+        position = 0
+        end_seen = False
+        for item in records:
+            if isinstance(item, VolumeEndRecord):
+                self.validator.validate_end(item.header, item.present_variables)
+                end_seen = True
+                continue
+            if end_seen:
+                raise InterpolationError("record-after-end", "a dynamic record follows the END record")
+            self.validator.validate_dynamic(item)
+            current = int(item.header.sequence_index)
+            if len(delay) == delay_length:
+                delay.popleft()
+            delay.append(item)
+            # Interpolate every output whose FIR support is read
+            while (
+                position < self.output_count
+                and self.resampler.ready_input_index(position) <= current
+            ):
+                if len(delay) != delay_length:
+                    raise InterpolationError(
+                        "fir-support", "an acoustic output became ready before the delay line was full"
+                    )
+                filtered = self._filter(
+                    tuple(delay), window_start=current - delay_length + 1, output_position=position
+                )
+                output_time = float(self.resampler.schedule.output_times[position])
+                yield self._interpolate(filtered, output_time)
+                position += 1
+        self.validator.finish()
+        if not end_seen:
+            raise InterpolationError("missing-end", "the records end without the END record")
+        if position != self.output_count:
+            raise InterpolationError(
+                "fir-support", f"produced {position} acoustic steps, expected {self.output_count}"
+            )

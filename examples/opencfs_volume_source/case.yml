@@ -1,0 +1,24 @@
+source: source.bp
+output: acoustic_sources.cfs
+
+acoustic_mesh:
+  structured:
+    source_min_m: [-5.0, -1.0, -1.0]
+    source_max_m: [5.0, 1.0, 1.0]
+    margins_m: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    pml_thickness_m: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    core_spacing_m: [1.0, 1.0, 1.0]
+    highest_frequency_hz: 10.0
+    minimum_sound_speed_m_s: 343.0
+    points_per_wavelength: 10.0
+    grading_cap: 1.25
+
+interpolation:
+  quadrature_orders: [2, 4]
+  correction_quality_limit: 100.0
+
+resampling:
+  acoustic_dt_s: 0.0625
+  highest_frequency_of_interest_hz: 2.0
+  transition_hz: 4.0
+  attenuation_db: 40.0
