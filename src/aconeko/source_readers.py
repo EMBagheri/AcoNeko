@@ -250,6 +250,15 @@ class SourceReader(ABC):
         """
         raise NotImplementedError
 
+    def configure_observer_time_window(self, global_bounds):
+        pass
+
+    def output_step_handles(self):
+        return None
+
+    def time_complete(self):
+        return None
+
     def _apply_source_region(self, points: Array):
         region = self.config.source_region
         min_corner = np.asarray(region.min_corner, dtype=float)

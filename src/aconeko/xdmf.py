@@ -11,8 +11,6 @@ import sys
 from typing import Mapping
 from uuid import uuid4
 
-import h5py
-
 
 TimeMap = Mapping[int, float]
 
@@ -30,199 +28,55 @@ class XdmfInputOutputCollisionError(XdmfOutputCollisionError):
 
 
 def write_mic_array_xdmf(
-    hdf5_file_path: str | Path,
-    xdmf_file_path: str | Path | None = None,
+    hdf5_file_path: Path,
+    xdmf_file_path: Path,
     *,
-    n_points: int | None = None,
+    n_points: int,
     topology_shape: tuple[int, ...] | None = None,
-    timesteps: TimeMap | None = None,
-    point_precision: int | None = None,
-    topology_precision: int | None = None,
-    attribute_precision: int | None = None,
-    hdf5_reference_name: str | None = None,
-    overwrite: bool = False,
+    timesteps: TimeMap,
+    attribute_precision: int,
+    hdf5_reference_name: str,
 ):
     """
     Writes the XDMF file of the receiver pressure in an HDF5 file.
 
     Parameters
     ----------
-    hdf5_file_path : str or Path
+    hdf5_file_path : Path
         HDF5 file with static/points and the groups timestep_N.
-    xdmf_file_path : str or Path, optional
-        XDMF file (default is the HDF5 path with the suffix .xdmf).
-    n_points : int, optional
+    xdmf_file_path : Path
+        XDMF file.
+    n_points : int
         Number of receivers.
     topology_shape : tuple of int, optional
         Shape of static/topology.
-    timesteps : dict, optional
+    timesteps : dict
         Time of each timestep number N.
-    point_precision, topology_precision, attribute_precision : int, optional
-        Bytes per value of the points, the topology and p_acou.
-    hdf5_reference_name : str, optional
-        Name of the HDF5 file in the XDMF (default is its path relative to the XDMF file).
-    overwrite : bool
-        Replace an existing XDMF file (default is False).
-
-    Returns
-    -------
-    Path
-        Path of the XDMF file.
+    attribute_precision : int
+        Bytes per value of p_acou.
+    hdf5_reference_name : str
+        Name of the HDF5 file in the XDMF.
     """
 
-    hdf5_path = Path(hdf5_file_path)
-    if xdmf_file_path is None:
-        xdmf_path = hdf5_path.with_suffix(".xdmf")
-    else:
-        xdmf_path = Path(xdmf_file_path)
-
-    _validate_xdmf_paths(hdf5_path, xdmf_path, overwrite=overwrite)
-    metadata = _mic_metadata(
-        hdf5_path,
-        n_points=n_points,
-        topology_shape=topology_shape,
-        timesteps=timesteps,
-        point_precision=point_precision,
-        topology_precision=topology_precision,
-        attribute_precision=attribute_precision,
-    )
-    hdf_name = (
-        _relative_hdf5_reference(hdf5_path, xdmf_path)
-        if hdf5_reference_name is None
-        else str(hdf5_reference_name)
-    )
-
-    with _atomic_xdmf_text(hdf5_path, xdmf_path, overwrite=overwrite) as xdmf:
+    with _atomic_xdmf_text(hdf5_file_path, xdmf_file_path, overwrite=True) as xdmf:
         _write_header(xdmf)
 
         # One uniform grid per timestep with points, topology and p_acou
-        for step, time_value, precision in metadata["timesteps"]:
-            group_name = f"timestep_{step}"
+        for step, time_value in sorted(timesteps.items()):
             xdmf.write(f'      <Grid Name="Timestep_{step}" GridType="Uniform">\n')
             xdmf.write(f'        <Time Value="{time_value:.16e}"/>\n')
-            _write_geometry(
-                xdmf,
-                hdf_name,
-                metadata["n_points"],
-                precision=metadata["point_precision"],
+            # Points in float32 and topology in int64
+            _write_geometry(xdmf, hdf5_reference_name, n_points, precision=4)
+            _write_topology(xdmf, hdf5_reference_name, topology_shape, n_points=n_points, precision=8)
+            xdmf.write('        <Attribute Name="p_acou" AttributeType="Scalar" Center="Node">\n')
+            xdmf.write(
+                f'          <DataItem Dimensions="{n_points}" DataType="Float" '
+                f'Format="HDF" Precision="{attribute_precision}">{hdf5_reference_name}:/timestep_{step}/p_acou</DataItem>\n'
             )
-            _write_topology(
-                xdmf,
-                hdf_name,
-                metadata["topology_shape"],
-                n_points=metadata["n_points"],
-                precision=metadata["topology_precision"],
-            )
-            _write_scalar_attribute(
-                xdmf,
-                hdf_name,
-                name="p_acou",
-                path=f"/{group_name}/p_acou",
-                n_points=metadata["n_points"],
-                precision=precision,
-            )
+            xdmf.write('        </Attribute>\n')
             xdmf.write('      </Grid>\n')
 
         _write_footer(xdmf)
-
-    return xdmf_path
-
-
-def _mic_metadata(
-    hdf5_path: Path,
-    *,
-    n_points: int | None,
-    topology_shape: tuple[int, ...] | None,
-    timesteps: TimeMap | None,
-    point_precision: int | None,
-    topology_precision: int | None,
-    attribute_precision: int | None,
-):
-    """
-    Collects the sizes, times and precisions of the XDMF and reads what is not given from the HDF5 file.
-    """
-    if (
-        n_points is not None
-        and timesteps is not None
-        and point_precision is not None
-        and topology_precision is not None
-        and attribute_precision is not None
-    ):
-        sorted_steps = sorted(
-            (int(step), float(time), int(attribute_precision))
-            for step, time in timesteps.items()
-        )
-        return {
-            "n_points": int(n_points),
-            "topology_shape": (
-                None if topology_shape is None else tuple(topology_shape)
-            ),
-            "timesteps": sorted_steps,
-            "point_precision": int(point_precision),
-            "topology_precision": int(topology_precision),
-        }
-
-    with h5py.File(hdf5_path, "r") as h5:
-        if "static/points" not in h5:
-            raise KeyError(f"{hdf5_path} is missing /static/points.")
-        points = h5["static/points"]
-        n_points_out = int(points.shape[0]) if n_points is None else int(n_points)
-        point_precision_out = (
-            _dataset_precision(points)
-            if point_precision is None
-            else int(point_precision)
-        )
-        if topology_shape is None:
-            if "static/topology" in h5:
-                topology_shape_out = tuple(h5["static/topology"].shape)
-            else:
-                topology_shape_out = None
-        else:
-            topology_shape_out = tuple(topology_shape)
-        topology_precision_out = (
-            _dataset_precision(h5["static/topology"])
-            if topology_precision is None and "static/topology" in h5
-            else 8 if topology_precision is None else int(topology_precision)
-        )
-
-        # Find the timesteps in the timestep_N groups that hold p_acou
-        if timesteps is None:
-            sorted_steps = []
-            for key in h5:
-                if key.startswith("timestep_") and "p_acou" in h5[key]:
-                    step = int(key.split("_", 1)[1])
-                    dataset = h5[key]["p_acou"]
-                    precision = (
-                        _dataset_precision(dataset)
-                        if attribute_precision is None
-                        else int(attribute_precision)
-                    )
-                    sorted_steps.append(
-                        (step, float(h5[key].attrs.get("time", step)), precision)
-                    )
-            sorted_steps.sort(key=lambda item: item[0])
-        else:
-            if attribute_precision is None:
-                sorted_steps = []
-                for step, time in timesteps.items():
-                    dataset = h5[f"timestep_{int(step)}/p_acou"]
-                    sorted_steps.append(
-                        (int(step), float(time), _dataset_precision(dataset))
-                    )
-                sorted_steps.sort(key=lambda item: item[0])
-            else:
-                sorted_steps = sorted(
-                    (int(step), float(time), int(attribute_precision))
-                    for step, time in timesteps.items()
-                )
-
-    return {
-        "n_points": n_points_out,
-        "topology_shape": topology_shape_out,
-        "timesteps": sorted_steps,
-        "point_precision": point_precision_out,
-        "topology_precision": topology_precision_out,
-    }
 
 
 def _write_header(xdmf):
@@ -254,13 +108,11 @@ def _write_topology(
     hdf_name: str,
     topology_shape: tuple[int, ...] | None,
     *,
-    n_points: int | None = None,
-    precision: int = 8,
+    n_points: int,
+    precision: int,
 ):
     # Write receivers without topology as a Polyvertex
     if topology_shape is None:
-        if n_points is None:
-            raise ValueError("n_points is required when topology is absent.")
         xdmf.write(f'        <Topology TopologyType="Polyvertex" NumberOfElements="{n_points}"/>\n')
         return
 
@@ -285,29 +137,6 @@ def _write_topology(
     xdmf.write('        </Topology>\n')
 
 
-def _write_scalar_attribute(xdmf, hdf_name: str, *, name: str, path: str, n_points: int, precision: int):
-    _write_attribute(xdmf, hdf_name, name=name, path=path, shape=(n_points,), precision=precision)
-
-
-def _write_attribute(
-    xdmf,
-    hdf_name: str,
-    *,
-    name: str,
-    path: str,
-    shape: tuple[int, ...],
-    precision: int,
-):
-    attr_type = "Vector" if len(shape) == 2 and shape[1] == 3 else "Scalar"
-    dims = " ".join(str(value) for value in shape)
-    xdmf.write(f'        <Attribute Name="{name}" AttributeType="{attr_type}" Center="Node">\n')
-    xdmf.write(
-        f'          <DataItem Dimensions="{dims}" DataType="Float" '
-        f'Format="HDF" Precision="{precision}">{hdf_name}:{path}</DataItem>\n'
-    )
-    xdmf.write('        </Attribute>\n')
-
-
 def _topology_type_from_nodes(n_node: int):
     if n_node == 1:
         return "Polyvertex"
@@ -322,10 +151,6 @@ def _topology_type_from_nodes(n_node: int):
     raise ValueError(
         f"Unsupported fixed-width XDMF topology with {n_node} nodes per element."
     )
-
-
-def _dataset_precision(dataset: h5py.Dataset):
-    return int(dataset.dtype.itemsize)
 
 
 def _relative_hdf5_reference(hdf5_path: Path, xdmf_path: Path):

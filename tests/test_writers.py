@@ -2,11 +2,16 @@
 Checks the NPZ and HDF5 output files, parallel HDF5 and the output of reruns and failed runs.
 """
 
+from dataclasses import replace
+
 import h5py
 import numpy as np
 import pytest
 
+from aconeko.config import ConfigLoader
+from aconeko.mpi_utils import MpiContext
 from aconeko.source_readers import Hdf5BatchSourceReader
+from aconeko.writers import Hdf5MicArrayWriter, NpzSignalWriter, ParallelHdf5MicArrayWriter
 from helpers import load_signals, mpiexec, python_module, run_command, run_solver, solver_config, write_config, write_source
 
 N_STEPS = 40
@@ -118,6 +123,18 @@ def test_reruns_replace_npz_and_archive_hdf5_and_a_failed_run_publishes_nothing(
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     for ours, theirs in zip(load_signals(tmp_path / "out.npz"), first):
         np.testing.assert_array_equal(ours, theirs)
+
+
+def test_writers_for_other_output_files_keep_their_kind_and_settings(tmp_path, source):
+    config = ConfigLoader.load(write_config(mic_array(source, tmp_path / "out.h5", hdf5_dtype="float64"), tmp_path / "case.yml"))
+    mpi_context = MpiContext(force_serial=True)
+    writers = (NpzSignalWriter(config), Hdf5MicArrayWriter(config), ParallelHdf5MicArrayWriter(config, mpi_context=mpi_context))
+    assert [(w.writes_on_all_ranks, w.stores_noise_terms) for w in writers] == [(False, True), (False, False), (True, False)]
+    for writer in writers:
+        other = writer.for_output_file(tmp_path / "surface.h5")
+        assert type(other) is type(writer) and other.mpi_context is writer.mpi_context and writer.config is config
+        assert other.config.output == replace(config.output, output_file=tmp_path / "surface.h5")
+        assert other.config.acoustic_parameters is config.acoustic_parameters
 
 
 def test_parallel_hdf5_on_two_ranks_gives_the_serial_file(tmp_path, source):
