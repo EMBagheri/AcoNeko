@@ -80,6 +80,7 @@ def solve_main(argv: list[str] | None = None):
 
     # Import the modules of the solver only here
     from .config import ConfigError, ConfigLoader
+    from .directivity import write_polar_tables
     from .mpi_utils import require_working_mpi_if_launched
     from .pipeline import AcousticPipelineFactory
 
@@ -103,6 +104,7 @@ def solve_main(argv: list[str] | None = None):
             return 0
 
         processor.run()
+        write_polar_tables(config, processor.output_files, processor.mpi_context)
         return 0
 
     except (ConfigError, FileNotFoundError, KeyError, ValueError, RuntimeError) as exc:

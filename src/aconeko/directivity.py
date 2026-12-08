@@ -558,6 +558,24 @@ def write_directivity_polar_table(config, output_file) -> tuple[Path, Path, int,
     return (*write_polar_table(output_file, table, name=_output_stem(output_file)), pressure.shape[1], time.size)
 
 
+def write_polar_tables(config, output_files, mpi_context) -> None:
+    """
+    Writes the polar table of the directivity receivers for each output file.
+    """
+
+    if config.receiver.type != "directivity" or not mpi_context.is_root:
+        return
+    for output_file in output_files:
+        try:
+            npz_path, csv_path, used, total = write_directivity_polar_table(config, output_file)
+        except TooFewSamplesError as error:
+            if mpi_context.should_print(config.display.print_rank):
+                print(f"[aconeko] warning: {error}", flush=True)
+            continue
+        if mpi_context.should_print(config.display.print_rank):
+            print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
+
+
 def _complete_sample_count(time: Array, time_complete) -> int:
     ranges = np.asarray(time_complete, dtype=np.float64).reshape(-1, 2)
     inside = (time[:, None] >= ranges[:, 0]) & (time[:, None] <= ranges[:, 1])

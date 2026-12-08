@@ -4,8 +4,8 @@ Curle for solid surfaces at rest and FW-H for permeable or rotating surfaces.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-from dataclasses import dataclass, field
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, replace
 import hashlib
 import sys
 from typing import Any
@@ -14,6 +14,7 @@ import numpy as np
 
 from .data import AcousticBlock, AconekoConfig, SourceGeometry, SourceStep, SourceStepPair
 from .geometry import GeometryBatch, RotatingReferenceFrameGeometryModel, rotation_matrix
+from .profiling import TimeProfiler
 
 
 Array = np.ndarray
@@ -25,6 +26,8 @@ _MIN_ONE_MINUS_MR = 1.0e-3
 # Warn of the missing quadrupole term above this Mach number
 _QUADRUPOLE_ADVISORY_MACH = 0.3
 
+_QUADRUPOLE_ADVISORY_EMITTED: list[bool] = [False]
+
 _PHASE_DIVISIBILITY_TOLERANCE = 1.0e-9
 
 _PHASE_GRID_TOLERANCE = 1.0e-6
@@ -32,90 +35,126 @@ _PHASE_GRID_TOLERANCE = 1.0e-6
 _PHASE_CACHE_BYTE_BUDGET = 64 * 1024 * 1024
 
 
-class AcousticAnalogy:
+@dataclass
+class AcousticAnalogy(ABC):
     """
     Base class of CurleAnalogy, PermeableFwhAnalogy and FwhAnalogy.
     """
 
+    config: AconekoConfig
+    profiler: TimeProfiler = field(default_factory=TimeProfiler)
+
+    # Treat each surface of the source by itself
+    separate_surfaces = False
+
+    def __post_init__(self):
+        self._kept_objects: dict[int, Any] = {}
+        self._step_state_cache: dict[Any, Any] = {}
+
+    @abstractmethod
+    def compute_deposited_partials(
+        self,
+        *,
+        source_geometry: SourceGeometry,
+        step_pair: SourceStepPair,
+        receiver_points: Array,
+        observer_slice: slice,
+        geometry_model: Any,
+        temporal_scheme: Any,
+        output_index_min: int = 0,
+    ):
+        """
+        Deposits one pair of source steps on the output time grid.
+        Returns one block for each grid index it reaches.
+        """
+
+        raise NotImplementedError
+
+    def oriented_geometry(self, source_geometry: SourceGeometry):
+        """
+        Returns the source geometry with the normals into the fluid.
+        """
+
+        # Wall normals point out of the fluid, the analogies take them into the fluid
+        return replace(source_geometry, normals=-source_geometry.normals)
+
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+        """
+        Prints the estimated memory of its arrays per rank, no output in the base class.
+        """
+
+    @property
+    def sound_speed(self):
+        value = float(self.config.acoustic_parameters.sound_speed)
+        if value <= 0.0:
+            raise ValueError("sound_speed must be positive.")
+        return value
+
+    @property
+    def pressure_scale(self):
+        params = self.config.acoustic_parameters
+        return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
+
     def _object_key(self, obj: Any) -> int:
         # Store the object to keep its id unique
-        kept = getattr(self, "_kept_objects", None)
-        if kept is None:
-            kept = self._kept_objects = {}
-        kept[id(obj)] = obj
+        self._kept_objects[id(obj)] = obj
         return id(obj)
 
+    def _step_states(self, key: Any, step_pair: SourceStepPair, compute):
+        """
+        States of the previous and the current step, the previous one taken from the last pair if its time matches.
+        """
+
+        cached = self._step_state_cache.get(key)
+        if cached is not None and np.isclose(cached.time, float(step_pair.previous.time), rtol=1.0e-12, atol=1.0e-14):
+            with self.profiler.section(f"{self.profile_name}.reuse_step_state"):
+                state_prev = cached
+        else:
+            state_prev = compute(step_pair.previous)
+        state_curr = compute(step_pair.current)
+        self._step_state_cache[key] = state_curr
+        return state_prev, state_curr
+
+    @staticmethod
+    def _block(time_index: int, temporal_scheme: Any, observer_slice: slice, p_loading: Array, p_thickness: Array | None = None):
+        """
+        Block of one grid index, p_acou is the loading term plus the thickness term.
+        """
+
+        return AcousticBlock(
+            time_index=time_index,
+            time_value=temporal_scheme.output_time_for_index(time_index),
+            observer_slice=observer_slice,
+            p_acou=p_loading if p_thickness is None else p_loading + p_thickness,
+            p_loading=p_loading,
+            p_thickness=p_thickness,
+        )
+
 
 @dataclass(frozen=True)
-class StationaryCurleDepositMap:
+class StationaryDepositMap:
     """
-    Deposit map of Curle for a surface at rest.
-    The entries of source_index_sorted, weight_sorted, p_coeff_sorted and p_dot_coeff_sorted are sorted by grid index and receiver.
+    Deposit map of a surface at rest.
+    The entries of source_index_sorted, weight_sorted and each array of coefficients are sorted by grid index and receiver.
     """
 
     source_index_sorted: Array
     weight_sorted: Array
-    p_coeff_sorted: Array
-    p_dot_coeff_sorted: Array
+    coefficients: tuple[Array, ...]
     reduce_starts: Array
     unique_base_index: Array
     unique_receiver_index: Array
     base_group_starts: Array
 
-    @property
-    def n_entries(self):
-        return int(self.source_index_sorted.size)
-
-    @property
-    def n_groups(self):
-        return int(self.unique_receiver_index.size)
-
 
 @dataclass(frozen=True)
-class StationaryPermeableFwhDepositMap:
+class StationaryStepState:
     """
-    Deposit map of a permeable surface at rest.
-    loading_coeff_sorted and loading_rate_coeff_sorted have shape (n_entries, 3).
-    """
-
-    source_index_sorted: Array
-    weight_sorted: Array
-    loading_coeff_sorted: Array
-    loading_rate_coeff_sorted: Array
-    thickness_coeff_sorted: Array
-    reduce_starts: Array
-    unique_base_index: Array
-    unique_receiver_index: Array
-    base_group_starts: Array
-
-    @property
-    def n_entries(self):
-        return int(self.source_index_sorted.size)
-
-    @property
-    def n_groups(self):
-        return int(self.unique_receiver_index.size)
-
-
-@dataclass(frozen=True)
-class CurleStepState:
-    """
-    Loading of the map entries at one source time, in the order of source_index_sorted.
+    Source terms of the map entries at one source time, in the order of source_index_sorted.
     """
 
     time: float
-    loading_sorted: Array
-
-
-@dataclass(frozen=True)
-class PermeableFwhStepState:
-    """
-    loading_sorted and thickness_sorted of the permeable map at one source time.
-    """
-
-    time: float
-    loading_sorted: Array
-    thickness_sorted: Array
+    terms: tuple[Array, ...]
 
 
 @dataclass(frozen=True)
@@ -174,17 +213,15 @@ class FwhStepState:
 
 
 @dataclass
-class CurleAnalogy(AcousticAnalogy):
+class StationaryAnalogy(AcousticAnalogy):
     """
-    Curle analogy for a solid surface at rest.
-    Only the loading term is computed.
+    Base class of CurleAnalogy and PermeableFwhAnalogy for a surface at rest.
+    The deposit map of each receiver batch is built once, at the first source time.
     """
-
-    config: AconekoConfig
 
     def __post_init__(self):
-        self._stationary_deposit_maps: dict[tuple, StationaryCurleDepositMap] = {}
-        self._curle_step_state_cache: dict[int, CurleStepState] = {}
+        super().__post_init__()
+        self._stationary_deposit_maps: dict[tuple, StationaryDepositMap] = {}
 
     def compute_deposited_partials(
         self,
@@ -196,14 +233,13 @@ class CurleAnalogy(AcousticAnalogy):
         geometry_model: Any,
         temporal_scheme: Any,
         output_index_min: int = 0,
-        output_index_max: int | None = None,
     ):
         """
-        Deposits the loading of one pair of source steps on the output time grid.
-        Returns one block for each grid index it reaches.
+        Deposits the source terms of one step pair with the deposit map of the surface.
         """
 
-        with _profile_section(self, "curle.get_stationary_deposit_map"):
+        pair_index = self._source_pair_index(step_pair, temporal_scheme)
+        with self.profiler.section(f"{self.profile_name}.get_stationary_deposit_map"):
             deposit_map = self._get_stationary_deposit_map(
                 source_geometry=source_geometry,
                 receiver_points=receiver_points,
@@ -212,106 +248,75 @@ class CurleAnalogy(AcousticAnalogy):
                 temporal_scheme=temporal_scheme,
             )
 
-        if deposit_map.n_entries == 0:
+        # Entries from the first grid index that is not flushed yet
+        base_start = int(np.searchsorted(deposit_map.unique_base_index, int(output_index_min) - pair_index, side="left"))
+        if base_start >= deposit_map.unique_base_index.size:
             return []
-
-        pair_index = self._source_pair_index(step_pair, temporal_scheme)
-
-        min_base_index = int(output_index_min) - pair_index
-        if output_index_max is None:
-            max_base_index = int(deposit_map.unique_base_index[-1])
-        else:
-            max_base_index = int(output_index_max) - pair_index
-
-        base_start = int(np.searchsorted(deposit_map.unique_base_index, min_base_index, side="left"))
-        base_stop = int(np.searchsorted(deposit_map.unique_base_index, max_base_index, side="right"))
-        if base_start >= base_stop:
-            return []
-
         group_start = int(deposit_map.base_group_starts[base_start])
-        group_stop = int(deposit_map.base_group_starts[base_stop])
-        if group_start >= group_stop:
-            return []
-
         sorted_start = int(deposit_map.reduce_starts[group_start])
-        if group_stop < deposit_map.n_groups:
-            sorted_stop = int(deposit_map.reduce_starts[group_stop])
-        else:
-            sorted_stop = deposit_map.n_entries
-        if sorted_start >= sorted_stop:
-            return []
 
-        with _profile_section(self, "curle.compute_loading_from_cached_map"):
-            state_prev = self._get_or_compute_curle_step_state(deposit_map, step_pair.previous)
-            state_curr = self._compute_curle_step_state(deposit_map, step_pair.current)
-            self._curle_step_state_cache[self._object_key(deposit_map)] = state_curr
+        with self.profiler.section(f"{self.profile_name}.compute_{self.terms_name}_from_cached_map"):
+            state_prev, state_curr = self._step_states(
+                self._object_key(deposit_map),
+                step_pair,
+                lambda step: self._compute_step_state(deposit_map, source_geometry, step),
+            )
+            weight = deposit_map.weight_sorted[sorted_start:]
+            with self.profiler.section(f"{self.profile_name}.interpolate_cached_states"):
+                terms_sorted = [
+                    (1.0 - weight) * previous[sorted_start:] + weight * current[sorted_start:]
+                    for previous, current in zip(state_prev.terms, state_curr.terms)
+                ]
 
-            weight = deposit_map.weight_sorted[sorted_start:sorted_stop]
-            loading_prev = state_prev.loading_sorted[sorted_start:sorted_stop]
-            loading_curr = state_curr.loading_sorted[sorted_start:sorted_stop]
+        local_reduce_starts = deposit_map.reduce_starts[group_start:] - sorted_start
+        with self.profiler.section(f"{self.profile_name}.grouped_reduceat_deposits"):
+            reduced_terms = [np.add.reduceat(values, local_reduce_starts) for values in terms_sorted]
 
-            with _profile_section(self, "curle.interpolate_cached_states"):
-                loading_sorted = (1.0 - weight) * loading_prev + weight * loading_curr
+        unique_receiver = deposit_map.unique_receiver_index[group_start:]
+        base_index = deposit_map.unique_base_index[base_start:]
+        base_group_starts = deposit_map.base_group_starts[base_start:] - group_start
 
-        local_reduce_starts = deposit_map.reduce_starts[group_start:group_stop] - sorted_start
-        with _profile_section(self, "curle.grouped_reduceat_deposits"):
-            reduced_values = np.add.reduceat(loading_sorted, local_reduce_starts)
-
-        unique_receiver = deposit_map.unique_receiver_index[group_start:group_stop]
-        base_index = deposit_map.unique_base_index[base_start:base_stop]
-        base_group_starts = deposit_map.base_group_starts[base_start:base_stop + 1] - group_start
-
-        reduced_values *= self.pressure_scale
+        for values in reduced_terms:
+            values *= self.pressure_scale
         blocks: list[AcousticBlock] = []
-        with _profile_section(self, "curle.assemble_deposit_blocks"):
+        with self.profiler.section(f"{self.profile_name}.assemble_deposit_blocks"):
             for local_base_pos, base in enumerate(base_index):
                 key_start = int(base_group_starts[local_base_pos])
                 key_stop = int(base_group_starts[local_base_pos + 1])
+                receivers = unique_receiver[key_start:key_stop]
 
+                pressures = []
+                for values in reduced_terms:
+                    pressure = np.zeros(receiver_points.shape[0], dtype=float)
+                    pressure[receivers] = values[key_start:key_stop]
+                    pressures.append(pressure)
                 time_index = int(pair_index + int(base))
-                p_loading = np.zeros(receiver_points.shape[0], dtype=float)
-                p_loading[unique_receiver[key_start:key_stop]] = reduced_values[key_start:key_stop]
-                # Total pressure is the loading term
-                blocks.append(
-                    AcousticBlock(
-                        time_index=time_index,
-                        time_value=temporal_scheme.output_time_for_index(time_index),
-                        observer_slice=observer_slice,
-                        p_acou=p_loading,
-                        p_loading=p_loading,
-                        p_thickness=None,
-                    )
-                )
+                blocks.append(self._block(time_index, temporal_scheme, observer_slice, *pressures))
 
         return blocks
 
-    def _get_or_compute_curle_step_state(
+    @abstractmethod
+    def _coefficients(self, geom: GeometryBatch, r_mag: Array):
+        """
+        Coefficients of the source terms for each receiver and source point.
+        """
+
+    @abstractmethod
+    def _step_terms(self, deposit_map: StationaryDepositMap, source_geometry: SourceGeometry, source_step: SourceStep):
+        """
+        Source terms of the map entries at one source step.
+        """
+
+    def _compute_step_state(
         self,
-        deposit_map: StationaryCurleDepositMap,
+        deposit_map: StationaryDepositMap,
+        source_geometry: SourceGeometry,
         source_step: SourceStep,
     ):
-        key = self._object_key(deposit_map)
-        cached = self._curle_step_state_cache.get(key)
-        if cached is not None and np.isclose(cached.time, float(source_step.time), rtol=1.0e-12, atol=1.0e-14):
-            with _profile_section(self, "curle.reuse_step_state"):
-                return cached
+        with self.profiler.section(f"{self.profile_name}.compute_step_state"):
+            terms = self._step_terms(deposit_map, source_geometry, source_step)
 
-        state = self._compute_curle_step_state(deposit_map, source_step)
-        self._curle_step_state_cache[key] = state
-        return state
-
-    def _compute_curle_step_state(
-        self,
-        deposit_map: StationaryCurleDepositMap,
-        source_step: SourceStep,
-    ):
-        with _profile_section(self, "curle.compute_step_state"):
-            source_indices = deposit_map.source_index_sorted
-            p = np.asarray(source_step.p, dtype=float)[source_indices]
-            p_dot = np.asarray(source_step.p_dot, dtype=float)[source_indices]
-            loading_sorted = p * deposit_map.p_coeff_sorted + p_dot * deposit_map.p_dot_coeff_sorted
-
-        return CurleStepState(time=float(source_step.time), loading_sorted=loading_sorted)
+        return StationaryStepState(time=float(source_step.time), terms=terms)
 
     def _get_stationary_deposit_map(
         self,
@@ -322,11 +327,6 @@ class CurleAnalogy(AcousticAnalogy):
         geometry_model: Any,
         temporal_scheme: Any,
     ):
-        if temporal_scheme.dt_effective is None:
-            raise RuntimeError("Temporal scheme must be initialized before building the stationary Curle deposit map.")
-        if temporal_scheme.tau.size < 1:
-            raise RuntimeError("Temporal scheme must contain the first source time.")
-
         start = 0 if observer_slice.start is None else int(observer_slice.start)
         stop = int(observer_slice.stop)
         key = (
@@ -338,7 +338,7 @@ class CurleAnalogy(AcousticAnalogy):
             float(temporal_scheme.dt_effective),
             float(temporal_scheme.tau[0]),
             self.sound_speed,
-            _geometry_propagation_cache_key(geometry_model),
+            geometry_model.propagation_cache_key(),
         )
 
         cached = self._stationary_deposit_maps.get(key)
@@ -351,12 +351,7 @@ class CurleAnalogy(AcousticAnalogy):
             time=float(temporal_scheme.tau[0]),
         )
         r_mag = _safe_distance(geom.r_mag)
-        cos_theta = _cos_theta_with_unit_normals(geom)
-        area = geom.source_area[None, :]
-
-        # Coefficients of p_dot and p in the loading integrand
-        p_dot_coeff = cos_theta * area / (self.sound_speed * r_mag)
-        p_coeff = cos_theta * area / (r_mag * r_mag)
+        coefficients = self._coefficients(geom, r_mag)
 
         dt = float(temporal_scheme.dt_effective)
         origin = float(temporal_scheme.output_time_origin())
@@ -379,12 +374,14 @@ class CurleAnalogy(AcousticAnalogy):
         n_source = int(source_geometry.points.shape[0])
 
         valid_idx = np.flatnonzero(valid.ravel())
+        coefficients_flat = [
+            values.reshape((n_observers * n_source,) + values.shape[2:])[valid_idx] for values in coefficients
+        ]
         if valid_idx.size == 0:
-            deposit_map = StationaryCurleDepositMap(
+            deposit_map = StationaryDepositMap(
                 source_index_sorted=np.empty(0, dtype=np.int64),
                 weight_sorted=np.empty(0, dtype=float),
-                p_coeff_sorted=np.empty(0, dtype=float),
-                p_dot_coeff_sorted=np.empty(0, dtype=float),
+                coefficients=tuple(coefficients_flat),
                 reduce_starts=np.empty(0, dtype=np.int64),
                 unique_base_index=np.empty(0, dtype=np.int64),
                 unique_receiver_index=np.empty(0, dtype=np.int64),
@@ -399,18 +396,11 @@ class CurleAnalogy(AcousticAnalogy):
         t0_flat = t0.ravel()[valid_idx]
         target_time = origin + base_flat.astype(float) * dt
         weight_flat = np.clip((target_time - t0_flat) / dt, 0.0, 1.0)
-        p_coeff_flat = p_coeff.ravel()[valid_idx]
-        p_dot_coeff_flat = p_dot_coeff.ravel()[valid_idx]
 
         # Sort the entries by grid index and receiver
         combined_key = base_flat * n_observers + receiver_flat
         order = np.argsort(combined_key, kind="mergesort")
         combined_sorted = combined_key[order]
-
-        source_sorted = source_flat[order]
-        weight_sorted = weight_flat[order]
-        p_coeff_sorted = p_coeff_flat[order]
-        p_dot_coeff_sorted = p_dot_coeff_flat[order]
 
         group_start_mask = np.empty(combined_sorted.size, dtype=bool)
         group_start_mask[0] = True
@@ -429,11 +419,10 @@ class CurleAnalogy(AcousticAnalogy):
             [base_group_starts, np.array([unique_base_by_group.size], dtype=np.int64)]
         )
 
-        deposit_map = StationaryCurleDepositMap(
-            source_index_sorted=source_sorted,
-            weight_sorted=weight_sorted,
-            p_coeff_sorted=p_coeff_sorted,
-            p_dot_coeff_sorted=p_dot_coeff_sorted,
+        deposit_map = StationaryDepositMap(
+            source_index_sorted=source_flat[order],
+            weight_sorted=weight_flat[order],
+            coefficients=tuple(values[order] for values in coefficients_flat),
             reduce_starts=reduce_starts,
             unique_base_index=unique_base_index,
             unique_receiver_index=unique_receiver_index,
@@ -455,151 +444,91 @@ class CurleAnalogy(AcousticAnalogy):
             raise ValueError(f"Could not map source time {step_pair.previous.time:.16e} to a fixed-dt pair index.")
         return pair_index
 
-    @property
-    def sound_speed(self):
-        return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
 
-    @property
-    def pressure_scale(self):
-        params = self.config.acoustic_parameters
-        return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
+@dataclass
+class CurleAnalogy(StationaryAnalogy):
+    """
+    Curle analogy for a solid surface at rest.
+    Only the loading term is computed.
+    """
+
+    # Names of its timed sections
+    profile_name = "curle"
+    terms_name = "loading"
+
+    def _coefficients(self, geom: GeometryBatch, r_mag: Array):
+        cos_theta = _cos_theta_with_unit_normals(geom)
+        area = geom.source_area[None, :]
+
+        # Coefficients of p_dot and p in the loading integrand
+        p_dot_coeff = cos_theta * area / (self.sound_speed * r_mag)
+        p_coeff = cos_theta * area / (r_mag * r_mag)
+        return p_coeff, p_dot_coeff
+
+    def _step_terms(self, deposit_map: StationaryDepositMap, source_geometry: SourceGeometry, source_step: SourceStep):
+        source_indices = deposit_map.source_index_sorted
+        p = np.asarray(source_step.p, dtype=float)[source_indices]
+        p_dot = np.asarray(source_step.p_dot, dtype=float)[source_indices]
+        p_coeff_sorted, p_dot_coeff_sorted = deposit_map.coefficients
+        return (p * p_coeff_sorted + p_dot * p_dot_coeff_sorted,)
 
 
 @dataclass
-class PermeableFwhAnalogy(AcousticAnalogy):
+class PermeableFwhAnalogy(StationaryAnalogy):
     """
     FW-H analogy for a permeable surface at rest.
     The source steps hold p, u and rho with their time derivatives.
     """
 
-    config: AconekoConfig
+    # Names of its timed sections
+    profile_name = "permeable_fwh"
+    terms_name = "sources"
 
-    def __post_init__(self):
-        self._stationary_deposit_maps: dict[tuple, StationaryPermeableFwhDepositMap] = {}
-        self._permeable_fwh_step_state_cache: dict[int, PermeableFwhStepState] = {}
+    separate_surfaces = True
 
-    def compute_deposited_partials(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        step_pair: SourceStepPair,
-        receiver_points: Array,
-        observer_slice: slice,
-        geometry_model: Any,
-        temporal_scheme: Any,
-        output_index_min: int = 0,
-        output_index_max: int | None = None,
-    ):
-        """
-        Deposits p_loading and p_thickness of one step pair on the output time grid.
-        """
+    def oriented_geometry(self, source_geometry: SourceGeometry):
+        return source_geometry
 
-        with _profile_section(self, "permeable_fwh.get_stationary_deposit_map"):
-            deposit_map = self._get_stationary_deposit_map(
-                source_geometry=source_geometry,
-                receiver_points=receiver_points,
-                observer_slice=observer_slice,
-                geometry_model=geometry_model,
-                temporal_scheme=temporal_scheme,
-            )
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+        n_entries = int(n_receiver_batch) * int(n_source_local)
+        coefficient_bytes = n_entries * 7 * np.dtype(float).itemsize
+        print(
+            "[aconeko] INFO: permeable FWH deposit map "
+            "per rank: "
+            f"n_receiver_batch={n_receiver_batch}, n_source_local={n_source_local}, "
+            f"n_entries={n_entries}, 7 arrays, "
+            f"approximately {_format_bytes(coefficient_bytes)}.",
+            flush=True,
+        )
 
-        if deposit_map.n_entries == 0:
-            return []
+    def _coefficients(self, geom: GeometryBatch, r_mag: Array):
+        area = geom.source_area[None, :]
 
-        pair_index = self._source_pair_index(step_pair, temporal_scheme)
+        # Coefficients of the loading vector, its rate and the thickness source
+        loading_coeff = geom.r_hat * area[:, :, None] / (r_mag[:, :, None] ** 2)
+        loading_rate_coeff = (
+            geom.r_hat * area[:, :, None] / (self.sound_speed * r_mag[:, :, None])
+        )
+        thickness_coeff = area / r_mag
+        return loading_coeff, loading_rate_coeff, thickness_coeff
 
-        min_base_index = int(output_index_min) - pair_index
-        if output_index_max is None:
-            max_base_index = int(deposit_map.unique_base_index[-1])
-        else:
-            max_base_index = int(output_index_max) - pair_index
-
-        base_start = int(np.searchsorted(deposit_map.unique_base_index, min_base_index, side="left"))
-        base_stop = int(np.searchsorted(deposit_map.unique_base_index, max_base_index, side="right"))
-        if base_start >= base_stop:
-            return []
-
-        group_start = int(deposit_map.base_group_starts[base_start])
-        group_stop = int(deposit_map.base_group_starts[base_stop])
-        if group_start >= group_stop:
-            return []
-
-        sorted_start = int(deposit_map.reduce_starts[group_start])
-        if group_stop < deposit_map.n_groups:
-            sorted_stop = int(deposit_map.reduce_starts[group_stop])
-        else:
-            sorted_stop = deposit_map.n_entries
-        if sorted_start >= sorted_stop:
-            return []
-
-        with _profile_section(self, "permeable_fwh.compute_sources_from_cached_map"):
-            state_prev = self._get_or_compute_permeable_fwh_step_state(
-                deposit_map,
-                source_geometry,
-                step_pair.previous,
-            )
-            state_curr = self._compute_permeable_fwh_step_state(
-                deposit_map,
-                source_geometry,
-                step_pair.current,
-            )
-            self._permeable_fwh_step_state_cache[self._object_key(deposit_map)] = state_curr
-
-            weight = deposit_map.weight_sorted[sorted_start:sorted_stop]
-            loading_prev = state_prev.loading_sorted[sorted_start:sorted_stop]
-            loading_curr = state_curr.loading_sorted[sorted_start:sorted_stop]
-            thickness_prev = state_prev.thickness_sorted[sorted_start:sorted_stop]
-            thickness_curr = state_curr.thickness_sorted[sorted_start:sorted_stop]
-
-            with _profile_section(self, "permeable_fwh.interpolate_cached_states"):
-                loading_sorted = (1.0 - weight) * loading_prev + weight * loading_curr
-                thickness_sorted = (1.0 - weight) * thickness_prev + weight * thickness_curr
-
-        local_reduce_starts = deposit_map.reduce_starts[group_start:group_stop] - sorted_start
-        with _profile_section(self, "permeable_fwh.grouped_reduceat_deposits"):
-            reduced_loading = np.add.reduceat(loading_sorted, local_reduce_starts)
-            reduced_thickness = np.add.reduceat(thickness_sorted, local_reduce_starts)
-
-        unique_receiver = deposit_map.unique_receiver_index[group_start:group_stop]
-        base_index = deposit_map.unique_base_index[base_start:base_stop]
-        base_group_starts = deposit_map.base_group_starts[base_start:base_stop + 1] - group_start
-
-        reduced_loading *= self.pressure_scale
-        reduced_thickness *= self.pressure_scale
-        blocks: list[AcousticBlock] = []
-        with _profile_section(self, "permeable_fwh.assemble_deposit_blocks"):
-            for local_base_pos, base in enumerate(base_index):
-                key_start = int(base_group_starts[local_base_pos])
-                key_stop = int(base_group_starts[local_base_pos + 1])
-
-                time_index = int(pair_index + int(base))
-                p_loading = np.zeros(receiver_points.shape[0], dtype=float)
-                p_thickness = np.zeros(receiver_points.shape[0], dtype=float)
-                receivers = unique_receiver[key_start:key_stop]
-                p_loading[receivers] = reduced_loading[key_start:key_stop]
-                p_thickness[receivers] = reduced_thickness[key_start:key_stop]
-                p_acou = p_loading + p_thickness
-                blocks.append(
-                    AcousticBlock(
-                        time_index=time_index,
-                        time_value=temporal_scheme.output_time_for_index(time_index),
-                        observer_slice=observer_slice,
-                        p_acou=p_acou,
-                        p_loading=p_loading,
-                        p_thickness=p_thickness,
-                    )
-                )
-
-        return blocks
-
-    @property
-    def sound_speed(self):
-        return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
-
-    @property
-    def pressure_scale(self):
-        params = self.config.acoustic_parameters
-        return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
+    def _step_terms(self, deposit_map: StationaryDepositMap, source_geometry: SourceGeometry, source_step: SourceStep):
+        loading, loading_dot, thickness_source = self._source_terms(
+            source_normals=source_geometry.normals,
+            n_source=source_geometry.points.shape[0],
+            source_step=source_step,
+        )
+        source_indices = deposit_map.source_index_sorted
+        loading_coeff_sorted, loading_rate_coeff_sorted, thickness_coeff_sorted = deposit_map.coefficients
+        loading_sorted = np.sum(
+            loading_dot[source_indices] * loading_rate_coeff_sorted
+            + loading[source_indices] * loading_coeff_sorted,
+            axis=1,
+        )
+        thickness_sorted = (
+            thickness_source[source_indices] * thickness_coeff_sorted
+        )
+        return loading_sorted, thickness_sorted
 
     def _source_terms(
         self,
@@ -641,216 +570,6 @@ class PermeableFwhAnalogy(AcousticAnalogy):
         # Rate of the mass flux through the surface
         thickness_source = rho_dot * u_n + rho * u_n_dot
         return loading, loading_dot, thickness_source
-
-    def _get_or_compute_permeable_fwh_step_state(
-        self,
-        deposit_map: StationaryPermeableFwhDepositMap,
-        source_geometry: SourceGeometry,
-        source_step: SourceStep,
-    ):
-        key = self._object_key(deposit_map)
-        cached = self._permeable_fwh_step_state_cache.get(key)
-        if cached is not None and np.isclose(
-            cached.time,
-            float(source_step.time),
-            rtol=1.0e-12,
-            atol=1.0e-14,
-        ):
-            with _profile_section(self, "permeable_fwh.reuse_step_state"):
-                return cached
-
-        state = self._compute_permeable_fwh_step_state(
-            deposit_map,
-            source_geometry,
-            source_step,
-        )
-        self._permeable_fwh_step_state_cache[key] = state
-        return state
-
-    def _compute_permeable_fwh_step_state(
-        self,
-        deposit_map: StationaryPermeableFwhDepositMap,
-        source_geometry: SourceGeometry,
-        source_step: SourceStep,
-    ):
-        with _profile_section(self, "permeable_fwh.compute_step_state"):
-            loading, loading_dot, thickness_source = self._source_terms(
-                source_normals=source_geometry.normals,
-                n_source=source_geometry.points.shape[0],
-                source_step=source_step,
-            )
-            source_indices = deposit_map.source_index_sorted
-            loading_sorted = np.sum(
-                loading_dot[source_indices] * deposit_map.loading_rate_coeff_sorted
-                + loading[source_indices] * deposit_map.loading_coeff_sorted,
-                axis=1,
-            )
-            thickness_sorted = (
-                thickness_source[source_indices] * deposit_map.thickness_coeff_sorted
-            )
-
-        return PermeableFwhStepState(
-            time=float(source_step.time),
-            loading_sorted=loading_sorted,
-            thickness_sorted=thickness_sorted,
-        )
-
-    def _get_stationary_deposit_map(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        receiver_points: Array,
-        observer_slice: slice,
-        geometry_model: Any,
-        temporal_scheme: Any,
-    ):
-        if temporal_scheme.dt_effective is None:
-            raise RuntimeError(
-                "Temporal scheme must be initialized before building the stationary permeable-FWH deposit map."
-            )
-        if temporal_scheme.tau.size < 1:
-            raise RuntimeError("Temporal scheme must contain the first source time.")
-
-        start = 0 if observer_slice.start is None else int(observer_slice.start)
-        stop = int(observer_slice.stop)
-        key = (
-            self._object_key(source_geometry),
-            start,
-            stop,
-            _array_cache_fingerprint(receiver_points),
-            float(temporal_scheme.output_time_origin()),
-            float(temporal_scheme.dt_effective),
-            float(temporal_scheme.tau[0]),
-            self.sound_speed,
-            _geometry_propagation_cache_key(geometry_model),
-        )
-
-        cached = self._stationary_deposit_maps.get(key)
-        if cached is not None:
-            return cached
-
-        geom = geometry_model.compute_geometry_at_time(
-            source_geometry=source_geometry,
-            observer_points=receiver_points,
-            time=float(temporal_scheme.tau[0]),
-        )
-        r_mag = _safe_distance(geom.r_mag)
-        area = geom.source_area[None, :]
-
-        # Coefficients of the loading vector, its rate and the thickness source
-        loading_coeff = geom.r_hat * area[:, :, None] / (r_mag[:, :, None] ** 2)
-        loading_rate_coeff = (
-            geom.r_hat * area[:, :, None] / (self.sound_speed * r_mag[:, :, None])
-        )
-        thickness_coeff = area / r_mag
-
-        dt = float(temporal_scheme.dt_effective)
-        origin = float(temporal_scheme.output_time_origin())
-        tau0 = float(temporal_scheme.tau[0])
-        eps_seconds = max(
-            float(temporal_scheme.absolute_tolerance),
-            abs(dt) * float(temporal_scheme.relative_tolerance),
-        )
-
-        delay = r_mag / self.sound_speed
-        t0 = tau0 + delay
-        base_index = np.ceil((t0 - origin - eps_seconds) / dt).astype(np.int64)
-        end_index = np.floor((t0 + dt - origin - eps_seconds) / dt).astype(
-            np.int64
-        )
-        valid = np.isfinite(t0) & (end_index >= base_index)
-
-        n_observers = int(receiver_points.shape[0])
-        n_source = int(source_geometry.points.shape[0])
-
-        valid_idx = np.flatnonzero(valid.ravel())
-        if valid_idx.size == 0:
-            deposit_map = StationaryPermeableFwhDepositMap(
-                source_index_sorted=np.empty(0, dtype=np.int64),
-                weight_sorted=np.empty(0, dtype=float),
-                loading_coeff_sorted=np.empty((0, 3), dtype=float),
-                loading_rate_coeff_sorted=np.empty((0, 3), dtype=float),
-                thickness_coeff_sorted=np.empty(0, dtype=float),
-                reduce_starts=np.empty(0, dtype=np.int64),
-                unique_base_index=np.empty(0, dtype=np.int64),
-                unique_receiver_index=np.empty(0, dtype=np.int64),
-                base_group_starts=np.array([0], dtype=np.int64),
-            )
-            self._stationary_deposit_maps[key] = deposit_map
-            return deposit_map
-
-        base_flat = base_index.ravel()[valid_idx]
-        receiver_flat = valid_idx // n_source
-        source_flat = valid_idx % n_source
-        t0_flat = t0.ravel()[valid_idx]
-        target_time = origin + base_flat.astype(float) * dt
-        weight_flat = np.clip((target_time - t0_flat) / dt, 0.0, 1.0)
-        loading_coeff_flat = loading_coeff.reshape(-1, 3)[valid_idx]
-        loading_rate_coeff_flat = loading_rate_coeff.reshape(-1, 3)[valid_idx]
-        thickness_coeff_flat = thickness_coeff.ravel()[valid_idx]
-
-        combined_key = base_flat * n_observers + receiver_flat
-        order = np.argsort(combined_key, kind="mergesort")
-        combined_sorted = combined_key[order]
-
-        source_sorted = source_flat[order]
-        weight_sorted = weight_flat[order]
-        loading_coeff_sorted = loading_coeff_flat[order]
-        loading_rate_coeff_sorted = loading_rate_coeff_flat[order]
-        thickness_coeff_sorted = thickness_coeff_flat[order]
-
-        group_start_mask = np.empty(combined_sorted.size, dtype=bool)
-        group_start_mask[0] = True
-        group_start_mask[1:] = combined_sorted[1:] != combined_sorted[:-1]
-        reduce_starts = np.flatnonzero(group_start_mask).astype(np.int64)
-        unique_keys = combined_sorted[reduce_starts]
-        unique_base_by_group = (unique_keys // n_observers).astype(np.int64)
-        unique_receiver_index = (unique_keys % n_observers).astype(np.int64)
-
-        base_start_mask = np.empty(unique_base_by_group.size, dtype=bool)
-        base_start_mask[0] = True
-        base_start_mask[1:] = unique_base_by_group[1:] != unique_base_by_group[:-1]
-        base_group_starts = np.flatnonzero(base_start_mask).astype(np.int64)
-        unique_base_index = unique_base_by_group[base_group_starts]
-        base_group_starts = np.concatenate(
-            [base_group_starts, np.array([unique_base_by_group.size], dtype=np.int64)]
-        )
-
-        deposit_map = StationaryPermeableFwhDepositMap(
-            source_index_sorted=source_sorted,
-            weight_sorted=weight_sorted,
-            loading_coeff_sorted=loading_coeff_sorted,
-            loading_rate_coeff_sorted=loading_rate_coeff_sorted,
-            thickness_coeff_sorted=thickness_coeff_sorted,
-            reduce_starts=reduce_starts,
-            unique_base_index=unique_base_index,
-            unique_receiver_index=unique_receiver_index,
-            base_group_starts=base_group_starts,
-        )
-        self._stationary_deposit_maps[key] = deposit_map
-        return deposit_map
-
-    @staticmethod
-    def _source_pair_index(step_pair: SourceStepPair, temporal_scheme: Any):
-        if temporal_scheme.dt_effective is None:
-            raise RuntimeError("Temporal scheme has not been initialized with dt.")
-        if temporal_scheme.tau.size < 1:
-            raise RuntimeError("Temporal scheme does not contain the first source time.")
-
-        raw_index = (float(step_pair.previous.time) - float(temporal_scheme.tau[0])) / float(
-            temporal_scheme.dt_effective
-        )
-        pair_index = int(round(raw_index))
-        if not np.isclose(
-            raw_index,
-            pair_index,
-            rtol=temporal_scheme.relative_tolerance,
-            atol=temporal_scheme.absolute_tolerance,
-        ):
-            raise ValueError(
-                f"Could not map source time {step_pair.previous.time:.16e} to a fixed-dt pair index."
-            )
-        return pair_index
 
     @staticmethod
     def _source_vector(values: Array, n_source: int):
@@ -908,27 +627,6 @@ class _RotatingPhaseCache:
             return None
         return n_period
 
-    def _key_state(self, key: tuple, *, omega: float, dt: float, time: float):
-        state = self._keys.get(key)
-        if state is not None:
-            return state
-        n_period = self._period_steps(omega, dt)
-        if n_period is None:
-            self._unusable.add(key)
-            return None
-        state = _PhaseKeyState(n_period=n_period, dt=float(dt), time_reference=float(time))
-        self._keys[key] = state
-        return state
-
-    @staticmethod
-    def _phase_index(state: _PhaseKeyState, time: float):
-
-        raw = (float(time) - state.time_reference) / state.dt
-        index = int(round(raw))
-        if abs(raw - index) > _PHASE_GRID_TOLERANCE:
-            return None
-        return index % state.n_period
-
     def _disarm(self, state: _PhaseKeyState):
         state.armed = False
         state.entries.clear()
@@ -946,22 +644,28 @@ class _RotatingPhaseCache:
         if key in self._unusable:
             return None, None
 
-        omega = float(geometry_model.rotating_frame.omega)
-        state = self._key_state(key, omega=omega, dt=dt, time=time)
+        state = self._keys.get(key)
         if state is None:
-            return None, None
+            n_period = self._period_steps(float(geometry_model.rotating_frame.omega), dt)
+            if n_period is None:
+                self._unusable.add(key)
+                return None, None
+            state = _PhaseKeyState(n_period=n_period, dt=float(dt), time_reference=float(time))
+            self._keys[key] = state
         if not state.armed:
             return None, None
         if float(dt) != state.dt:
             self._disarm(state)
             return None, None
 
-        phase = self._phase_index(state, time)
-        if phase is None:
+        raw = (float(time) - state.time_reference) / state.dt
+        index = int(round(raw))
+        if abs(raw - index) > _PHASE_GRID_TOLERANCE:
             self._disarm(state)
             return None, None
+        phase = index % state.n_period
 
-        rotation = _rotating_frame_state(geometry_model, time)
+        rotation = rotation_matrix(geometry_model.axis, geometry_model.rotation_phase(time))
         slot = (key, phase, rotation)
 
         entry = state.entries.get(phase)
@@ -981,7 +685,9 @@ class _RotatingPhaseCache:
         state = self._keys.get(key)
         if state is None or not state.armed:
             return
-        nbytes = _phase_entry_nbytes(factors, thickness)
+        nbytes = sum(int(value.nbytes) for value in vars(factors).values() if isinstance(value, np.ndarray))
+        if thickness is not None:
+            nbytes += int(np.asarray(thickness).nbytes)
         if state.nbytes + nbytes > _PHASE_CACHE_BYTE_BUDGET:
             return
         previous = state.entries.get(phase)
@@ -996,22 +702,6 @@ class _RotatingPhaseCache:
         state.nbytes += nbytes
 
 
-def _rotating_frame_state(geometry_model: RotatingReferenceFrameGeometryModel, time: float):
-
-    return rotation_matrix(geometry_model.axis, geometry_model.rotation_phase(time))
-
-
-def _phase_entry_nbytes(factors: "FwhCommonFactors", thickness: Array | None):
-    total = 0
-    for name in factors.__dataclass_fields__:
-        value = getattr(factors, name)
-        if isinstance(value, np.ndarray):
-            total += int(value.nbytes)
-    if thickness is not None:
-        total += int(np.asarray(thickness).nbytes)
-    return total
-
-
 @dataclass
 class FwhAnalogy(AcousticAnalogy):
     """
@@ -1019,10 +709,11 @@ class FwhAnalogy(AcousticAnalogy):
     The thickness term is computed if rotating_frame.thickness_noise is set.
     """
 
-    config: AconekoConfig
+    # Names of its timed sections
+    profile_name = "fwh"
 
     def __post_init__(self):
-        self._fwh_step_state_cache: dict[tuple, FwhStepState] = {}
+        super().__post_init__()
         self._fwh_kinematics_cache: dict[tuple, dict[str, Array]] = {}
         self._phase_cache = _RotatingPhaseCache()
 
@@ -1033,10 +724,9 @@ class FwhAnalogy(AcousticAnalogy):
         step_pair: SourceStepPair,
         receiver_points: Array,
         observer_slice: slice,
-        geometry_model: RotatingReferenceFrameGeometryModel,
+        geometry_model: Any,
         temporal_scheme: Any,
         output_index_min: int = 0,
-        output_index_max: int | None = None,
     ):
         """
         Spreads the loading and thickness of one step pair over the grid indices between their advanced times.
@@ -1045,168 +735,84 @@ class FwhAnalogy(AcousticAnalogy):
         if not isinstance(geometry_model, RotatingReferenceFrameGeometryModel):
             raise TypeError("FwhAnalogy requires RotatingReferenceFrameGeometryModel.")
 
-        state_prev = self._get_or_compute_fwh_step_state(
-            source_geometry=source_geometry,
-            source_step=step_pair.previous,
-            receiver_points=receiver_points,
-            observer_slice=observer_slice,
-            geometry_model=geometry_model,
+        phase_key = (
+            self._object_key(source_geometry),
+            self._object_key(geometry_model),
+            _array_cache_fingerprint(receiver_points),
+            bool(self.config.rotating_frame.thickness_noise),
+            float(self.sound_speed),
+            geometry_model.propagation_cache_key(),
         )
-        state_curr = self._compute_fwh_step_state(
-            source_geometry=source_geometry,
-            source_step=step_pair.current,
-            receiver_points=receiver_points,
-            geometry_model=geometry_model,
-        )
-        self._store_fwh_step_state(
-            source_geometry=source_geometry,
-            source_step=step_pair.current,
-            receiver_points=receiver_points,
-            observer_slice=observer_slice,
-            geometry_model=geometry_model,
-            state=state_curr,
+        start = 0 if observer_slice.start is None else int(observer_slice.start)
+        state_prev, state_curr = self._step_states(
+            (phase_key, start, int(observer_slice.stop)),
+            step_pair,
+            lambda step: self._compute_fwh_step_state(
+                phase_key=phase_key,
+                source_geometry=source_geometry,
+                source_step=step,
+                receiver_points=receiver_points,
+                geometry_model=geometry_model,
+            ),
         )
 
-        loading_prev = state_prev.loading
-        loading_curr = state_curr.loading
-        thickness_prev = state_prev.thickness
-        thickness_curr = state_curr.thickness
-        t_adv_prev = state_prev.t_adv
-        t_adv_curr = state_curr.t_adv
-
-        with _profile_section(self, "fwh.build_rotating_deposit_map"):
+        with self.profiler.section("fwh.build_rotating_deposit_map"):
             deposit_map = self._build_rotating_step_pair_deposit_map(
-                previous_advanced_times=t_adv_prev,
-                current_advanced_times=t_adv_curr,
+                previous_advanced_times=state_prev.t_adv,
+                current_advanced_times=state_curr.t_adv,
                 temporal_scheme=temporal_scheme,
                 output_index_min=output_index_min,
-                output_index_max=output_index_max,
             )
 
         if deposit_map.n_entries == 0:
             return []
 
-        with _profile_section(self, "fwh.apply_deposit_combined"):
+        with self.profiler.section("fwh.apply_deposit_combined"):
             loading_deposits, thickness_deposits = self._apply_rotating_deposit_map_pair(
                 deposit_map=deposit_map,
-                previous_loading=loading_prev,
-                current_loading=loading_curr,
-                previous_thickness=thickness_prev,
-                current_thickness=thickness_curr,
+                previous_loading=state_prev.loading,
+                current_loading=state_curr.loading,
+                previous_thickness=state_prev.thickness,
+                current_thickness=state_curr.thickness,
             )
 
         blocks: list[AcousticBlock] = []
         zero = np.zeros(receiver_points.shape[0], dtype=float)
         all_time_indices = sorted(set(loading_deposits) | set(thickness_deposits))
-        with _profile_section(self, "fwh.assemble_deposit_blocks"):
+        with self.profiler.section("fwh.assemble_deposit_blocks"):
             for time_index in all_time_indices:
                 p_loading = self.pressure_scale * loading_deposits.get(time_index, zero)
                 p_thickness = self.pressure_scale * thickness_deposits.get(time_index, zero)
-                p_acou = p_loading + p_thickness
-                blocks.append(
-                    AcousticBlock(
-                        time_index=int(time_index),
-                        time_value=temporal_scheme.output_time_for_index(time_index),
-                        observer_slice=observer_slice,
-                        p_acou=p_acou,
-                        p_loading=p_loading,
-                        p_thickness=p_thickness,
-                    )
-                )
+                blocks.append(self._block(int(time_index), temporal_scheme, observer_slice, p_loading, p_thickness))
         return blocks
 
-    def _fwh_step_state_cache_key(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        receiver_points: Array,
-        observer_slice: slice,
-        geometry_model: RotatingReferenceFrameGeometryModel,
-    ):
-        start = 0 if observer_slice.start is None else int(observer_slice.start)
-        stop = int(observer_slice.stop)
-        return (
-            self._object_key(source_geometry),
-            self._object_key(geometry_model),
-            start,
-            stop,
-            _array_cache_fingerprint(receiver_points),
-            bool(self.config.rotating_frame.thickness_noise),
-            float(self.sound_speed),
-            _geometry_propagation_cache_key(geometry_model),
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+        bytes_per_array = int(n_receiver_batch) * int(n_source) * np.dtype(float).itemsize
+        working_array_count = 12 #Arrays of shape (n_receiver_batch, n_source)
+        working_bytes = bytes_per_array * working_array_count
+        print(
+            "[aconeko] INFO: FWH estimated temporary array size per rank: "
+            f"n_receiver_batch={n_receiver_batch}, n_source={int(n_source)}, "
+            f"one_array={_format_bytes(bytes_per_array)}, "
+            f"roughly {_format_bytes(working_bytes)}.",
+            flush=True,
         )
+        if working_bytes >= 2 * 1024**3 and self.config.streaming.observer_batch_size is None:
+            print(
+                "[aconeko] INFO: FWH temporary memory may be too large, "
+                "consider setting streaming.observer_batch_size to smaller values",
+                flush=True,
+            )
 
-    def _phase_cache_outer_key(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        receiver_points: Array,
-        geometry_model: RotatingReferenceFrameGeometryModel,
-    ):
-
-        return (
-            self._object_key(source_geometry),
-            self._object_key(geometry_model),
-            _array_cache_fingerprint(receiver_points),
-            bool(self.config.rotating_frame.thickness_noise),
-            float(self.sound_speed),
-            _geometry_propagation_cache_key(geometry_model),
-        )
-
-    def _get_or_compute_fwh_step_state(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        source_step: SourceStep,
-        receiver_points: Array,
-        observer_slice: slice,
-        geometry_model: RotatingReferenceFrameGeometryModel,
-    ):
-        key = self._fwh_step_state_cache_key(
-            source_geometry=source_geometry,
-            receiver_points=receiver_points,
-            observer_slice=observer_slice,
-            geometry_model=geometry_model,
-        )
-        cached = self._fwh_step_state_cache.get(key)
-        if cached is not None and np.isclose(cached.time, float(source_step.time), rtol=1.0e-12, atol=1.0e-14):
-            with _profile_section(self, "fwh.reuse_step_state"):
-                return cached
-
-        state = self._compute_fwh_step_state(
-            source_geometry=source_geometry,
-            source_step=source_step,
-            receiver_points=receiver_points,
-            geometry_model=geometry_model,
-        )
-        self._fwh_step_state_cache[key] = state
-        return state
-
-    def _store_fwh_step_state(
-        self,
-        *,
-        source_geometry: SourceGeometry,
-        source_step: SourceStep,
-        receiver_points: Array,
-        observer_slice: slice,
-        geometry_model: RotatingReferenceFrameGeometryModel,
-        state: FwhStepState,
-    ):
-        key = self._fwh_step_state_cache_key(
-            source_geometry=source_geometry,
-            receiver_points=receiver_points,
-            observer_slice=observer_slice,
-            geometry_model=geometry_model,
-        )
-        if not np.isclose(state.time, float(source_step.time), rtol=1.0e-12, atol=1.0e-14):
-            raise ValueError("FWH step-state cache time does not match the source step time.")
-        self._fwh_step_state_cache[key] = state
-
-    def _get_rotating_source_kinematics(
+    def _source_kinematics(
         self,
         source_geometry: SourceGeometry,
         geometry_model: RotatingReferenceFrameGeometryModel,
     ):
+        """
+        Velocity, acceleration and Mach number of each source point in a rigid rotation around the axis.
+        The surface Mach number must stay below one.
+        """
         key = (
             self._object_key(source_geometry),
             self._object_key(geometry_model),
@@ -1215,14 +821,53 @@ class FwhAnalogy(AcousticAnalogy):
         cached = self._fwh_kinematics_cache.get(key)
         if cached is not None:
             return cached
-        with _profile_section(self, "fwh.rotating_source_kinematics"):
-            kinematics = _rotating_source_kinematics(source_geometry, geometry_model, self.sound_speed)
+
+        with self.profiler.section("fwh.rotating_source_kinematics"):
+            sound_speed = self.sound_speed
+            points = np.asarray(source_geometry.points, dtype=float)
+            normal_hat = _unit_normals(source_geometry.normals)
+            rel = points - geometry_model.center[None, :]
+            omega = geometry_model.omega_vector
+            velocity = np.cross(omega[None, :], rel)
+            acceleration = np.cross(omega[None, :], velocity)
+            # Rate of change of the unit normals
+            normal_rotation = np.cross(omega[None, :], normal_hat)
+
+            mach = velocity / sound_speed
+            mach_squared = np.einsum("sj,sj->s", mach, mach)
+            if not np.all(np.isfinite(mach_squared)) or np.any(mach_squared >= 1.0):
+                maximum = float(np.sqrt(np.max(mach_squared)))
+                raise ValueError(
+                    "rotating FW-H surface |v|/c must be finite and below 1, "
+                    f"got max(|v|/c)={maximum:.17g}"
+                )
+            max_mach = float(np.sqrt(np.max(mach_squared)))
+            if max_mach > _QUADRUPOLE_ADVISORY_MACH and not _QUADRUPOLE_ADVISORY_EMITTED[0]:
+                _QUADRUPOLE_ADVISORY_EMITTED[0] = True
+                print(
+                    "[aconeko] WARNING: rotating FW-H has no quadrupole term, and the "
+                    f"surface reaches |v|/c={max_mach:.3g}, above {_QUADRUPOLE_ADVISORY_MACH}.",
+                    file=sys.stderr,
+                )
+            mach_dot = acceleration / sound_speed
+            kinematics = {
+                "velocity": velocity,
+                "acceleration": acceleration,
+                "mach": mach,
+                "mach_dot": mach_dot,
+                "mach_squared": mach_squared,
+                "normal_mach": np.einsum("sj,sj->s", mach, normal_hat),
+                "normal_velocity": np.einsum("sj,sj->s", velocity, normal_hat),
+                "normal_velocity_dot": np.zeros(points.shape[0], dtype=float),
+                "normal_rotation": normal_rotation,
+            }
         self._fwh_kinematics_cache[key] = kinematics
         return kinematics
 
     def _compute_fwh_step_state(
         self,
         *,
+        phase_key: tuple,
         source_geometry: SourceGeometry,
         source_step: SourceStep,
         receiver_points: Array,
@@ -1233,7 +878,7 @@ class FwhAnalogy(AcousticAnalogy):
         Factors stored for this phase of the revolution are reused.
         """
 
-        with _profile_section(self, "fwh.compute_step_state"):
+        with self.profiler.section("fwh.compute_step_state"):
             # Arm the phase grid at the first source step
             geometry_model.arm_uniform_phase_grid(
                 dt=float(source_step.dt),
@@ -1241,42 +886,38 @@ class FwhAnalogy(AcousticAnalogy):
             )
 
             slot, entry = self._phase_cache.lookup(
-                key=self._phase_cache_outer_key(
-                    source_geometry=source_geometry,
-                    receiver_points=receiver_points,
-                    geometry_model=geometry_model,
-                ),
+                key=phase_key,
                 geometry_model=geometry_model,
                 time=float(source_step.time),
                 dt=float(source_step.dt),
             )
 
             if entry is not None:
-                with _profile_section(self, "fwh.reuse_phase_geometry"):
+                with self.profiler.section("fwh.reuse_phase_geometry"):
                     factors = entry.factors
                     thickness = entry.thickness
             else:
-                with _profile_section(self, "fwh.compute_geometry_step"):
+                with self.profiler.section("fwh.compute_geometry_step"):
                     geometry = geometry_model.compute_geometry_at_time(
                         source_geometry=source_geometry,
                         observer_points=receiver_points,
                         time=source_step.time,
                     )
 
-                kinematics = self._get_rotating_source_kinematics(source_geometry, geometry_model)
+                kinematics = self._source_kinematics(source_geometry, geometry_model)
 
-                with _profile_section(self, "fwh.common_factors_step"):
+                with self.profiler.section("fwh.common_factors_step"):
                     factors = self._fwh_common_factors(geometry, kinematics)
 
                 if self.config.rotating_frame.thickness_noise:
-                    with _profile_section(self, "fwh.thickness_integrand_step"):
+                    with self.profiler.section("fwh.thickness_integrand_step"):
                         thickness = self._thickness_integrand_from_factors(factors)
                 else:
                     thickness = None
 
                 self._phase_cache.store(slot, factors=factors, thickness=thickness)
 
-            with _profile_section(self, "fwh.loading_integrand_step"):
+            with self.profiler.section("fwh.loading_integrand_step"):
                 loading = self._loading_integrand_from_factors(factors, source_step)
 
             # Advanced time of each receiver and source point
@@ -1296,7 +937,6 @@ class FwhAnalogy(AcousticAnalogy):
         current_advanced_times: Array,
         temporal_scheme: Any,
         output_index_min: int = 0,
-        output_index_max: int | None = None,
     ):
         """
         Grid indices and weights of each segment between t_adv of the previous and the current step.
@@ -1333,8 +973,6 @@ class FwhAnalogy(AcousticAnalogy):
         ).astype(np.int64)
 
         robust_start = np.maximum(robust_start, int(output_index_min))
-        if output_index_max is not None:
-            robust_end = np.minimum(robust_end, int(output_index_max))
 
         valid = np.isfinite(t0) & np.isfinite(t1) & (np.abs(denom) > temporal_scheme.absolute_tolerance) & (robust_end >= robust_start)
         if not np.any(valid):
@@ -1468,12 +1106,16 @@ class FwhAnalogy(AcousticAnalogy):
         one_minus_weight = 1.0 - weight
         n_bins = int(deposit_map.time_count) * int(deposit_map.n_observers)
 
-        loading_prev_flat = previous_loading.ravel()
-        loading_curr_flat = current_loading.ravel()
-        loading_values = one_minus_weight * loading_prev_flat[flat_idx] + weight * loading_curr_flat[flat_idx]
-        loading_reduced_flat = np.bincount(deposit_map.bin_index, weights=loading_values, minlength=n_bins)
-        loading_reduced = loading_reduced_flat.reshape(int(deposit_map.time_count), int(deposit_map.n_observers))
-        loading_deposits = self._rotating_reduced_to_deposit_dict(deposit_map, loading_reduced)
+        def deposits(previous: Array, current: Array):
+            values = one_minus_weight * previous.ravel()[flat_idx] + weight * current.ravel()[flat_idx]
+            reduced_flat = np.bincount(deposit_map.bin_index, weights=values, minlength=n_bins)
+            reduced = reduced_flat.reshape(int(deposit_map.time_count), int(deposit_map.n_observers))
+            return {
+                int(deposit_map.time_index_min + int(offset)): reduced[int(offset)]
+                for offset in deposit_map.occupied_time_offsets
+            }
+
+        loading_deposits = deposits(previous_loading, current_loading)
 
         if previous_thickness is None or current_thickness is None:
             return loading_deposits, {}
@@ -1483,39 +1125,13 @@ class FwhAnalogy(AcousticAnalogy):
         if previous_thickness.shape != current_thickness.shape or previous_thickness.shape != previous_loading.shape:
             raise ValueError("thickness and loading arrays must have matching shape.")
 
-        thickness_prev_flat = previous_thickness.ravel()
-        thickness_curr_flat = current_thickness.ravel()
-        thickness_values = one_minus_weight * thickness_prev_flat[flat_idx] + weight * thickness_curr_flat[flat_idx]
-        thickness_reduced_flat = np.bincount(deposit_map.bin_index, weights=thickness_values, minlength=n_bins)
-        thickness_reduced = thickness_reduced_flat.reshape(int(deposit_map.time_count), int(deposit_map.n_observers))
-        thickness_deposits = self._rotating_reduced_to_deposit_dict(deposit_map, thickness_reduced)
-        return loading_deposits, thickness_deposits
-
-    @staticmethod
-    def _rotating_reduced_to_deposit_dict(
-        deposit_map: RotatingStepPairDepositMap,
-        reduced: Array,
-    ):
-        deposits: dict[int, Array] = {}
-        for time_offset in deposit_map.occupied_time_offsets:
-            offset = int(time_offset)
-            deposits[int(deposit_map.time_index_min + offset)] = reduced[offset]
-        return deposits
-
-    @property
-    def sound_speed(self):
-        return _positive(self.config.acoustic_parameters.sound_speed, "sound_speed")
-
-    @property
-    def pressure_scale(self):
-        params = self.config.acoustic_parameters
-        return float(params.density_scale) * float(params.velocity_scale) ** 2 / (4.0 * np.pi)
+        return loading_deposits, deposits(previous_thickness, current_thickness)
 
     def _fwh_common_factors(self, geometry: GeometryBatch, kin: dict[str, Array]):
         r_mag = _safe_distance(geometry.r_mag)
         r2 = r_mag * r_mag
         cos_theta = _cos_theta_with_unit_normals(geometry)
-        mr = _mr(geometry, kin)
+        mr = _rhat_dot(geometry, kin["mach"])
         one_minus_mr = _safe_one_minus_mr(mr)
         den2 = one_minus_mr * one_minus_mr
         den3 = den2 * one_minus_mr
@@ -1583,36 +1199,12 @@ def _empty_rotating_deposit_map(n_observers: int):
     )
 
 
-def _profile_section(owner: Any, name: str):
-    profiler = getattr(owner, "profiler", None)
-    if profiler is None:
-        return nullcontext()
-    return profiler.section(name)
-
-
-
-
-_QUADRUPOLE_ADVISORY_EMITTED: list[bool] = [False]
-
-
-def _quadrupole_advisory(max_mach: float) -> None:
-
-    if _QUADRUPOLE_ADVISORY_EMITTED[0]:
-        return
-    if not np.isfinite(max_mach) or max_mach <= _QUADRUPOLE_ADVISORY_MACH:
-        return
-    _QUADRUPOLE_ADVISORY_EMITTED[0] = True
-    print(
-        "[aconeko] WARNING: rotating FW-H has no quadrupole term, and the "
-        f"surface reaches |v|/c={max_mach:.3g}, above {_QUADRUPOLE_ADVISORY_MACH}.",
-        file=sys.stderr,
-    )
-
-
-def _geometry_propagation_cache_key(geometry_model: Any):
-    if hasattr(geometry_model, "propagation_cache_key"):
-        return geometry_model.propagation_cache_key()
-    return ()
+def _format_bytes(nbytes: int):
+    value = float(nbytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.2f} {unit}"
+        value /= 1024.0
 
 
 def _array_cache_fingerprint(values: Array) -> tuple[tuple[int, ...], str, bytes]:
@@ -1623,13 +1215,6 @@ def _array_cache_fingerprint(values: Array) -> tuple[tuple[int, ...], str, bytes
     digest.update(array.dtype.str.encode("ascii"))
     digest.update(memoryview(array).cast("B"))
     return tuple(array.shape), array.dtype.str, digest.digest()
-
-
-def _positive(value: float, name: str):
-    value = float(value)
-    if value <= 0.0:
-        raise ValueError(f"{name} must be positive.")
-    return value
 
 
 def _safe_distance(r_mag: Array):
@@ -1655,51 +1240,6 @@ def _unit_normals(source_normals: Array):
 def _cos_theta_with_unit_normals(geometry: GeometryBatch):
     normal_hat = _unit_normals(geometry.source_normals)
     return np.einsum("osj,sj->os", geometry.r_hat, normal_hat)
-
-
-def _rotating_source_kinematics(
-    source_geometry: SourceGeometry,
-    geometry_model: RotatingReferenceFrameGeometryModel,
-    sound_speed: float,
-):
-    """
-    Velocity, acceleration and Mach number of each source point in a rigid rotation around the axis.
-    The surface Mach number must stay below one.
-    """
-    points = np.asarray(source_geometry.points, dtype=float)
-    normal_hat = _unit_normals(source_geometry.normals)
-    rel = points - geometry_model.center[None, :]
-    omega = geometry_model.omega_vector
-    velocity = np.cross(omega[None, :], rel)
-    acceleration = np.cross(omega[None, :], velocity)
-    # Rate of change of the unit normals
-    normal_rotation = np.cross(omega[None, :], normal_hat)
-
-    mach = velocity / sound_speed
-    mach_squared = np.einsum("sj,sj->s", mach, mach)
-    if not np.all(np.isfinite(mach_squared)) or np.any(mach_squared >= 1.0):
-        maximum = float(np.sqrt(np.max(mach_squared)))
-        raise ValueError(
-            "rotating FW-H surface |v|/c must be finite and below 1, "
-            f"got max(|v|/c)={maximum:.17g}"
-        )
-    _quadrupole_advisory(float(np.sqrt(np.max(mach_squared))))
-    mach_dot = acceleration / sound_speed
-    return {
-        "velocity": velocity,
-        "acceleration": acceleration,
-        "mach": mach,
-        "mach_dot": mach_dot,
-        "mach_squared": mach_squared,
-        "normal_mach": np.einsum("sj,sj->s", mach, normal_hat),
-        "normal_velocity": np.einsum("sj,sj->s", velocity, normal_hat),
-        "normal_velocity_dot": np.zeros(points.shape[0], dtype=float),
-        "normal_rotation": normal_rotation,
-    }
-
-
-def _mr(geometry: GeometryBatch, kin: dict[str, Array]):
-    return _rhat_dot(geometry, kin["mach"])
 
 
 def _rhat_dot(geometry: GeometryBatch, source_vector: Array):

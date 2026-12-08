@@ -10,7 +10,8 @@ from aconeko import directivity
 from aconeko.config import ConfigLoader
 from aconeko.mesh import generate_plane_grid_with_topology
 from aconeko.receivers import create_receiver_set
-from helpers import load_signals, run_solver, solver_config, write_config, write_source
+from aconeko.run_aconeko import solve_main
+from helpers import load_signals, solver_config, write_config, write_source
 
 
 def receivers_of(tmp_path, receiver):
@@ -109,7 +110,7 @@ def test_an_arc_around_a_dipole_gives_the_cosine_pattern_in_the_polar_table(tmp_
         "reference_direction": [1.0, 0.0, 0.0], "angular_span_deg": [0.0, 180.0], "samples": [7],
         "bands": "octave",
     }}
-    run_solver(config, tmp_path)
+    assert solve_main([str(write_config(config, tmp_path / "case.yml"))]) == 0
 
     with np.load(tmp_path / "arc_polar.npz") as table:
         angles, overall = table["angle_deg"], table["overall_level_db"]

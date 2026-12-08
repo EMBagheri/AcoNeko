@@ -4,10 +4,9 @@ Processing of the source timesteps into the pressure signals of the receivers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import math
 from pathlib import Path
-import re
 
 import numpy as np
 
@@ -20,10 +19,10 @@ from .data import (
     SourceLayout,
     SourceStep,
     SourceStepPair,
-    SurfaceMetadata,
     SurfaceSet,
 )
 from .receivers import observer_batch_slices
+from .writers import move_outputs_into_place
 
 
 Array = np.ndarray
@@ -33,10 +32,11 @@ PendingKey = tuple[int, int, int]
 @dataclass(frozen=True)
 class _SurfacePartition:
     surface_id: int | None
-    metadata: SurfaceMetadata | None
     geometry: SourceGeometry
     local_mask: Array | None
     source_slice: slice
+    writer: object | None
+    pending: dict[PendingKey, AcousticBlock]
 
 
 def _surface_output_file(output_file, surface_id: int):
@@ -62,6 +62,10 @@ class AcousticStreamingProcessor:
     progress_reporter: object
     profiler: object
 
+    def __post_init__(self):
+        self.output_files = [Path(self.config.output.output_file)]
+        self._last_time_complete = None
+
     def run(self):
         success = False
         try:
@@ -76,9 +80,7 @@ class AcousticStreamingProcessor:
                 source_layout = self._source_layout_for_decomposition(global_source_size)
             with self.profiler.section("source_reader.read_static_geometry"):
                 source_geometry = self.source_reader.read_static_geometry(source_layout)
-            if self.config.acoustic_analogy.model != "fwh_permeable":
-                # Wall normals point out of the fluid, the analogies take them into the fluid
-                source_geometry = replace(source_geometry, normals=-source_geometry.normals)
+            source_geometry = self.acoustic_analogy.oriented_geometry(source_geometry)
             with self.profiler.section("receiver_provider.get_receivers"):
                 receivers = self.receiver_provider.get_receivers()
             self._print_run_recommendations(global_source_size, receivers)
@@ -88,24 +90,13 @@ class AcousticStreamingProcessor:
                 local_bounds = self._local_bounds_for_decomposition(source_geometry, receivers)
             with self.profiler.section("mpi.allreduce_bounds"):
                 global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
-            self._last_time_complete = None
 
             if self.config.source.mode == "hdf5_batch":
                 with self.profiler.section("processor.run_hdf5_total"):
-                    self._run_hdf5(
-                        source_layout=source_layout,
-                        source_geometry=source_geometry,
-                        receivers=receivers,
-                        global_bounds=global_bounds,
-                    )
+                    self._run_hdf5(source_layout, source_geometry, receivers, global_bounds)
             elif self.config.source.mode == "adios2_stream":
                 with self.profiler.section("processor.run_adios2_total"):
-                    self._run_adios2(
-                        source_layout=source_layout,
-                        source_geometry=source_geometry,
-                        receivers=receivers,
-                        global_bounds=global_bounds,
-                    )
+                    self._run_steps(source_layout, source_geometry, receivers, global_bounds)
             else:
                 raise ValueError(f"Unsupported source mode: {self.config.source.mode}")
             success = True
@@ -113,32 +104,7 @@ class AcousticStreamingProcessor:
             with self.profiler.section("source_reader.close"):
                 self.source_reader.close()
             if success:
-                self._publish_directivity_table()
                 self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
-
-    def _publish_directivity_table(self):
-        """
-        Writes the polar table of the directivity receivers for each output file.
-        """
-
-        if self.config.receiver.type != "directivity" or not self.mpi_context.is_root:
-            return
-        from .directivity import TooFewSamplesError, write_directivity_polar_table
-
-        surface_writers = getattr(self, "_permeable_surface_writers", None) or {}
-        outputs = [
-            _surface_output_file(self.config.output.output_file, surface_id)
-            for surface_id in sorted(surface_writers)
-        ] or [Path(self.config.output.output_file)]
-        for output_file in outputs:
-            try:
-                npz_path, csv_path, used, total = write_directivity_polar_table(self.config, output_file)
-            except TooFewSamplesError as error:
-                if self.mpi_context.should_print(self.config.display.print_rank):
-                    print(f"[aconeko] warning: {error}", flush=True)
-                continue
-            if self.mpi_context.should_print(self.config.display.print_rank):
-                print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
 
     def _apply_preprocessing_if_needed(self):
         """
@@ -195,13 +161,7 @@ class AcousticStreamingProcessor:
     def _output_observer_slices(self, receivers: ReceiverSet):
 
         observer_slices = list(self._owned_observer_slices(receivers))
-        if observer_slices:
-            return observer_slices
-        if (
-            self._uses_receiver_decomposition()
-            and self.config.output_format == "hdf5"
-            and self.config.parallel.parallel_io
-        ):
+        if not observer_slices and self._uses_receiver_decomposition() and self.writer.writes_on_all_ranks:
             return [self._receiver_owned_slice(receivers)]
         return observer_slices
 
@@ -225,7 +185,7 @@ class AcousticStreamingProcessor:
         n_receivers = int(receivers.count)
         ratio = float(n_receivers) / float(n_source)
 
-        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
+        if self.writer.writes_on_all_ranks:
             if ratio >= 10.0 and self.config.parallel.decomposition != "receiver":
                 print(
                     "[aconeko] INFO: "
@@ -241,415 +201,88 @@ class AcousticStreamingProcessor:
                     flush=True,
                 )
 
-        if self.config.acoustic_analogy.model == "fwh":
-            self._print_fwh_memory_estimate(n_source, receivers)
-        elif self.config.acoustic_analogy.model == "fwh_permeable":
-            self._print_permeable_fwh_memory_estimate(n_source, receivers)
-
-    def _print_fwh_memory_estimate(self, n_source: int, receivers: ReceiverSet):
         observer_slices = self._owned_observer_slices(receivers)
-        if not observer_slices:
-            return
-
-        max_receiver_batch = max(int(s.stop) - int(s.start) for s in observer_slices)
-        bytes_per_array = int(max_receiver_batch) * int(n_source) * np.dtype(float).itemsize
-        working_array_count = 12 #Arrays of shape (n_receiver_batch, n_source)
-        working_bytes = bytes_per_array * working_array_count
-        print(
-            "[aconeko] INFO: FWH estimated temporary array size per rank: "
-            f"n_receiver_batch={max_receiver_batch}, n_source={int(n_source)}, "
-            f"one_array={self._format_bytes(bytes_per_array)}, "
-            f"roughly {self._format_bytes(working_bytes)}.",
-            flush=True,
-        )
-        if working_bytes >= 2 * 1024**3 and self.config.streaming.observer_batch_size is None:
-            print(
-                "[aconeko] INFO: FWH temporary memory may be too large, "
-                "consider setting streaming.observer_batch_size to smaller values",
-                flush=True,
+        if observer_slices:
+            self.acoustic_analogy.print_memory_estimate(
+                max(int(s.stop) - int(s.start) for s in observer_slices),
+                n_source,
+                int(self._source_layout_for_decomposition(n_source).local_count),
             )
 
-    def _print_permeable_fwh_memory_estimate(self, n_source: int, receivers: ReceiverSet):
-        observer_slices = self._owned_observer_slices(receivers)
-        if not observer_slices:
-            return
 
-        max_receiver_batch = max(int(s.stop) - int(s.start) for s in observer_slices)
-        local_source_count = int(self._source_layout_for_decomposition(n_source).local_count)
-        n_entries = int(max_receiver_batch) * local_source_count
-        coefficient_bytes = n_entries * 7 * np.dtype(float).itemsize
-        print(
-            "[aconeko] INFO: permeable FWH deposit map "
-            "per rank: "
-            f"n_receiver_batch={max_receiver_batch}, n_source_local={local_source_count}, "
-            f"n_entries={n_entries}, 7 arrays, "
-            f"approximately {self._format_bytes(coefficient_bytes)}.",
-            flush=True,
-        )
-
-    @staticmethod
-    def _format_bytes(nbytes: int):
-        value = float(nbytes)
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if value < 1024.0 or unit == "TB":
-                return f"{value:.2f} {unit}"
-            value /= 1024.0
-
-
-    def _run_hdf5(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
+    def _run_hdf5(self, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
         """
         Reads the HDF5 source steps in pairs and deposits them on the output time grid.
         """
 
         with self.profiler.section("source_reader.configure_observer_time_window"):
-            if hasattr(self.source_reader, "configure_observer_time_window"):
-                self.source_reader.configure_observer_time_window(global_bounds)
+            self.source_reader.configure_observer_time_window(global_bounds)
 
         with self.profiler.section("source_reader.iter_step_handles"):
             handles = list(self.source_reader.iter_step_handles())
         if len(handles) < 2:
             raise ValueError("At least two HDF5 source steps are required.")
 
-        output_handles = handles
-        if hasattr(self.source_reader, "output_step_handles"):
-            output_handles = list(self.source_reader.output_step_handles())
+        output_handles = self.source_reader.output_step_handles()
+        output_handles = handles if output_handles is None else list(output_handles)
         if len(output_handles) < 2:
             raise ValueError("At least two HDF5 output timesteps are required.")
 
         with self.profiler.section("temporal_scheme.initialize_from_read_and_output_steps"):
             self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
         time_values = self.temporal_scheme.output_times_for_tau()
-        time_complete = self._time_complete_metadata(default_time_values=time_values)
-        self._remember_time_complete(time_complete)
+        time_complete = self.source_reader.time_complete()
+        if time_complete is None and len(time_values) > 0:
+            time_complete = (float(time_values[0]), float(time_values[-1]))
+        self._last_time_complete = time_complete
 
-        surface_partitions = self._stream_surface_partitions(
-            source_layout=source_layout,
-            source_geometry=source_geometry,
-        )
-        writer_active = self._should_open_writer()
-        surface_writers = self._surface_writers(
-            surface_partitions,
-            writer_active=writer_active,
-        )
-        opened_writers: list[object] = []
-        if writer_active:
-            try:
-                for partition in surface_partitions:
-                    writer = surface_writers[partition.surface_id]
-                    with self.profiler.section("writer.open"):
-                        writer.open(
-                            receivers,
-                            time_values=time_values,
-                            time_complete=time_complete,
-                        )
-                    opened_writers.append(writer)
-            except BaseException:
-                self._finish_writers(
-                    opened_writers, success=False
-                )
-                raise
+        self._run_steps(source_layout, source_geometry, receivers, global_bounds, handles, time_values, time_complete)
 
-        pending_by_surface: dict[
-            int | None, dict[PendingKey, AcousticBlock]
-        ] = {
-            partition.surface_id: {} for partition in surface_partitions
-        }
-        next_flush_index = 0
-        total_pairs = len(handles) - 1
-        writer_success = False
-        try:
-            with self.profiler.section("source_reader.read_step"):
-                previous_step = self.source_reader.read_step(handles[0], source_layout)
-            for pair_index, current_handle in enumerate(handles[1:]):
-                with self.profiler.section("source_reader.read_step"):
-                    current_step = self.source_reader.read_step(current_handle, source_layout)
-                with self.profiler.section("temporal_scheme.validate_step_pair"):
-                    self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
-
-                for partition in surface_partitions:
-                    surface_id = partition.surface_id
-                    self._deposit_step_pair(
-                        pending=pending_by_surface[surface_id],
-                        source_geometry=partition.geometry,
-                        receivers=receivers,
-                        step_pair=SourceStepPair(
-                            previous=self._surface_step(
-                                previous_step, partition
-                            ),
-                            current=self._surface_step(
-                                current_step, partition
-                            ),
-                        ),
-                        output_index_min=next_flush_index,
-                        output_index_max=None,
-                    )
-
-                # Flush the output times that later source steps cannot reach
-                with self.profiler.section("temporal_scheme.ready_output_index_stop"):
-                    ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
-                ready_stop = max(next_flush_index, ready_stop_candidate)
-                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
-                if flush_stop > next_flush_index:
-                    for partition in surface_partitions:
-                        surface_id = partition.surface_id
-                        self._flush_deposited_indices(
-                            pending=pending_by_surface[surface_id],
-                            receivers=receivers,
-                            time_indices=range(
-                                next_flush_index, flush_stop
-                            ),
-                            writer_active=writer_active,
-                            writer=surface_writers[surface_id],
-                        )
-                    next_flush_index = flush_stop
-
-                previous_step = current_step
-                self._progress_offline(pair_index + 1, total_pairs, f"timestep {current_handle.step_index}")
-
-            # Flush the remaining output times on all ranks
-            common_final_stop = max(next_flush_index, len(time_values))
-            for pending in pending_by_surface.values():
-                if pending:
-                    common_final_stop = max(
-                        common_final_stop,
-                        max(key[0] for key in pending) + 1,
-                    )
-            if self.mpi_context.is_mpi:
-                common_final_stop = int(
-                    max(self.mpi_context.allgather(common_final_stop))
-                )
-
-            surface_final_stops = []
-            for partition in surface_partitions:
-                surface_id = partition.surface_id
-                surface_final_stops.append(
-                    self._flush_remaining_deposited_indices(
-                        pending=pending_by_surface[surface_id],
-                        receivers=receivers,
-                        next_flush_index=next_flush_index,
-                        writer_active=writer_active,
-                        minimum_stop=common_final_stop,
-                        writer=surface_writers[surface_id],
-                    )
-                )
-            if len(set(surface_final_stops)) > 1:
-                raise RuntimeError(
-                    "Per-surface HDF5 replay produced inconsistent output "
-                    f"windows: {surface_final_stops}."
-                )
-            writer_success = True
-        finally:
-            if opened_writers:
-                with self.profiler.section("writer.close"):
-                    self._finish_writers(
-                        opened_writers, success=writer_success
-                    )
-
-
-    def _run_adios2(self, *, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
-        """
-        Streams the source steps of several permeable surfaces into one output file per surface.
-        """
-
-        surface_partitions = self._stream_surface_partitions(
-            source_layout=source_layout,
-            source_geometry=source_geometry,
-        )
-        if len(surface_partitions) == 1:
-            self._run_adios2_single_deposit(
-                source_layout=source_layout,
-                source_geometry=source_geometry,
-                receivers=receivers,
-                global_bounds=global_bounds,
-            )
-            return
-
-        writer_active = self._should_open_writer()
-        surface_writers = self._surface_writers(
-            surface_partitions,
-            writer_active=writer_active,
-        )
-        opened_writers: list[object] = []
-        if writer_active:
-            try:
-                for partition in surface_partitions:
-                    writer = surface_writers[partition.surface_id]
-                    with self.profiler.section("writer.open"):
-                        writer.open(receivers, time_values=None, time_complete=None)
-                    opened_writers.append(writer)
-            except BaseException:
-                self._finish_writers(
-                    opened_writers, success=False
-                )
-                raise
-
-        pending_by_surface: dict[int | None, dict[PendingKey, AcousticBlock]] = {
-            partition.surface_id: {} for partition in surface_partitions
-        }
-        previous_step: SourceStep | None = None
-        first_source_time: float | None = None
-        last_source_time: float | None = None
-        next_flush_index = 0
-        pair_count = 0
-        step_count = 0
-
-        writer_success = False
-        try:
-            for handle in self.source_reader.iter_step_handles():
-                step_count += 1
-                with self.profiler.section("source_reader.read_step"):
-                    current_step = self.source_reader.read_step(handle, source_layout)
-                self._progress_stream(
-                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
-                )
-
-                if first_source_time is None:
-                    first_source_time = float(current_step.time)
-                last_source_time = float(current_step.time)
-
-                if previous_step is None:
-                    previous_step = current_step
-                    continue
-
-                if self.temporal_scheme.bounds is None:
-                    with self.profiler.section("temporal_scheme.initialize_streaming"):
-                        self.temporal_scheme.initialize_streaming(previous_step, current_step, global_bounds)
-                else:
-                    with self.profiler.section("temporal_scheme.validate_step_pair"):
-                        self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
-
-                for partition in surface_partitions:
-                    surface_id = partition.surface_id
-                    self._deposit_step_pair(
-                        pending=pending_by_surface[surface_id],
-                        source_geometry=partition.geometry,
-                        receivers=receivers,
-                        step_pair=SourceStepPair(
-                            previous=self._surface_step(previous_step, partition),
-                            current=self._surface_step(current_step, partition),
-                        ),
-                        output_index_min=next_flush_index,
-                        output_index_max=None,
-                    )
-
-                with self.profiler.section("temporal_scheme.ready_output_index_stop"):
-                    ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
-                ready_stop = max(next_flush_index, ready_stop_candidate)
-                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
-                if flush_stop > next_flush_index:
-                    if writer_active:
-                        for writer in opened_writers:
-                            self._refresh_stream_time_complete(
-                                first_source_time=first_source_time,
-                                last_source_time=current_step.time,
-                                last_output_index=flush_stop - 1,
-                                global_bounds=global_bounds,
-                                update_writer=True,
-                                writer=writer,
-                            )
-                    for partition in surface_partitions:
-                        surface_id = partition.surface_id
-                        self._flush_deposited_indices(
-                            pending=pending_by_surface[surface_id],
-                            receivers=receivers,
-                            time_indices=range(next_flush_index, flush_stop),
-                            writer_active=writer_active,
-                            writer=surface_writers[surface_id],
-                        )
-                    next_flush_index = flush_stop
-
-                self._progress_stream(
-                    f"processed source_pair={pair_count + 1}, flushed_output_before={next_flush_index}"
-                )
-                previous_step = current_step
-                pair_count += 1
-
-            self._require_two_online_steps(step_count)
-            common_final_stop = int(next_flush_index)
-            for pending in pending_by_surface.values():
-                if pending:
-                    common_final_stop = max(
-                        common_final_stop,
-                        max(key[0] for key in pending) + 1,
-                    )
-            if self.mpi_context.is_mpi:
-                common_final_stop = int(
-                    max(self.mpi_context.allgather(common_final_stop))
-                )
-
-            surface_final_stops = []
-            for partition in surface_partitions:
-                surface_id = partition.surface_id
-                surface_final_stops.append(
-                    self._flush_remaining_deposited_indices(
-                        pending=pending_by_surface[surface_id],
-                        receivers=receivers,
-                        next_flush_index=next_flush_index,
-                        writer_active=writer_active,
-                        minimum_stop=common_final_stop,
-                        writer=surface_writers[surface_id],
-                    )
-                )
-            if surface_final_stops:
-                next_flush_index = surface_final_stops[0]
-            self._progress_stream(f"final flush output_before={next_flush_index}")
-            if writer_active:
-                for writer in opened_writers:
-                    self._update_stream_time_complete(
-                        first_source_time=first_source_time,
-                        last_source_time=last_source_time,
-                        last_output_index=next_flush_index - 1,
-                        global_bounds=global_bounds,
-                        writer=writer,
-                    )
-            writer_success = True
-        finally:
-            if opened_writers:
-                with self.profiler.section("writer.close"):
-                    self._finish_writers(
-                        opened_writers, success=writer_success
-                    )
-
-    def _run_adios2_single_deposit(
+    def _run_steps(
         self,
-        *,
         source_layout,
         source_geometry,
         receivers: ReceiverSet,
         global_bounds,
+        handles=None,
+        time_values=None,
+        time_complete=None,
     ):
         """
-        Streams the source steps of one source surface into the output file.
+        Reads one source step at a time and deposits previous_step and current_step on every partition.
         """
 
-        writer_active = self._should_open_writer()
-        if writer_active:
-            with self.profiler.section("writer.open"):
-                self.writer.open(receivers, time_values=None, time_complete=None)
+        partitions = self._surface_partitions(source_layout, source_geometry)
+        writers: list[object] = []
+        try:
+            for partition in partitions:
+                if partition.writer is not None:
+                    with self.profiler.section("writer.open"):
+                        partition.writer.open(receivers, time_values=time_values, time_complete=time_complete)
+                    writers.append(partition.writer)
+        except BaseException:
+            self._finish_writers(writers, success=False)
+            raise
 
-        pending: dict[PendingKey, AcousticBlock] = {}
         previous_step: SourceStep | None = None
-        first_source_time: float | None = None
-        last_source_time: float | None = None
+        first_source_time = None
         next_flush_index = 0
         pair_count = 0
         step_count = 0
-
         writer_success = False
         try:
-            for handle in self.source_reader.iter_step_handles():
+            for handle in handles or self.source_reader.iter_step_handles():
                 step_count += 1
                 with self.profiler.section("source_reader.read_step"):
                     current_step = self.source_reader.read_step(handle, source_layout)
-                self._progress_stream(
-                    f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}"
-                )
-
-                if first_source_time is None:
-                    first_source_time = float(current_step.time)
-                last_source_time = float(current_step.time)
-
+                if handles is None:
+                    self._progress_stream(
+                        f"received write_step={handle.write_step}, t={handle.time:.6e}, dt={handle.dt:.6e}",
+                        "step-received",
+                        handle.write_step + 1,
+                    )
                 if previous_step is None:
+                    first_source_time = float(current_step.time)
                     previous_step = current_step
                     continue
 
@@ -659,94 +292,73 @@ class AcousticStreamingProcessor:
                 else:
                     with self.profiler.section("temporal_scheme.validate_step_pair"):
                         self.temporal_scheme.validate_step_pair(previous_step.time, current_step.time)
+                for partition in partitions:
+                    self._deposit_step_pair(partition, receivers, previous_step, current_step, next_flush_index)
 
-                self._deposit_step_pair(
-                    pending=pending,
-                    source_geometry=source_geometry,
-                    receivers=receivers,
-                    step_pair=SourceStepPair(previous=previous_step, current=current_step),
-                    output_index_min=next_flush_index,
-                    output_index_max=None,
-                )
-
+                # Flush the output times that later source steps cannot reach
                 with self.profiler.section("temporal_scheme.ready_output_index_stop"):
                     ready_stop_candidate = self.temporal_scheme.ready_output_index_stop(current_step.time)
-                ready_stop = max(next_flush_index, ready_stop_candidate)
-                flush_stop = self._ready_flush_stop(next_flush_index, ready_stop)
+                flush_stop = self._ready_flush_stop(next_flush_index, max(next_flush_index, ready_stop_candidate))
                 if flush_stop > next_flush_index:
-                    if writer_active:
-                        self._refresh_stream_time_complete(
-                            first_source_time=first_source_time,
-                            last_source_time=current_step.time,
-                            last_output_index=flush_stop - 1,
-                            global_bounds=global_bounds,
-                            update_writer=True,
-                        )
-                    self._flush_deposited_indices(
-                        pending=pending,
-                        receivers=receivers,
-                        time_indices=range(next_flush_index, flush_stop),
-                        writer_active=writer_active,
-                    )
+                    if handles is None:
+                        self._set_time_complete(writers, first_source_time, current_step.time, flush_stop - 1, global_bounds)
+                    for partition in partitions:
+                        self._flush_deposited_indices(partition, receivers, range(next_flush_index, flush_stop))
                     next_flush_index = flush_stop
 
-                self._progress_stream(
-                    f"processed source_pair={pair_count + 1}, flushed_output_before={next_flush_index}"
-                )
                 previous_step = current_step
                 pair_count += 1
+                if handles is None:
+                    self._progress_stream(
+                        f"processed source_pair={pair_count}, flushed_output_before={next_flush_index}",
+                        "source-pair-processed",
+                        pair_count,
+                    )
+                else:
+                    self._progress_offline(pair_count, len(handles) - 1, f"timestep {handle.step_index}")
 
-            self._require_two_online_steps(step_count)
-            next_flush_index = self._flush_remaining_deposited_indices(
-                pending=pending,
-                receivers=receivers,
-                next_flush_index=next_flush_index,
-                writer_active=writer_active,
-            )
-            self._progress_stream(f"final flush output_before={next_flush_index}")
-            if writer_active:
-                self._update_stream_time_complete(
-                    first_source_time=first_source_time,
-                    last_source_time=last_source_time,
-                    last_output_index=next_flush_index - 1,
-                    global_bounds=global_bounds,
+            if handles is None and step_count < 2:
+                raise RuntimeError(
+                    "Source stream ended after "
+                    f"{step_count} dynamic timestep(s), at least two "
+                    "are required."
                 )
+
+            # Flush the remaining output times on all ranks
+            final_stop = next_flush_index if time_values is None else max(next_flush_index, len(time_values))
+            for partition in partitions:
+                if partition.pending:
+                    final_stop = max(final_stop, max(key[0] for key in partition.pending) + 1)
+            if self.mpi_context.is_mpi:
+                final_stop = int(max(self.mpi_context.allgather(final_stop)))
+            if final_stop > next_flush_index:
+                for partition in partitions:
+                    self._flush_deposited_indices(partition, receivers, range(next_flush_index, final_stop))
+            if handles is None:
+                self._progress_stream(f"final flush output_before={final_stop}", "output-flushed", final_stop)
+                self._set_time_complete(writers, first_source_time, previous_step.time, final_stop - 1, global_bounds)
             writer_success = True
         finally:
-            if writer_active:
+            if writers:
                 with self.profiler.section("writer.close"):
-                    self._finish_writer(self.writer, success=writer_success)
+                    self._finish_writers(writers, success=writer_success)
 
-    def _stream_surface_partitions(
-        self,
-        *,
-        source_layout: SourceLayout,
-        source_geometry: SourceGeometry,
-    ):
+    def _surface_partitions(self, source_layout: SourceLayout, source_geometry: SourceGeometry):
+        """
+        Returns the partitions of the local source points, one per surface if the analogy sets separate_surfaces.
+        """
+
+        writes = self.writer.writes_on_all_ranks or self.mpi_context.is_root
         surface_set = source_geometry.surface_set
-        if (
-            self.config.acoustic_analogy.model != "fwh_permeable"
-            or surface_set is None
-        ):
+        if not self.acoustic_analogy.separate_surfaces or surface_set is None or len(surface_set.surfaces) == 1:
             return [
                 _SurfacePartition(
                     surface_id=None,
-                    metadata=None,
                     geometry=source_geometry,
                     local_mask=None,
                     source_slice=source_geometry.source_slice,
-                )
-            ]
-
-        if len(surface_set.surfaces) == 1:
-            surface = surface_set.surfaces[0]
-            return [
-                _SurfacePartition(
-                    surface_id=surface.surface_id,
-                    metadata=surface,
-                    geometry=source_geometry,
-                    local_mask=None,
-                    source_slice=source_geometry.source_slice,
+                    writer=self.writer if writes else None,
+                    pending={},
                 )
             ]
 
@@ -762,6 +374,11 @@ class AcousticStreamingProcessor:
                 f"{local_surface_ids.shape}."
             )
 
+        output_file = self.config.output.output_file
+        self.output_files = [
+            _surface_output_file(output_file, surface_id)
+            for surface_id in sorted(surface.surface_id for surface in surface_set.surfaces)
+        ]
         partitions: list[_SurfacePartition] = []
         for surface_index, surface in enumerate(surface_set.surfaces):
             local_mask = local_surface_ids == surface.surface_id
@@ -778,7 +395,6 @@ class AcousticStreamingProcessor:
             partitions.append(
                 _SurfacePartition(
                     surface_id=surface.surface_id,
-                    metadata=surface,
                     geometry=SourceGeometry(
                         points=np.asarray(source_geometry.points)[local_mask],
                         normals=np.asarray(source_geometry.normals)[local_mask],
@@ -790,6 +406,8 @@ class AcousticStreamingProcessor:
                     ),
                     local_mask=local_mask,
                     source_slice=surface_slice,
+                    writer=self.writer.for_output_file(_surface_output_file(output_file, surface.surface_id)) if writes else None,
+                    pending={},
                 )
             )
         return partitions
@@ -823,78 +441,33 @@ class AcousticStreamingProcessor:
             rho_dot=masked(step.rho_dot),
         )
 
-    def _surface_writers(
-        self,
-        partitions: list[_SurfacePartition],
-        *,
-        writer_active: bool,
-    ):
-        if len(partitions) == 1 or not writer_active:
-            return {partition.surface_id: self.writer for partition in partitions}
-
-        writers = {}
-        for partition in partitions:
-            assert partition.surface_id is not None
-            output_file = _surface_output_file(
-                self.config.output.output_file,
-                partition.surface_id,
-            )
-            writers[partition.surface_id] = self._clone_writer_for_surface(
-                surface_id=partition.surface_id,
-                output_file=output_file,
-            )
-        self._permeable_surface_writers = dict(writers)
-        return writers
-
-    def _clone_writer_for_surface(self, *, surface_id: int, output_file: Path):
-        writer_config = getattr(self.writer, "config", None)
-        if writer_config is None:
-            raise RuntimeError(
-                "Multi-surface permeable FW-H output requires a writer with a "
-                "config attribute."
-            )
-        surface_config = replace(
-            writer_config,
-            output=replace(writer_config.output, output_file=output_file),
-        )
-        kwargs = {"config": surface_config}
-        if hasattr(self.writer, "mpi_context"):
-            kwargs["mpi_context"] = self.writer.mpi_context
-        try:
-            return type(self.writer)(**kwargs)
-        except TypeError as exc:
-            raise RuntimeError(
-                f"Writer {type(self.writer).__name__} cannot be cloned for "
-                f"permeable surface_id={surface_id}."
-            ) from exc
-
-
     def _deposit_step_pair(
         self,
-        *,
-        pending: dict[PendingKey, AcousticBlock],
-        source_geometry,
+        partition: _SurfacePartition,
         receivers: ReceiverSet,
-        step_pair: SourceStepPair,
+        previous_step: SourceStep,
+        current_step: SourceStep,
         output_index_min: int,
-        output_index_max: int | None,
     ):
+        step_pair = SourceStepPair(
+            previous=self._surface_step(previous_step, partition),
+            current=self._surface_step(current_step, partition),
+        )
         for observer_slice in self._owned_observer_slices(receivers):
             receiver_points = receivers.points[observer_slice]
             with self.profiler.section("acoustic_analogy.compute_deposited_partials"):
                 local_blocks = self.acoustic_analogy.compute_deposited_partials(
-                    source_geometry=source_geometry,
+                    source_geometry=partition.geometry,
                     step_pair=step_pair,
                     receiver_points=receiver_points,
                     observer_slice=observer_slice,
                     geometry_model=self.geometry_model,
                     temporal_scheme=self.temporal_scheme,
                     output_index_min=output_index_min,
-                    output_index_max=output_index_max,
                 )
             with self.profiler.section("processor.add_pending_blocks"):
                 for block in local_blocks:
-                    self._add_pending_block(pending, block)
+                    self._add_pending_block(partition.pending, block)
 
     def _add_pending_block(self, pending: dict[PendingKey, AcousticBlock], block: AcousticBlock):
         receiver_slice = self._normalized_observer_slice(block.observer_slice)
@@ -922,11 +495,7 @@ class AcousticStreamingProcessor:
             stored.p_thickness += np.asarray(block.p_thickness, dtype=float)
 
     def _uses_batched_parallel_flush(self):
-        return (
-            self.config.output_format == "hdf5"
-            and self.config.parallel.parallel_io
-            and self.config.output.update.reduction_block_size > 1
-        )
+        return self.writer.writes_on_all_ranks and self.config.output.update.reduction_block_size > 1
 
     def _ready_flush_stop(self, next_flush_index: int, ready_stop: int):
         block_size = int(self.config.streaming.timestep_batch_size)
@@ -940,54 +509,9 @@ class AcousticStreamingProcessor:
             return int(next_flush_index)
         return int(next_flush_index) + (ready_count // block_size) * block_size
 
-    def _flush_remaining_deposited_indices(
-        self,
-        *,
-        pending: dict[PendingKey, AcousticBlock],
-        receivers: ReceiverSet,
-        next_flush_index: int,
-        writer_active: bool,
-        minimum_stop: int | None = None,
-        writer=None,
-    ):
-        local_final_stop = int(next_flush_index)
-        if minimum_stop is not None:
-            local_final_stop = max(local_final_stop, int(minimum_stop))
-        if pending:
-            local_final_stop = max(local_final_stop, max(key[0] for key in pending) + 1)
-
-        if self.mpi_context.is_mpi:
-            final_stop = int(max(self.mpi_context.allgather(local_final_stop)))
-        else:
-            final_stop = int(local_final_stop)
-
-        if final_stop > next_flush_index:
-            self._flush_deposited_indices(
-                pending=pending,
-                receivers=receivers,
-                time_indices=range(next_flush_index, final_stop),
-                writer_active=writer_active,
-                writer=writer,
-            )
-        return final_stop
-
-    def _flush_deposited_indices(
-        self,
-        *,
-        pending: dict[PendingKey, AcousticBlock],
-        receivers: ReceiverSet,
-        time_indices,
-        writer_active: bool,
-        writer=None,
-    ):
+    def _flush_deposited_indices(self, partition: _SurfacePartition, receivers: ReceiverSet, time_indices):
         if self._uses_batched_parallel_flush():
-            self._flush_deposited_indices_batched(
-                pending=pending,
-                receivers=receivers,
-                time_indices=time_indices,
-                writer_active=writer_active,
-                writer=writer,
-            )
+            self._flush_deposited_indices_batched(partition, receivers, time_indices)
             return
 
         observer_slices = self._output_observer_slices(receivers)
@@ -998,28 +522,19 @@ class AcousticStreamingProcessor:
             for observer_slice in observer_slices:
                 receiver_slice = self._normalized_observer_slice(observer_slice)
                 key = (int(time_index), receiver_slice.start, receiver_slice.stop)
-                block = pending.pop(key, None)
+                block = partition.pending.pop(key, None)
                 if block is None:
                     with self.profiler.section("processor.zero_block"):
                         block = self._zero_block(time_index=int(time_index), time_value=time_value, receiver_slice=receiver_slice)
                 with self.profiler.section("processor.reduce_block"):
                     reduced_block = self._reduce_block(block)
-                if writer_active and reduced_block is not None:
+                if partition.writer is not None and reduced_block is not None:
                     reduced_blocks.append(reduced_block)
-            if writer_active and reduced_blocks:
+            if partition.writer is not None and reduced_blocks:
                 with self.profiler.section("writer.write_block"):
-                    target_writer = self.writer if writer is None else writer
-                    target_writer.write_blocks(reduced_blocks)
+                    partition.writer.write_blocks(reduced_blocks)
 
-    def _flush_deposited_indices_batched(
-        self,
-        *,
-        pending: dict[PendingKey, AcousticBlock],
-        receivers: ReceiverSet,
-        time_indices,
-        writer_active: bool,
-        writer=None,
-    ):
+    def _flush_deposited_indices_batched(self, partition: _SurfacePartition, receivers: ReceiverSet, time_indices):
         time_indices = list(time_indices)
         block_size = int(self.config.output.update.reduction_block_size)
         observer_slices = self._output_observer_slices(receivers)
@@ -1038,7 +553,7 @@ class AcousticStreamingProcessor:
                         time_value = self.temporal_scheme.output_time_for_index(int(time_index))
                     block_times.append(float(time_value))
                     key = (int(time_index), receiver_slice.start, receiver_slice.stop)
-                    block = pending.pop(key, None)
+                    block = partition.pending.pop(key, None)
                     if block is None:
                         continue
                     values = np.asarray(block.p_acou, dtype=float)
@@ -1053,7 +568,7 @@ class AcousticStreamingProcessor:
                         with self.profiler.section("mpi.allreduce_sum.p_acou"):
                             reduced_values = self.mpi_context.allreduce_sum(local_values)
 
-                if writer_active:
+                if partition.writer is not None:
                     output_blocks.extend(
                         [
                         AcousticBlock(
@@ -1065,10 +580,9 @@ class AcousticStreamingProcessor:
                         for row, time_index in enumerate(block_indices)
                         ]
                     )
-            if writer_active and output_blocks:
+            if partition.writer is not None and output_blocks:
                 with self.profiler.section("writer.write_block"):
-                    target_writer = self.writer if writer is None else writer
-                    target_writer.write_blocks(output_blocks)
+                    partition.writer.write_blocks(output_blocks)
 
     def _zero_block(self, *, time_index: int, time_value: float, receiver_slice: slice):
         count = receiver_slice.stop - receiver_slice.start
@@ -1089,7 +603,7 @@ class AcousticStreamingProcessor:
         return slice(start, stop)
 
     def _reduce_block(self, block: AcousticBlock):
-        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
+        if self.writer.writes_on_all_ranks:
             if self._uses_receiver_decomposition():
                 return block
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
@@ -1106,7 +620,7 @@ class AcousticStreamingProcessor:
 
         p_loading = None
         p_thickness = None
-        if self.config.output_format == "npz":
+        if self.writer.stores_noise_terms:
             local_loading = block.p_loading if block.p_loading is not None else block.p_acou
             local_thickness = block.p_thickness if block.p_thickness is not None else np.zeros_like(block.p_acou)
             with self.profiler.section("mpi.reduce_sum.p_loading"):
@@ -1126,132 +640,53 @@ class AcousticStreamingProcessor:
             p_thickness=p_thickness,
         )
 
-    def _time_complete_metadata(self, *, default_time_values: Array | None = None):
-        if hasattr(self.source_reader, "time_complete"):
-            value = self.source_reader.time_complete()
-            if value is not None:
-                return value
-        if default_time_values is not None and len(default_time_values) > 0:
-            return (float(default_time_values[0]), float(default_time_values[-1]))
-        return None
-
-    def _remember_time_complete(self, time_complete):
-        self._last_time_complete = time_complete
-        return time_complete
-
-    def _time_complete_text(self, time_complete=None):
-        if time_complete is None:
-            time_complete = getattr(self, "_last_time_complete", None)
-        if time_complete is None:
-            return "time_complete=[nan, nan]"
-        arr = np.asarray(time_complete, dtype=float).reshape(-1)
-        if arr.size < 2 or not np.all(np.isfinite(arr[:2])):
-            return "time_complete=[nan, nan]"
-        return f"time_complete=[{arr[0]:.6e}, {arr[1]:.6e}]"
-
-    def _append_time_complete_to_message(self, message: str):
-        return f"{message} | {self._time_complete_text()}"
-
-    @staticmethod
-    def _require_two_online_steps(step_count: int):
-        if int(step_count) < 2:
-            raise RuntimeError(
-                "Source stream ended after "
-                f"{int(step_count)} dynamic timestep(s), at least two "
-                "are required."
-            )
-
-    def _compute_time_complete(
+    def _set_time_complete(
         self,
-        *,
-        first_source_time: float | None,
-        last_source_time: float | None,
-        first_output_index: int,
+        writers: list[object],
+        first_source_time: float,
+        last_source_time: float,
         last_output_index: int,
-        global_bounds,
+        global_bounds: PropagationBounds,
     ):
-        if (
-            first_source_time is None
-            or last_source_time is None
-            or last_output_index < first_output_index
-            or self.temporal_scheme.dt_effective is None
-        ):
-            return (float("nan"), float("nan"))
+        """
+        Sets time_complete in the writers for the output times up to last_output_index.
+        """
 
-        first_output_time = self.temporal_scheme.output_time_for_index(int(first_output_index))
-        last_output_time = self.temporal_scheme.output_time_for_index(int(last_output_index))
-        receiver_min = getattr(global_bounds, "receiver_min_delay", None)
-        receiver_max = getattr(global_bounds, "receiver_max_delay", None)
-        if receiver_min is not None and receiver_max is not None:
-            receiver_min = np.asarray(receiver_min, dtype=float)
-            receiver_max = np.asarray(receiver_max, dtype=float)
-            complete_start = np.maximum(float(first_output_time), float(first_source_time) + receiver_max)
-            complete_end = np.minimum(float(last_output_time), float(last_source_time) + receiver_min)
-            time_complete = np.column_stack((complete_start, complete_end))
-            invalid = time_complete[:, 0] > time_complete[:, 1]
-            time_complete[invalid, :] = np.nan
-            return time_complete
-
-        complete_start = max(float(first_output_time), float(first_source_time) + float(global_bounds.t_max_delay))
-        complete_end = min(float(last_output_time), float(last_source_time) + float(global_bounds.t_min_delay))
-        if complete_start <= complete_end:
-            return (float(complete_start), float(complete_end))
-        return (float("nan"), float("nan"))
-
-    def _refresh_stream_time_complete(
-        self,
-        *,
-        first_source_time: float | None,
-        last_source_time: float | None,
-        last_output_index: int,
-        global_bounds,
-        update_writer: bool,
-        writer=None,
-    ):
-        time_complete = self._compute_time_complete(
-            first_source_time=first_source_time,
-            last_source_time=last_source_time,
-            first_output_index=0,
-            last_output_index=int(last_output_index),
-            global_bounds=global_bounds,
-        )
-        self._remember_time_complete(time_complete)
-        target_writer = self.writer if writer is None else writer
-        if update_writer and hasattr(target_writer, "set_time_complete"):
-            with self.profiler.section("writer.set_time_complete"):
-                target_writer.set_time_complete(time_complete)
-        return time_complete
-
-    def _update_stream_time_complete(
-        self,
-        *,
-        first_source_time: float | None,
-        last_source_time: float | None,
-        last_output_index: int,
-        global_bounds,
-        writer=None,
-    ):
-        time_complete = self._refresh_stream_time_complete(
-            first_source_time=first_source_time,
-            last_source_time=last_source_time,
-            last_output_index=last_output_index,
-            global_bounds=global_bounds,
-            update_writer=True,
-            writer=writer,
-        )
-        return time_complete
-
-    def _should_open_writer(self):
-        if self.config.output_format == "hdf5" and self.config.parallel.parallel_io:
-            return True
-        return self.mpi_context.is_root
-
-    @staticmethod
-    def _finish_writer(writer, *, success: bool):
-        if success:
-            writer.close()
+        if not writers:
             return
-        writer.abort()
+        if last_output_index < 0 or self.temporal_scheme.dt_effective is None:
+            time_complete = (float("nan"), float("nan"))
+        else:
+            first_output_time = self.temporal_scheme.output_time_for_index(0)
+            last_output_time = self.temporal_scheme.output_time_for_index(int(last_output_index))
+            if global_bounds.receiver_min_delay is not None and global_bounds.receiver_max_delay is not None:
+                receiver_min = np.asarray(global_bounds.receiver_min_delay, dtype=float)
+                receiver_max = np.asarray(global_bounds.receiver_max_delay, dtype=float)
+                complete_start = np.maximum(float(first_output_time), float(first_source_time) + receiver_max)
+                complete_end = np.minimum(float(last_output_time), float(last_source_time) + receiver_min)
+                time_complete = np.column_stack((complete_start, complete_end))
+                invalid = time_complete[:, 0] > time_complete[:, 1]
+                time_complete[invalid, :] = np.nan
+            else:
+                complete_start = max(float(first_output_time), float(first_source_time) + float(global_bounds.t_max_delay))
+                complete_end = min(float(last_output_time), float(last_source_time) + float(global_bounds.t_min_delay))
+                if complete_start <= complete_end:
+                    time_complete = (float(complete_start), float(complete_end))
+                else:
+                    time_complete = (float("nan"), float("nan"))
+
+        self._last_time_complete = time_complete
+        for writer in writers:
+            with self.profiler.section("writer.set_time_complete"):
+                writer.set_time_complete(time_complete)
+
+    def _with_time_complete(self, message: str):
+        if self._last_time_complete is None:
+            return f"{message} | time_complete=[nan, nan]"
+        arr = np.asarray(self._last_time_complete, dtype=float).reshape(-1)
+        if arr.size < 2 or not np.all(np.isfinite(arr[:2])):
+            return f"{message} | time_complete=[nan, nan]"
+        return f"{message} | time_complete=[{arr[0]:.6e}, {arr[1]:.6e}]"
 
     @staticmethod
     def _finish_writers(writers, *, success: bool):
@@ -1265,8 +700,6 @@ class AcousticStreamingProcessor:
         try:
             for writer in writers:
                 writer.prepare()
-            from .writers import move_outputs_into_place
-
             move_outputs_into_place(writers)
         except BaseException:
             for writer in reversed(writers):
@@ -1278,28 +711,13 @@ class AcousticStreamingProcessor:
             self.progress_reporter.offline_progress(
                 completed,
                 total,
-                message=self._append_time_complete_to_message(message),
+                message=self._with_time_complete(message),
             )
 
-    def _progress_stream(self, message: str):
+    def _progress_stream(self, message: str, stage: str, current: int):
         if self.mpi_context.should_print(self.config.display.print_rank):
-            stage = "stream-event"
-            current = 0
-            patterns = (
-                ("step-received", r"^received write_step=(\d+)"),
-                ("source-pair-processed", r"^processed source_pair=(\d+)"),
-                ("output-flushed", r"^final flush output_before=(\d+)"),
-            )
-            for candidate_stage, pattern in patterns:
-                match = re.match(pattern, message)
-                if match is not None:
-                    stage = candidate_stage
-                    current = int(match.group(1))
-                    if stage == "step-received":
-                        current += 1
-                    break
             self.progress_reporter.stream_event(
-                self._append_time_complete_to_message(message),
+                self._with_time_complete(message),
                 stage=stage,
                 current=current,
                 total=0,
