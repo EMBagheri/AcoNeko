@@ -10,8 +10,8 @@ from .contract import (
     REGION_BOX,
     REGION_SPHERE,
     VolumeStaticData,
-    _half_hann,
     combined_window_value,
+    half_hann,
     region_window_values,
 )
 from .errors import InterpolationError
@@ -33,11 +33,11 @@ def region_values_at_points(static: VolumeStaticData, points: np.ndarray) -> np.
             center = 0.5 * (static.box_min[ordinal] + static.box_max[ordinal])
             value = np.ones(len(xyz), dtype=np.float64)
             for axis in range(3):
-                value *= _half_hann(np.abs(xyz[:, axis] - center[axis]), core[axis], width[axis])
+                value *= half_hann(np.abs(xyz[:, axis] - center[axis]), core[axis], width[axis])
             result[ordinal] = value
         elif int(kind) == REGION_SPHERE:
             distance = np.linalg.norm(xyz - static.sphere_center[ordinal], axis=1)
-            result[ordinal] = _half_hann(distance, float(core[0]), float(width[0]))
+            result[ordinal] = half_hann(distance, float(core[0]), float(width[0]))
         else:
             raise InterpolationError("window-region-type", f"unsupported region_type {int(kind)}")
     return np.ascontiguousarray(result)

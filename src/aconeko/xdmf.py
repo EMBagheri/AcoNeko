@@ -58,7 +58,7 @@ def write_mic_array_xdmf(
         Name of the HDF5 file in the XDMF.
     """
 
-    with _atomic_xdmf_text(hdf5_file_path, xdmf_file_path, overwrite=True) as xdmf:
+    with atomic_xdmf_text(hdf5_file_path, xdmf_file_path, overwrite=True) as xdmf:
         _write_header(xdmf)
 
         # One uniform grid per timestep with points, topology and p_acou
@@ -153,7 +153,7 @@ def _topology_type_from_nodes(n_node: int):
     )
 
 
-def _relative_hdf5_reference(hdf5_path: Path, xdmf_path: Path):
+def relative_hdf5_reference(hdf5_path: Path, xdmf_path: Path):
     relative = os.path.relpath(
         hdf5_path.expanduser().resolve(),
         start=xdmf_path.expanduser().resolve().parent,
@@ -172,7 +172,7 @@ def _same_file_identity(first: Path, second: Path):
         return False
 
 
-def _validate_xdmf_paths(
+def validate_xdmf_paths(
     hdf5_path: Path,
     xdmf_path: Path,
     *,
@@ -204,14 +204,14 @@ def _cleanup_xdmf_temporary(path: Path) -> None:
 
 
 @contextmanager
-def _atomic_xdmf_text(
+def atomic_xdmf_text(
     hdf5_path: Path,
     xdmf_path: Path,
     *,
     overwrite: bool,
 ):
 
-    _validate_xdmf_paths(hdf5_path, xdmf_path, overwrite=overwrite)
+    validate_xdmf_paths(hdf5_path, xdmf_path, overwrite=overwrite)
 
     temporary_path = xdmf_path.with_name(
         f".{xdmf_path.name}.partial-{uuid4().hex}.tmp"

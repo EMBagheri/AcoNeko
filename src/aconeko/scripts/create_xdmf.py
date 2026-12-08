@@ -13,9 +13,9 @@ import h5py
 
 from ..xdmf import (
     XdmfOutputCollisionError,
-    _atomic_xdmf_text,
-    _relative_hdf5_reference,
-    _validate_xdmf_paths,
+    atomic_xdmf_text,
+    relative_hdf5_reference,
+    validate_xdmf_paths,
 )
 
 
@@ -106,13 +106,13 @@ def generate_xdmf(
 
     hdf5_file = Path(hdf5_file)
     xdmf_file = Path(output) if output else hdf5_file.with_suffix(".xdmf")
-    _validate_xdmf_paths(hdf5_file, xdmf_file, overwrite=overwrite)
+    validate_xdmf_paths(hdf5_file, xdmf_file, overwrite=overwrite)
     if hdf5_reference_name is None:
-        h5_name = _relative_hdf5_reference(hdf5_file, xdmf_file)
+        h5_name = relative_hdf5_reference(hdf5_file, xdmf_file)
     else:
         h5_name = str(hdf5_reference_name)
 
-    with h5py.File(hdf5_file, "r") as h5, _atomic_xdmf_text(hdf5_file, xdmf_file, overwrite=overwrite) as out:
+    with h5py.File(hdf5_file, "r") as h5, atomic_xdmf_text(hdf5_file, xdmf_file, overwrite=overwrite) as out:
         key = kind.strip().lower()
         if key not in {"auto", "source", "mic_array"}:
             raise ValueError(f"Unknown XDMF kind: {kind}")

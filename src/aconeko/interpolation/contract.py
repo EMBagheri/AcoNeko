@@ -88,7 +88,7 @@ class VolumeSourceContractError(ValueError):
         super().__init__(message)
 
 
-def _error(code: str, message: str) -> VolumeSourceContractError:
+def error(code: str, message: str) -> VolumeSourceContractError:
     return VolumeSourceContractError(code, f"{CONTRACT_NAME}: {message}")
 
 
@@ -297,7 +297,7 @@ def mesh_fingerprint(static: VolumeStaticData, lx: int, ly: int, lz: int) -> str
     )
 
 
-def _half_hann(zeta: np.ndarray, core: float, width: float) -> np.ndarray:
+def half_hann(zeta: np.ndarray, core: float, width: float) -> np.ndarray:
     zeta = np.asarray(zeta, dtype=np.float64)
     result = np.ones_like(zeta)
     transition = (zeta >= core) & (zeta <= core + width)
@@ -326,7 +326,7 @@ def region_window_values(static: VolumeStaticData) -> np.ndarray:
             )
             value = np.ones_like(static.x, dtype=np.float64)
             for axis, coordinate in enumerate((static.x, static.y, static.z)):
-                value *= _half_hann(np.abs(coordinate - center[axis]), core[axis], width[axis])
+                value *= half_hann(np.abs(coordinate - center[axis]), core[axis], width[axis])
             result[region] = value
         elif region_type == REGION_SPHERE:
             center = np.asarray(static.sphere_center[region], dtype=np.float64)
@@ -335,9 +335,9 @@ def region_window_values(static: VolumeStaticData) -> np.ndarray:
                 + (static.y - center[1]) ** 2
                 + (static.z - center[2]) ** 2
             )
-            result[region] = _half_hann(radius, float(core[0]), float(width[0]))
+            result[region] = half_hann(radius, float(core[0]), float(width[0]))
         else:
-            raise _error(
+            raise error(
                 "region-type", "region_type contains a value other than 1=box or 2=sphere."
             )
     return result
@@ -474,12 +474,12 @@ def _require_array(
     array = np.asarray(value)
     actual_dtype = _dtype_name(array)
     if actual_dtype != dtype:
-        raise _error(
+        raise error(
             "variable-type",
             f"variable '{name}' must have dtype {dtype}, got {actual_dtype}.",
         )
     if tuple(array.shape) != tuple(shape):
-        raise _error(
+        raise error(
             "variable-shape",
             f"variable '{name}' must have shape {tuple(shape)}, got {tuple(array.shape)}.",
         )
@@ -526,7 +526,7 @@ def _validate_positive_orientation(static: VolumeStaticData) -> None:
                 jacobian[..., row, column] = np.gradient(coordinate, axis=tensor_axis)
         determinant = np.linalg.det(jacobian)
         if not np.all(np.isfinite(determinant)) or np.any(determinant <= 0.0):
-            raise _error(
+            raise error(
                 "jacobian-orientation",
                 "static coordinates must have positive Jacobian orientation at every point.",
             )
@@ -544,7 +544,7 @@ def _validate_boundary_and_halo(
                 face_map.setdefault(signature, []).append((element, axis, side))
     for entries in face_map.values():
         if len(entries) > 2:
-            raise _error(
+            raise error(
                 "region-boundary",
                 "static element faces overlap more than twice in the compact set.",
             )
@@ -553,7 +553,7 @@ def _validate_boundary_and_halo(
             selection = _face_indices(axis, side)
             selection = (element, *selection[1:])
             if np.any(reconstructed[selection] != 0.0):
-                raise _error(
+                raise error(
                     "window-boundary",
                     "window_value must be zero on every compact-support boundary face.",
                 )
@@ -571,7 +571,7 @@ def _validate_boundary_and_halo(
             if len(entries) == 1 and entries[0][1] == axis:
                 outer_elements.add(entries[0][0])
         if not outer_elements or any(not zero_element[element] for element in outer_elements):
-            raise _error(
+            raise error(
                 "window-halo",
                 "derivative_stencil_layers exceeds the complete zero-element halo.",
             )
@@ -589,7 +589,7 @@ def _validate_boundary_and_halo(
                 if second in frontier and first not in visited:
                     next_frontier.add(first)
             if not next_frontier or any(not zero_element[element] for element in next_frontier):
-                raise _error(
+                raise error(
                     "window-halo",
                     "derivative_stencil_layers exceeds the complete zero-element halo.",
                 )
@@ -612,7 +612,7 @@ def validate_selection_coverage(
         start = tuple(int(value) for value in start_value)
         count = tuple(int(value) for value in count_value)
         if len(start) != len(shape) or len(count) != len(shape):
-            raise _error(
+            raise error(
                 "selection-shape", f"variable '{name}' selection rank does not match its shape."
             )
         if count[0] == 0:
@@ -620,12 +620,12 @@ def validate_selection_coverage(
         if any(start[axis] != 0 for axis in range(1, len(shape))) or any(
             count[axis] != shape[axis] for axis in range(1, len(shape))
         ):
-            raise _error(
+            raise error(
                 "selection-shape",
                 f"variable '{name}' selections must span every trailing dimension.",
             )
         if start[0] < 0 or count[0] < 0 or start[0] + count[0] > shape[0]:
-            raise _error(
+            raise error(
                 "selection-bounds", f"variable '{name}' has an out-of-bounds selection."
             )
         ranges.append((start[0], start[0] + count[0]))
@@ -633,18 +633,18 @@ def validate_selection_coverage(
     expected = 0
     for start, stop in ranges:
         if start < expected:
-            raise _error(
+            raise error(
                 "selection-duplicate",
                 f"variable '{name}' producer selections overlap at global index {start}.",
             )
         if start > expected:
-            raise _error(
+            raise error(
                 "selection-gap",
                 f"variable '{name}' producer selections have a gap at global index {expected}.",
             )
         expected = stop
     if expected != shape[0]:
-        raise _error(
+        raise error(
             "selection-gap",
             f"variable '{name}' producer selections have a gap at global index {expected}.",
         )
@@ -660,16 +660,16 @@ def header_from_arrays(
     step_int = _require_array("step_int", step_int, "int64", (int(rank_count), 3))
     step_real = _require_array("step_real", step_real, "float64", (int(rank_count), 2))
     if not np.all(step_int == step_int[0]):
-        raise _error(
+        raise error(
             "header-rank-agreement", "every producer rank must write identical step_int rows."
         )
     real_bits = np.ascontiguousarray(step_real).view(np.uint64)
     if not np.all(real_bits == real_bits[0]):
-        raise _error(
+        raise error(
             "header-rank-agreement", "every producer rank must write bit-identical step_real rows."
         )
     if not np.all(np.isfinite(step_real)):
-        raise _error("header-nonfinite", "step_real must contain only finite values.")
+        raise error("header-nonfinite", "step_real must contain only finite values.")
     return VolumeRecordHeader(
         record_kind=int(step_int[0, 0]),
         sequence_index=int(step_int[0, 1]),
@@ -695,7 +695,7 @@ class VolumeSourceValidator:
             ("lighthill_h_integral_floor", lighthill_h_integral_floor),
         ):
             if not np.isfinite(value) or value < 0.0:
-                raise _error("config-integral-floor", f"{name} must be finite and nonnegative.")
+                raise error("config-integral-floor", f"{name} must be finite and nonnegative.")
         self.lighthill_source_integral_floor = float(lighthill_source_integral_floor)
         self.lighthill_h_integral_floor = float(lighthill_h_integral_floor)
         self.setup: VolumeSetupRecord | None = None
@@ -717,7 +717,7 @@ class VolumeSourceValidator:
         Validates the attributes and static arrays and keeps the zone weights of the regions for the Crighton sums.
         """
         if self.setup is not None:
-            raise _error("duplicate-setup", "the file must contain exactly one static setup step.")
+            raise error("duplicate-setup", "the file must contain exactly one static setup step.")
         self._validate_attributes(attributes)
         self._validate_static(attributes, static)
         self.setup = VolumeSetupRecord(attributes=attributes, static=static)
@@ -742,7 +742,7 @@ class VolumeSourceValidator:
                 rtol=64.0 * np.finfo(np.float64).eps,
                 atol=64.0 * np.finfo(np.float64).eps,
             ):
-                raise _error(
+                raise error(
                     "region-normalization",
                     "normalized diagnostic region weights must sum to one at every active point.",
                 )
@@ -750,11 +750,11 @@ class VolumeSourceValidator:
 
     def _validate_attributes(self, attributes: VolumeSourceAttributes) -> None:
         if attributes.contract_name != CONTRACT_NAME:
-            raise _error(
+            raise error(
                 "contract-name", "the format name of the source file is not 'aconeko.volume_source'."
             )
         if not (_is_integer(attributes.contract_major) and _is_integer(attributes.contract_minor)):
-            raise _error("attribute-type", "the version numbers of the source file must be integers.")
+            raise error("attribute-type", "the version numbers of the source file must be integers.")
         for name in (
             "minimum_consumer_minor",
             "expected_dynamic_steps",
@@ -768,51 +768,51 @@ class VolumeSourceValidator:
             "region_count",
         ):
             if not _is_integer(getattr(attributes, name)):
-                raise _error("attribute-type", f"attribute '{name}' must be an integer.")
+                raise error("attribute-type", f"attribute '{name}' must be an integer.")
         if int(attributes.contract_major) != CONTRACT_MAJOR:
-            raise _error(
+            raise error(
                 "contract-major",
                 f"unsupported major version {int(attributes.contract_major)} of the source file, expected 1.",
             )
         if int(attributes.contract_minor) < 0 or int(attributes.minimum_consumer_minor) < 0:
-            raise _error(
+            raise error(
                 "contract-minor", "the minor version and minimum_consumer_minor must be nonnegative."
             )
         if attributes.element_type is not None and not isinstance(
             attributes.element_type, str
         ):
-            raise _error(
+            raise error(
                 "attribute-type", "attribute 'element_type' must be a string scalar."
             )
         if (
             attributes.element_type is not None
             and int(attributes.contract_minor) < 1
         ):
-            raise _error(
+            raise error(
                 "element-type-version",
                 "attribute 'element_type' requires minor version 1 or newer, "
                 f"got {int(attributes.contract_minor)}.",
             )
         if int(attributes.minimum_consumer_minor) > int(attributes.contract_minor):
-            raise _error(
+            raise error(
                 "contract-minor",
                 "minimum_consumer_minor cannot exceed the minor version of the file.",
             )
         if CONTRACT_MINOR < int(attributes.minimum_consumer_minor):
-            raise _error(
+            raise error(
                 "contract-minor",
                 f"this reader reads minor version {CONTRACT_MINOR}, below "
                 f"minimum_consumer_minor {int(attributes.minimum_consumer_minor)}.",
             )
         if attributes.element_type is not None:
             if attributes.element_type != ONE_POINT:
-                raise _error(
+                raise error(
                     "element-type",
                     "attribute 'element_type' must be exactly 'one_point' when present. "
                     "Omit it for spectral tensor elements.",
                 )
             if int(attributes.minimum_consumer_minor) < 1:
-                raise _error(
+                raise error(
                     "element-type-version",
                     "minimum_consumer_minor must be at least 1 when element_type is present.",
                 )
@@ -820,12 +820,12 @@ class VolumeSourceValidator:
         if any(not isinstance(value, str) for value in features) or features != tuple(
             sorted(set(features))
         ):
-            raise _error(
+            raise error(
                 "required-features-order",
                 "required_features must be a sorted list of unique strings.",
             )
         if attributes.source_kind not in SOURCE_KINDS:
-            raise _error(
+            raise error(
                 "source-kind",
                 "source_kind must be exactly 'lighthill_pressure_rhs' or "
                 "'pcwe_nonconvective_potential_rhs'.",
@@ -833,24 +833,24 @@ class VolumeSourceValidator:
         mandatory = set(required_features(attributes.source_kind))
         missing = sorted(mandatory - set(features))
         if missing:
-            raise _error(
+            raise error(
                 "required-feature-missing",
                 f"required_features is missing mandatory feature '{missing[0]}'.",
             )
         unknown = sorted(set(features) - IMPLEMENTED_FEATURES)
         if unknown:
-            raise _error(
+            raise error(
                 "required-feature-unknown",
                 f"required feature '{unknown[0]}' is not implemented by this reader.",
             )
         if attributes.resolved_element_type == SPECTRAL_TENSOR:
             if attributes.producer_kind != "neko":
-                raise _error(
+                raise error(
                     "producer-kind",
                     "spectral tensor elements require producer_kind 'neko'.",
                 )
         elif attributes.producer_kind != "openfoam":
-            raise _error(
+            raise error(
                 "producer-kind", "one_point elements require producer_kind 'openfoam'."
             )
         formulation = FORMULATIONS[attributes.source_kind]
@@ -864,42 +864,42 @@ class VolumeSourceValidator:
             actual = getattr(attributes, name)
             if actual != expected:
                 if name == "source_units":
-                    raise _error(
+                    raise error(
                         "source-units",
                         f"source_units must be exactly '{expected}' for source_kind "
                         f"'{attributes.source_kind}'.",
                     )
-                raise _error(
+                raise error(
                     "formulation-semantics",
                     f"{name} does not match source_kind '{attributes.source_kind}'.",
                 )
         if attributes.derivative_locus != DERIVATIVE_LOCUS:
-            raise _error(
+            raise error(
                 "derivative-locus",
                 "derivative_locus must be exactly 'producer_native_discretization'.",
             )
         if int(attributes.expected_dynamic_steps) < 1:
-            raise _error(
+            raise error(
                 "expected-step-count", "expected_dynamic_steps must be a positive int64."
             )
         for name in ("source_dt", "time_origin", "fixed_dt_tolerance", "rho0", "c0"):
             value = getattr(attributes, name)
             if not isinstance(value, (float, np.floating)) or not np.isfinite(value):
-                raise _error(
+                raise error(
                     "attribute-type", f"attribute '{name}' must be a finite float64."
                 )
         if attributes.source_dt <= 0.0:
-            raise _error("source-dt", "source_dt must be finite and positive.")
+            raise error("source-dt", "source_dt must be finite and positive.")
         if attributes.fixed_dt_tolerance <= 0.0:
-            raise _error(
+            raise error(
                 "fixed-dt-tolerance", "fixed_dt_tolerance must be finite and positive."
             )
         if attributes.rho0 <= 0.0 or attributes.c0 <= 0.0:
-            raise _error("reference-state", "rho0 and c0 must be finite and positive.")
+            raise error("reference-state", "rho0 and c0 must be finite and positive.")
         if int(attributes.producer_rank_count) < 1:
-            raise _error("producer-ranks", "producer_rank_count must be positive.")
+            raise error("producer-ranks", "producer_rank_count must be positive.")
         if int(attributes.spatial_dimension) != 3 or attributes.float_type != "float64":
-            raise _error(
+            raise error(
                 "numeric-model",
                 "spatial_dimension and float_type must be exactly 3 and 'float64'.",
             )
@@ -910,34 +910,34 @@ class VolumeSourceValidator:
             int(attributes.lz),
         )
         if dimensions[0] < 1:
-            raise _error("dimension", "nel_global must be positive.")
+            raise error("dimension", "nel_global must be positive.")
         if attributes.resolved_element_type == ONE_POINT:
             if dimensions[1:] != (1, 1, 1):
-                raise _error(
+                raise error(
                     "dimension", "one_point elements require lx=ly=lz=1 exactly."
                 )
         else:
             if min(dimensions[1:]) < 2:
-                raise _error(
+                raise error(
                     "dimension",
                     "spectral tensor elements require lx=ly=lz>=2.",
                 )
             if not (dimensions[1] == dimensions[2] == dimensions[3]):
-                raise _error(
+                raise error(
                     "dimension", "spectral tensor elements require lx=ly=lz."
                 )
         expected_nq = math.prod(dimensions)
         if int(attributes.nq_global) != expected_nq:
-            raise _error(
+            raise error(
                 "dimension",
                 "nq_global must equal nel_global*lx*ly*lz exactly.",
             )
         if attributes.layout_order != LAYOUT_ORDER:
-            raise _error(
+            raise error(
                 "layout-order", "layout_order must be exactly 'element_gid,k,j,i'."
             )
         if int(attributes.region_count) < 1 or attributes.region_policy != REGION_POLICY:
-            raise _error(
+            raise error(
                 "region-policy",
                 "region_count must be positive and region_policy must be exactly "
                 "'complete-element-fully-inside'.",
@@ -945,16 +945,16 @@ class VolumeSourceValidator:
         for name in ("mesh_fingerprint", "window_fingerprint"):
             value = getattr(attributes, name)
             if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
-                raise _error(
+                raise error(
                     "fingerprint-format",
                     f"{name} must be a lowercase SHA-256 hexadecimal string.",
                 )
         if not attributes.derivative_scheme or not attributes.temporal_derivative_scheme:
-            raise _error(
+            raise error(
                 "derivative-provenance", "derivative_scheme and temporal_derivative_scheme must be nonempty."
             )
         if attributes.source_kind == LIGHTHILL and attributes.derivative_scheme == "none":
-            raise _error(
+            raise error(
                 "derivative-provenance",
                 "derivative_scheme cannot be 'none' for the Lighthill equation.",
             )
@@ -962,7 +962,7 @@ class VolumeSourceValidator:
             attributes.source_kind == PCWE_NONCONVECTIVE
             and attributes.temporal_derivative_scheme == "none"
         ):
-            raise _error(
+            raise error(
                 "derivative-provenance",
                 "temporal_derivative_scheme cannot be 'none' for the PCWE equation.",
             )
@@ -1004,47 +1004,47 @@ class VolumeSourceValidator:
         )
 
         if np.any(static.element_gid < 0) or not np.all(np.diff(static.element_gid) > 0):
-            raise _error(
+            raise error(
                 "element-id", "element_gid must be strictly increasing, nonnegative, and unique."
             )
         flat_point_ids = static.point_gid.reshape(-1)
         if np.any(flat_point_ids < 0) or np.unique(flat_point_ids).size != flat_point_ids.size:
-            raise _error("point-id", "point_gid values must be nonnegative and globally unique.")
+            raise error("point-id", "point_gid values must be nonnegative and globally unique.")
         for name in ("x", "y", "z", "window_value"):
             if not np.all(np.isfinite(getattr(static, name))):
-                raise _error("static-nonfinite", f"variable '{name}' must contain only finite values.")
+                raise error("static-nonfinite", f"variable '{name}' must contain only finite values.")
         if not np.all(np.isfinite(static.w_jacobian)) or np.any(static.w_jacobian <= 0.0):
-            raise _error(
+            raise error(
                 "quadrature-weight",
                 "w_jacobian must contain finite, strictly positive physical weights.",
             )
         if attributes.resolved_element_type == SPECTRAL_TENSOR:
             _validate_positive_orientation(static)
         if np.any(static.window_value < 0.0) or np.any(static.window_value > 1.0):
-            raise _error("window-range", "window_value must contain finite values in [0,1].")
+            raise error("window-range", "window_value must contain finite values in [0,1].")
         if not np.all(np.isin(static.region_type, (REGION_BOX, REGION_SPHERE))):
-            raise _error(
+            raise error(
                 "region-type", "region_type contains a value other than 1=box or 2=sphere."
             )
         if not np.all(np.diff(static.region_id) > 0):
-            raise _error("region-id", "region_id must be strictly increasing and stable.")
+            raise error("region-id", "region_id must be strictly increasing and stable.")
         offsets = static.region_element_offsets
         if offsets[0] != 0 or np.any(np.diff(offsets) < 0):
-            raise _error(
+            raise error(
                 "region-membership", "region_element_offsets must be monotone and start at zero."
             )
         if np.any(static.derivative_stencil_layers < 0):
-            raise _error(
+            raise error(
                 "window-halo", "derivative_stencil_layers must be nonnegative."
             )
         if not np.all(np.isfinite(static.window_core)) or not np.all(
             np.isfinite(static.window_width)
         ):
-            raise _error(
+            raise error(
                 "region-window", "window_core and window_width must contain finite values."
             )
         if np.any(static.window_core < 0.0) or np.any(static.window_width <= 0.0):
-            raise _error(
+            raise error(
                 "region-window", "window_core must be nonnegative and window_width positive."
             )
 
@@ -1055,12 +1055,12 @@ class VolumeSourceValidator:
             start, stop = int(offsets[region]), int(offsets[region + 1])
             listed = static.region_element_gid[start:stop]
             if listed.size == 0 or np.any(np.diff(listed) <= 0):
-                raise _error(
+                raise error(
                     "region-membership",
                     "each region_element_gid list must be nonempty, sorted, and unique.",
                 )
             if any(int(gid) not in gid_to_index for gid in listed):
-                raise _error(
+                raise error(
                     "region-membership",
                     "region_element_gid contains an element absent from element_gid.",
                 )
@@ -1070,19 +1070,19 @@ class VolumeSourceValidator:
                 if not np.all(np.isfinite(static.box_min[region])) or not np.all(
                     np.isfinite(static.box_max[region])
                 ):
-                    raise _error("region-box", "box corners must be finite for box regions.")
+                    raise error("region-box", "box corners must be finite for box regions.")
                 if np.any(static.box_min[region] >= static.box_max[region]):
-                    raise _error("region-box", "box_min must be strictly below box_max.")
+                    raise error("region-box", "box_min must be strictly below box_max.")
                 if not np.all(_canonical_nan_mask(static.sphere_center[region])) or not bool(
                     _canonical_nan_mask(static.sphere_radius[region])
                 ):
-                    raise _error(
+                    raise error(
                         "region-canonical-nan",
                         "sphere metadata for box regions must use canonical float64 NaNs.",
                     )
                 half_extent = 0.5 * (static.box_max[region] - static.box_min[region])
                 if np.any(static.window_core[region] + static.window_width[region] > half_extent):
-                    raise _error(
+                    raise error(
                         "region-window",
                         "box half-Hann transition must lie entirely inside the box.",
                     )
@@ -1094,7 +1094,7 @@ class VolumeSourceValidator:
                         inside &= coordinate[element] >= static.box_min[region, axis] - tolerance * scale
                         inside &= coordinate[element] <= static.box_max[region, axis] + tolerance * scale
                     if not np.all(inside):
-                        raise _error(
+                        raise error(
                             "region-containment",
                             "every listed box element must be completely inside its analytic primitive.",
                         )
@@ -1102,14 +1102,14 @@ class VolumeSourceValidator:
                 if not np.all(_canonical_nan_mask(static.box_min[region])) or not np.all(
                     _canonical_nan_mask(static.box_max[region])
                 ):
-                    raise _error(
+                    raise error(
                         "region-canonical-nan",
                         "box metadata for sphere regions must use canonical float64 NaNs.",
                     )
                 if not np.all(np.isfinite(static.sphere_center[region])) or not np.isfinite(
                     static.sphere_radius[region]
                 ) or static.sphere_radius[region] <= 0.0:
-                    raise _error(
+                    raise error(
                         "region-sphere", "sphere center must be finite and radius positive."
                     )
                 if not np.array_equal(
@@ -1119,7 +1119,7 @@ class VolumeSourceValidator:
                     static.window_width[region],
                     np.repeat(static.window_width[region, 0], 3),
                 ):
-                    raise _error(
+                    raise error(
                         "region-window",
                         "sphere window_core and window_width rows must repeat one radial value.",
                     )
@@ -1127,7 +1127,7 @@ class VolumeSourceValidator:
                     static.window_core[region, 0] + static.window_width[region, 0]
                     > static.sphere_radius[region]
                 ):
-                    raise _error(
+                    raise error(
                         "region-window",
                         "sphere half-Hann transition must lie entirely inside the sphere.",
                     )
@@ -1141,12 +1141,12 @@ class VolumeSourceValidator:
                     )
                     scale = max(1.0, float(static.sphere_radius[region]))
                     if np.any(distance > static.sphere_radius[region] + tolerance * scale):
-                        raise _error(
+                        raise error(
                             "region-containment",
                             "every listed sphere element must be completely inside its analytic primitive.",
                         )
         if listed_union != set(gid_to_index):
-            raise _error(
+            raise error(
                 "region-membership",
                 "the union of region_element_gid lists must equal element_gid exactly.",
             )
@@ -1156,7 +1156,7 @@ class VolumeSourceValidator:
             start, stop = int(offsets[region]), int(offsets[region + 1])
             indices = [gid_to_index[int(gid)] for gid in static.region_element_gid[start:stop]]
             if not np.any(region_values[region, indices] > 0.0):
-                raise _error(
+                raise error(
                     "region-core", "containment/halo erosion must not remove a requested region core."
                 )
         reconstructed = combined_window_value(region_values)
@@ -1166,7 +1166,7 @@ class VolumeSourceValidator:
             rtol=256.0 * np.finfo(np.float64).eps,
             atol=256.0 * np.finfo(np.float64).eps,
         ):
-            raise _error(
+            raise error(
                 "window-value", "window_value does not match the immutable analytic region parameters."
             )
         if attributes.resolved_element_type == SPECTRAL_TENSOR:
@@ -1174,12 +1174,12 @@ class VolumeSourceValidator:
         # Compare the mesh and window fingerprints
         actual_mesh_hash = mesh_fingerprint(static, lx, ly, lz)
         if actual_mesh_hash != attributes.mesh_fingerprint:
-            raise _error(
+            raise error(
                 "mesh-fingerprint", "mesh_fingerprint does not match the static mesh."
             )
         actual_window_hash = window_fingerprint(static)
         if actual_window_hash != attributes.window_fingerprint:
-            raise _error(
+            raise error(
                 "window-fingerprint",
                 "window_fingerprint does not match the region windows.",
             )
@@ -1188,13 +1188,13 @@ class VolumeSourceValidator:
         assert self.setup is not None
         attributes = self.setup.attributes
         if header.record_kind not in (int(RecordKind.DYNAMIC), int(RecordKind.END)):
-            raise _error("record-kind", "record_kind must be 1=DYNAMIC or 2=END.")
+            raise error("record-kind", "record_kind must be 1=DYNAMIC or 2=END.")
         if not np.isfinite(header.time) or not np.isfinite(header.source_dt):
-            raise _error("header-nonfinite", "step_real must contain only finite values.")
+            raise error("header-nonfinite", "step_real must contain only finite values.")
         if np.float64(header.source_dt).view(np.uint64) != np.float64(
             attributes.source_dt
         ).view(np.uint64):
-            raise _error(
+            raise error(
                 "header-source-dt", "every record source_dt must match the immutable source_dt bit-for-bit."
             )
         expected_time = float(attributes.time_origin) + int(header.sequence_index) * float(
@@ -1204,7 +1204,7 @@ class VolumeSourceValidator:
             1.0, abs(expected_time), abs(float(attributes.source_dt))
         )
         if abs(float(header.time) - expected_time) > tolerance:
-            raise _error(
+            raise error(
                 "header-cadence", "record time does not match time_origin+sequence_index*source_dt."
             )
 
@@ -1237,25 +1237,25 @@ class VolumeSourceValidator:
         expected_names = set(gradient_variables(attributes.source_kind))
         forbidden = sorted(present_names - expected_names)
         if forbidden:
-            raise _error(
+            raise error(
                 "cross-kind-field",
                 f"variable '{forbidden[0]}' is forbidden for source_kind "
                 f"'{attributes.source_kind}'.",
             )
         if present_names and int(attributes.contract_minor) < 1:
-            raise _error(
+            raise error(
                 "gradient-version",
                 "gradient variables require minor version 1 or newer, "
                 f"got {int(attributes.contract_minor)}.",
             )
         if present_names and attributes.resolved_element_type != ONE_POINT:
-            raise _error(
+            raise error(
                 "gradient-element-type",
                 "gradient variables require element_type 'one_point'.",
             )
         if present_names != expected_names and present_names:
             missing = sorted(expected_names - present_names)
-            raise _error(
+            raise error(
                 "gradient-atomicity",
                 f"gradient variables for source_kind '{attributes.source_kind}' must "
                 f"be all present or all absent, missing '{missing[0]}'.",
@@ -1265,7 +1265,7 @@ class VolumeSourceValidator:
             self._gradient_step_presence is not None
             and gradients_present != self._gradient_step_presence
         ):
-            raise _error(
+            raise error(
                 "gradient-presence",
                 "gradient variables are not in every dynamic record, "
                 "presence changes at "
@@ -1278,35 +1278,35 @@ class VolumeSourceValidator:
         Validates one dynamic step (sequence, variables, element_crc64, element integrals, window zeros and, for Lighthill, the Crighton sums).
         """
         if self.setup is None:
-            raise _error("missing-setup", "the static setup record must precede dynamic records.")
+            raise error("missing-setup", "the static setup record must precede dynamic records.")
         attributes = self.setup.attributes
         header = record.header
         self._validate_header_common(header)
         if header.record_kind != int(RecordKind.DYNAMIC):
-            raise _error("record-kind", "a dynamic payload requires record_kind=1.")
+            raise error("record-kind", "a dynamic payload requires record_kind=1.")
         expected_steps = int(attributes.expected_dynamic_steps)
         if self.ended or self.next_sequence >= expected_steps:
-            raise _error(
+            raise error(
                 "late-dynamic", "a dynamic record after expected_dynamic_steps is fatal."
             )
         if header.sequence_index < self.next_sequence:
-            raise _error(
+            raise error(
                 "duplicate-sequence",
                 f"duplicate dynamic sequence_index {header.sequence_index}, expected {self.next_sequence}.",
             )
         if header.sequence_index > self.next_sequence:
-            raise _error(
+            raise error(
                 "sequence-gap",
                 f"dynamic sequence gap: expected {self.next_sequence}, got {header.sequence_index}.",
             )
         if header.producer_step < 0 or header.producer_step <= self.last_producer_step:
-            raise _error(
+            raise error(
                 "producer-step", "dynamic producer_step must be nonnegative and strictly increasing."
             )
         present = self._present_dynamic_variables(record)
         changed_static = sorted(set(present) & set(STATIC_VARIABLES))
         if changed_static:
-            raise _error(
+            raise error(
                 "changing-static-data",
                 f"dynamic record must not redefine static variable '{changed_static[0]}'.",
             )
@@ -1314,7 +1314,7 @@ class VolumeSourceValidator:
         if source_kind == PCWE_NONCONVECTIVE:
             forbidden = sorted(set(present) & set(LIGHTHILL_VARIABLES))
             if forbidden:
-                raise _error(
+                raise error(
                     "cross-kind-field",
                     f"variable '{forbidden[0]}' is forbidden for source_kind "
                     "'pcwe_nonconvective_potential_rhs'.",
@@ -1327,7 +1327,7 @@ class VolumeSourceValidator:
             required.update(LIGHTHILL_VARIABLES)
         missing = sorted(required - set(present))
         if missing:
-            raise _error(
+            raise error(
                 "missing-variable", f"dynamic record is missing mandatory variable '{missing[0]}'."
             )
         allowed = required | (
@@ -1335,7 +1335,7 @@ class VolumeSourceValidator:
         )
         unexpected = sorted(set(present) - allowed)
         if unexpected:
-            raise _error(
+            raise error(
                 "unexpected-variable", f"dynamic record contains forbidden variable '{unexpected[0]}'."
             )
 
@@ -1359,7 +1359,7 @@ class VolumeSourceValidator:
         integral_h = None
         if source_kind == LIGHTHILL:
             if record.lighthill_h is None or record.element_integral_h is None:
-                raise _error(
+                raise error(
                     "missing-variable",
                     "Lighthill dynamic records require lighthill_h and element_integral_h.",
                 )
@@ -1377,7 +1377,7 @@ class VolumeSourceValidator:
             for name in gradient_variables(source_kind):
                 value = getattr(record, name)
                 if value is None:
-                    raise _error(
+                    raise error(
                         "missing-variable",
                         f"dynamic record is missing gradient payload '{name}'.",
                     )
@@ -1392,7 +1392,7 @@ class VolumeSourceValidator:
             *tuple(gradient_arrays.items()),
         ):
             if value is not None and not np.all(np.isfinite(value)):
-                raise _error(
+                raise error(
                     "dynamic-nonfinite", f"dynamic variable '{name}' must contain only finite values."
                 )
 
@@ -1406,7 +1406,7 @@ class VolumeSourceValidator:
         )
         mismatch = np.flatnonzero(checksums != expected_crc)
         if mismatch.size:
-            raise _error(
+            raise error(
                 "element-crc64",
                 f"element_crc64 mismatch for element_gid "
                 f"{int(self.setup.static.element_gid[int(mismatch[0])])}.",
@@ -1435,7 +1435,7 @@ class VolumeSourceValidator:
         if np.any(source[zero_mask] != 0.0) or (
             lighthill_h is not None and np.any(lighthill_h[zero_mask] != 0.0)
         ):
-            raise _error(
+            raise error(
                 "dynamic-window-boundary",
                 "formulation fields must be exactly zero wherever window_value is zero.",
             )
@@ -1464,7 +1464,7 @@ class VolumeSourceValidator:
         if mismatch.size:
             element = int(mismatch[0, 0])
             assert self.setup is not None
-            raise _error(
+            raise error(
                 "element-integral",
                 f"{name} mismatch for element_gid "
                 f"{int(self.setup.static.element_gid[element])}.",
@@ -1503,11 +1503,11 @@ class VolumeSourceValidator:
         source_residual = float(np.sum(source_contributions, dtype=np.float64))
         h_residual = np.sum(h_contributions, axis=(0, 1, 2, 3), dtype=np.float64)
         if abs(source_residual) > eps_factor * source_scale:
-            raise _error(
+            raise error(
                 "crighton-mass", "Lighthill source fails the global Crighton mass-zero check."
             )
         if np.any(np.abs(h_residual) > eps_factor * h_scale):
-            raise _error(
+            raise error(
                 "crighton-momentum",
                 "Lighthill lighthill_h fails the global Crighton momentum-zero check.",
             )
@@ -1528,7 +1528,7 @@ class VolumeSourceValidator:
                 * np.maximum(h_region_abs, self.lighthill_h_integral_floor)
             ):
                 assert self.setup is not None
-                raise _error(
+                raise error(
                     "crighton-region",
                     "Lighthill source fails the independently damped-region Crighton check "
                     f"for region_id {int(self.setup.static.region_id[region])}.",
@@ -1543,40 +1543,40 @@ class VolumeSourceValidator:
         The END step has producer_step -1, holds only step_int and step_real and comes after expected_dynamic_steps dynamic steps.
         """
         if self.setup is None:
-            raise _error("missing-setup", "the static setup record must precede END.")
+            raise error("missing-setup", "the static setup record must precede END.")
         self._validate_header_common(header)
         if header.record_kind != int(RecordKind.END):
-            raise _error("record-kind", "an END record requires record_kind=2.")
+            raise error("record-kind", "an END record requires record_kind=2.")
         if header.producer_step != -1:
-            raise _error("end-producer-step", "END producer_step must be exactly -1.")
+            raise error("end-producer-step", "END producer_step must be exactly -1.")
         dynamic_present = sorted(
             set(present_variables)
             - {"step_int", "step_real"}
         )
         if dynamic_present:
-            raise _error(
+            raise error(
                 "end-payload",
                 f"END must be metadata-only. Variable '{dynamic_present[0]}' is forbidden.",
             )
         expected = int(self.setup.attributes.expected_dynamic_steps)
         if header.sequence_index < expected or self.next_sequence < expected:
-            raise _error(
+            raise error(
                 "early-end",
                 f"END arrived before {expected} dynamic records were accepted.",
             )
         if header.sequence_index > expected:
-            raise _error(
+            raise error(
                 "late-end",
                 f"END sequence_index must equal expected_dynamic_steps {expected}.",
             )
         if self.ended:
-            raise _error("duplicate-end", "the file must contain exactly one END step.")
+            raise error("duplicate-end", "the file must contain exactly one END step.")
         self.ended = True
         return VolumeEndRecord(header=header, present_variables=frozenset(present_variables))
 
     def finish(self) -> None:
         if not self.ended:
-            raise _error(
+            raise error(
                 "missing-end", "the file ends without the END step."
             )
 

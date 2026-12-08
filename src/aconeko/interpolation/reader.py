@@ -21,7 +21,7 @@ from .contract import (
     VolumeEndRecord,
     VolumeSourceAttributes,
     VolumeStaticData,
-    _error,
+    error,
     header_from_arrays,
     validate_selection_coverage,
 )
@@ -103,7 +103,7 @@ def _parse_block_vector(value: object, dimensions: int) -> tuple[int, ...]:
     else:
         result = tuple(int(item) for item in re.findall(r"-?\d+", str(value)))
     if len(result) != dimensions:
-        raise _error("selection-metadata", "ADIOS2 block selection metadata is malformed.")
+        raise error("selection-metadata", "ADIOS2 block selection metadata is malformed.")
     return result
 
 
@@ -172,7 +172,7 @@ class SourceFileReader:
             return None
         actual_dtype = _adios_dtype(attribute)
         if actual_dtype != dtype:
-            raise _error(
+            raise error(
                 "attribute-type",
                 f"{_shown(name)} must have dtype {dtype}, got {actual_dtype}.",
             )
@@ -183,9 +183,9 @@ class SourceFileReader:
     def _scalar_attribute(self, name: str, dtype: str):
         values = self._attribute(name, dtype)
         if values is None:
-            raise _error("missing-attribute", f"{_shown(name)} is missing from the source file.")
+            raise error("missing-attribute", f"{_shown(name)} is missing from the source file.")
         if len(values) != 1:
-            raise _error("attribute-shape", f"{_shown(name)} must be scalar.")
+            raise error("attribute-shape", f"{_shown(name)} must be scalar.")
         return values[0]
 
     def _read_attributes(self) -> VolumeSourceAttributes:
@@ -201,17 +201,17 @@ class SourceFileReader:
             elif name == "required_features":
                 encoded = self._attribute(name, "string")
                 if encoded is None:
-                    raise _error("missing-attribute", "attribute 'required_features' is missing from the source file.")
+                    raise error("missing-attribute", "attribute 'required_features' is missing from the source file.")
                 if len(encoded) == 1 and encoded[0].startswith("["):
                     try:
                         decoded = json.loads(encoded[0])
                     except ValueError as exc:
-                        raise _error(
+                        raise error(
                             "required-features-encoding",
                             "required_features must be a JSON list of strings.",
                         ) from exc
                     if not isinstance(decoded, list):
-                        raise _error(
+                        raise error(
                             "required-features-encoding",
                             "required_features must be a JSON list of strings.",
                         )
@@ -221,7 +221,7 @@ class SourceFileReader:
             elif name == "element_type":
                 element_type = self._attribute(name, "string")
                 if element_type is not None and len(element_type) != 1:
-                    raise _error("attribute-shape", "attribute 'element_type' must be scalar.")
+                    raise error("attribute-shape", "attribute 'element_type' must be scalar.")
                 values[name] = None if element_type is None else element_type[0]
             else:
                 raise AssertionError(f"unmapped attribute {name}")
@@ -233,24 +233,24 @@ class SourceFileReader:
         """
         variable = self._io.InquireVariable(name)
         if variable is None or not bool(variable):
-            raise _error("missing-variable", f"mandatory variable '{name}' is missing.")
+            raise error("missing-variable", f"mandatory variable '{name}' is missing.")
         actual_dtype = _adios_dtype(variable)
         if actual_dtype != dtype:
-            raise _error(
+            raise error(
                 "variable-type",
                 f"variable '{name}' must have dtype {dtype}, got {actual_dtype}.",
             )
         expected_shape = tuple(int(value) for value in shape)
         actual_shape = tuple(int(value) for value in variable.Shape())
         if actual_shape != expected_shape:
-            raise _error(
+            raise error(
                 "variable-shape",
                 f"variable '{name}' must have shape {expected_shape}, got {actual_shape}.",
             )
         try:
             blocks = self._engine.BlocksInfo(name, int(self._engine.CurrentStep()))
         except Exception as exc:
-            raise _error(
+            raise error(
                 "selection-metadata",
                 f"ADIOS2 block selection metadata is unavailable for variable '{name}'.",
             ) from exc
@@ -286,15 +286,15 @@ class SourceFileReader:
         if self.attributes is not None:
             raise RuntimeError("the setup step has been read already")
         if not self._begin_step():
-            raise _error("missing-setup", "the file holds no setup step.")
+            raise error("missing-setup", "the file holds no setup step.")
         available = self._available_variables()
         missing = sorted(set(STATIC_VARIABLES) - available)
         if missing:
-            raise _error(
+            raise error(
                 "missing-variable", f"the setup step is missing variable '{missing[0]}'."
             )
         if available - set(STATIC_VARIABLES):
-            raise _error(
+            raise error(
                 "setup-step", "the first step must contain only the static setup variables."
             )
         attributes = self._read_attributes()
