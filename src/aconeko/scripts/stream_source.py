@@ -11,7 +11,7 @@ import time as time_module
 import h5py
 import numpy as np
 
-from aconeko.source_readers import _finite_scalar_attribute
+from aconeko.source_checks import finite_scalar_attribute
 
 try:
     import adios2.bindings as adios2
@@ -26,7 +26,7 @@ def _pressure_reference(h5: h5py.File):
     for holder, label in ((h5, "/"), (h5.get("static"), "/static")):
         if holder is not None and "pressure_reference" in holder.attrs:
             raw = holder.attrs["pressure_reference"]
-            return _finite_scalar_attribute(
+            return finite_scalar_attribute(
                 raw, f"attribute '{label}@pressure_reference' must be a finite scalar in Pa, got {raw!r}."
             )
     return 0.0
