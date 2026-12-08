@@ -70,7 +70,7 @@ class StreamStandIn:
 
 def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_path, monkeypatch):
     stand_in = StreamStandIn()
-    monkeypatch.setattr(stream_hdf5_dump, "_create_reader", lambda config, comm: stand_in)
+    monkeypatch.setattr(stream_hdf5_dump, "Adios2StreamSourceReader", lambda config, comm: stand_in)
     stream_hdf5_dump.dump_stream(output=tmp_path / "dump.h5", steps=2)
 
     assert stand_in.closed
@@ -91,7 +91,7 @@ def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_p
 
 def test_a_permeable_dump_replays_like_the_same_steps_in_the_offline_layout(tmp_path, monkeypatch):
     stand_in = StreamStandIn()
-    monkeypatch.setattr(stream_hdf5_dump, "_create_reader", lambda config, comm: stand_in)
+    monkeypatch.setattr(stream_hdf5_dump, "Adios2StreamSourceReader", lambda config, comm: stand_in)
     stream_hdf5_dump.dump_stream(output=tmp_path / "dump.h5", steps=3, xdmf=False)
     geometry, steps = stand_in.geometry, stand_in.steps
     write_source(

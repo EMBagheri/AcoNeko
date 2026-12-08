@@ -19,49 +19,19 @@ except Exception:  # pragma: no cover - exercised only without ADIOS2
     adios2 = None
 
 
-def _pressure_reference(h5: h5py.File):
-    """
-    Returns the attribute pressure_reference of / or /static, 0 if the file has none.
-    """
-    for holder, label in ((h5, "/"), (h5.get("static"), "/static")):
-        if holder is not None and "pressure_reference" in holder.attrs:
-            raw = holder.attrs["pressure_reference"]
-            return finite_scalar_attribute(
-                raw, f"attribute '{label}@pressure_reference' must be a finite scalar in Pa, got {raw!r}."
-            )
-    return 0.0
-
-
-def _sorted_step_indices(h5: h5py.File):
-    """
-    Returns the sorted timestep numbers of the source file.
-    """
-    pattern = re.compile(r"^timestep_(\d+)$")
-    indices = sorted(
-        int(match.group(1)) for name in h5 for match in [pattern.match(name)] if match
-    )
-    if not indices:
-        raise ValueError("source file contains no timestep_<i> groups.")
-    return indices
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Write an aconeko HDF5 source file to an ADIOS2 stream.")
     parser.add_argument("source_file", help="Offline aconeko HDF5 source file to replay")
     parser.add_argument("--stream-name", default="CurleStream")
     parser.add_argument("--io-name", default="curle_insitu_io")
-    parser.add_argument("--data-transport", default=None,
-                        help="Optional SST DataTransport parameter such as WAN")
-    parser.add_argument("--pace", type=float, default=0.0,
-                        help="Seconds to sleep between steps")
+    parser.add_argument("--data-transport", default=None, help="Optional SST DataTransport parameter such as WAN")
+    parser.add_argument("--pace", type=float, default=0.0, help="Seconds to sleep between steps")
     parser.add_argument("--start-step", type=int, default=None)
     parser.add_argument("--end-step", type=int, default=None)
     args = parser.parse_args(argv)
 
     if adios2 is None:
-        raise SystemExit(
-            "adios2 Python bindings are not available. Install 'adios2' to stream."
-        )
+        raise SystemExit("adios2 Python bindings are not available. Install 'adios2' to stream.")
 
     with h5py.File(args.source_file, "r") as h5:
         # Read the static datasets (points, normals, area)
@@ -69,13 +39,23 @@ def main(argv=None):
         normals = np.asarray(h5["static/normals"], dtype=float)
         area = np.asarray(h5["static/area"], dtype=float)
         n = int(points.shape[0])
-        try:
-            reference = _pressure_reference(h5)
-        except ValueError as error:
-            raise SystemExit(" ".join(str(error).split()))
+        # Attribute pressure_reference of / or /static, 0 if the file has none
+        reference = 0.0
+        for holder, label in ((h5, "/"), (h5.get("static"), "/static")):
+            if holder is not None and "pressure_reference" in holder.attrs:
+                raw = holder.attrs["pressure_reference"]
+                try:
+                    reference = finite_scalar_attribute(
+                        raw, f"attribute '{label}@pressure_reference' must be a finite scalar in Pa, got {raw!r}."
+                    )
+                except ValueError as error:
+                    raise SystemExit(" ".join(str(error).split()))
+                break
 
         # Timesteps between start-step and end-step
-        indices = _sorted_step_indices(h5)
+        indices = sorted(int(match.group(1)) for match in map(re.compile(r"^timestep_(\d+)$").match, h5) if match)
+        if not indices:
+            raise ValueError("source file contains no timestep_<i> groups.")
         if args.start_step is not None:
             indices = [i for i in indices if i >= args.start_step]
         if args.end_step is not None:
@@ -92,13 +72,8 @@ def main(argv=None):
         # Define the static, p, p_dot and meta variables
         shape, start, count = [n], [0], [n]
         statics = {
-            "x": np.ascontiguousarray(points[:, 0]),
-            "y": np.ascontiguousarray(points[:, 1]),
-            "z": np.ascontiguousarray(points[:, 2]),
-            "nx": np.ascontiguousarray(normals[:, 0]),
-            "ny": np.ascontiguousarray(normals[:, 1]),
-            "nz": np.ascontiguousarray(normals[:, 2]),
-            "area": np.ascontiguousarray(area),
+            name: np.ascontiguousarray(values)
+            for name, values in zip(("x", "y", "z", "nx", "ny", "nz", "area"), (*points.T, *normals.T, area))
         }
         variables = {
             name: io.DefineVariable(name, values, shape, start, count, adios2.ConstantDims)
@@ -106,11 +81,9 @@ def main(argv=None):
         }
         dynamic = np.zeros(n)
         for name in ("p", "p_dot"):
-            variables[name] = io.DefineVariable(name, dynamic, shape, start, count,
-                                                adios2.ConstantDims)
+            variables[name] = io.DefineVariable(name, dynamic, shape, start, count, adios2.ConstantDims)
         meta = np.zeros(4)
-        variables["meta"] = io.DefineVariable("meta", meta, [4], [0], [4],
-                                              adios2.ConstantDims)
+        variables["meta"] = io.DefineVariable("meta", meta, [4], [0], [4], adios2.ConstantDims)
 
         engine = io.Open(args.stream_name, adios2.Mode.Write)
         print(f"[stream_source] publishing {len(indices)} steps of {n} point(s) "
@@ -139,8 +112,7 @@ def main(argv=None):
 
             engine.BeginStep()
             engine.Put(variables["p"], pressure, adios2.Mode.Sync)
-            engine.Put(variables["p_dot"], np.asarray(group["p_dot"], dtype=float),
-                       adios2.Mode.Sync)
+            engine.Put(variables["p_dot"], np.asarray(group["p_dot"], dtype=float), adios2.Mode.Sync)
             # Step meta: time, dt, timestep, write step
             meta[:] = (time_value, dt_value, float(index), float(write_step))
             engine.Put(variables["meta"], meta, adios2.Mode.Sync)
