@@ -8,8 +8,6 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from .errors import InterpolationError
-
 
 POINT_INTERPOLATOR = "multiple_point_legendre_numpy"
 MAX_POINTS_PER_BATCH = 256
@@ -106,24 +104,24 @@ class SpectralSampler:
     ):
         self.points = np.ascontiguousarray(points, dtype=np.float64)
         if self.points.ndim != 2 or self.points.shape[1] != 3 or not np.all(np.isfinite(self.points)):
-            raise InterpolationError("sampling-points", "acoustic points must be finite with shape (n,3)")
+            raise RuntimeError("[sampling-points] acoustic points must be finite with shape (n,3)")
         self.active_mask = np.asarray(active_mask, dtype=bool)
         if self.active_mask.shape != (len(self.points),):
-            raise InterpolationError("sampling-support", "active_mask must contain one value per acoustic point")
+            raise RuntimeError("[sampling-support] active_mask must contain one value per acoustic point")
         self.active_indices = np.flatnonzero(self.active_mask)
         self.active_points = np.ascontiguousarray(self.points[self.active_indices])
 
         source_arrays = tuple(np.ascontiguousarray(value, dtype=np.float64) for value in (source_x, source_y, source_z))
         if any(value.ndim != 4 for value in source_arrays) or any(value.shape != source_arrays[0].shape for value in source_arrays):
-            raise InterpolationError("sampling-source-mesh", "source coordinate arrays must share shape (nel,k,j,i)")
+            raise RuntimeError("[sampling-source-mesh] source coordinate arrays must share shape (nel,k,j,i)")
         if source_arrays[0].shape[1] < 2 or len(set(source_arrays[0].shape[1:])) != 1:
-            raise InterpolationError("sampling-source-mesh", "spectral elements require one tensor order >= 2")
+            raise RuntimeError("[sampling-source-mesh] spectral elements require one tensor order >= 2")
         if not all(np.all(np.isfinite(value)) for value in source_arrays):
-            raise InterpolationError("sampling-source-mesh", "source coordinates must be finite")
+            raise RuntimeError("[sampling-source-mesh] source coordinates must be finite")
         self.source_shape = source_arrays[0].shape
         element_ids = np.ascontiguousarray(source_element_ids, dtype=np.int64)
         if element_ids.shape != (self.source_shape[0],):
-            raise InterpolationError("sampling-source-mesh", "source_element_ids length does not match the elements")
+            raise RuntimeError("[sampling-source-mesh] source_element_ids length does not match the elements")
 
         # Points on the faces of two or more elements
         shared = ambiguous_interface_points(
@@ -140,9 +138,8 @@ class SpectralSampler:
             from pysemtools.datatypes.msh import Mesh
             from pysemtools.interpolation.probes import Probes
         except ImportError as exc:
-            raise InterpolationError(
-                "dependency",
-                f"spectral element sources need pySEMTools: pip install extremeflow-pysemtools ({exc})",
+            raise RuntimeError(
+                f"[dependency] spectral element sources need pySEMTools: pip install extremeflow-pysemtools ({exc})"
             ) from exc
         self._comm = MPI.COMM_SELF
 
@@ -208,12 +205,10 @@ class SpectralSampler:
             if misses.size:
                 index = int(active_rows[misses[0]])
                 pattern = np.ascontiguousarray(itp.test_pattern, dtype=np.float64)
-                raise InterpolationError(
-                    "sampling-uncovered",
-                    f"acoustic point {int(self.active_indices[index])} at "
-                    f"{_diagnostic_coordinate(self.active_points[index])} is not inside a "
-                    f"source element (err_code={int(err[misses[0]])}, "
-                    f"residual={float(pattern[misses[0]]):.17g})",
+                raise RuntimeError(
+                    f"[sampling-uncovered] acoustic point {int(self.active_indices[index])} at "
+                    f"{_diagnostic_coordinate(self.active_points[index])} is not inside a source element "
+                    f"(err_code={int(err[misses[0]])}, residual={float(pattern[misses[0]]):.17g})"
                 )
 
         # Every shared point must lie in one of its elements
@@ -222,10 +217,9 @@ class SpectralSampler:
         missing = np.setdiff1d(np.arange(len(shared)), self._pair_shared)
         if missing.size:
             index = int(self._shared_rows[missing[0]])
-            raise InterpolationError(
-                "sampling-uncovered",
-                f"acoustic point {int(self.active_indices[index])} at "
-                f"{_diagnostic_coordinate(self.active_points[index])} is not inside a source element",
+            raise RuntimeError(
+                f"[sampling-uncovered] acoustic point {int(self.active_indices[index])} at "
+                f"{_diagnostic_coordinate(self.active_points[index])} is not inside a source element"
             )
         order = np.lexsort((self._pair_gid, self._pair_shared))
         self._chosen = order[np.searchsorted(self._pair_shared[order], np.arange(len(shared)))]
@@ -238,7 +232,7 @@ class SpectralSampler:
         local_fields = [np.ascontiguousarray(value, dtype=np.float64) for value in fields]
         for ordinal, field in enumerate(local_fields):
             if field.shape != self.source_shape or not np.all(np.isfinite(field)):
-                raise InterpolationError("sampling-fields", f"field {ordinal} must be finite with shape {self.source_shape}")
+                raise RuntimeError(f"[sampling-fields] field {ordinal} must be finite with shape {self.source_shape}")
         result = np.zeros((len(self.points), len(local_fields)), dtype=np.float64)
         pairs = []
         for elements, rows, probes, found in self._groups:
@@ -250,7 +244,7 @@ class SpectralSampler:
             )
             interpolated = np.asarray(probes.interpolated_fields, dtype=np.float64)
             if interpolated.shape != (len(rows), len(local_fields) + 1):
-                raise InterpolationError("sampling-result", "pySEMTools returned an unexpected result shape")
+                raise RuntimeError("[sampling-result] pySEMTools returned an unexpected result shape")
             if elements is None:
                 result[self.active_indices[rows]] = interpolated[:, 1:]
             else:
@@ -265,11 +259,10 @@ class SpectralSampler:
             if above.size:
                 pair, ordinal = (int(value) for value in above[0])
                 shared = int(self._pair_shared[pair])
-                raise InterpolationError(
-                    "sampling-discontinuous",
-                    f"field {ordinal} differs by {spread[pair, ordinal]:.3g} between elements "
-                    f"{int(self._pair_gid[self._chosen[shared]])} and {int(self._pair_gid[pair])} "
-                    f"at acoustic point {int(self.active_indices[self._shared_rows[shared]])}",
+                raise RuntimeError(
+                    f"[sampling-discontinuous] field {ordinal} differs by {spread[pair, ordinal]:.3g} between elements "
+                    f"{int(self._pair_gid[self._chosen[shared]])} and {int(self._pair_gid[pair])} at acoustic point "
+                    f"{int(self.active_indices[self._shared_rows[shared]])}"
                 )
             result[self.active_indices[self._shared_rows]] = chosen
         return np.ascontiguousarray(result)
@@ -296,10 +289,10 @@ class OnePointSampler:
     ):
         self.points = np.ascontiguousarray(points, dtype=np.float64)
         if self.points.ndim != 2 or self.points.shape[1] != 3 or not np.all(np.isfinite(self.points)):
-            raise InterpolationError("sampling-points", "acoustic points must be finite with shape (n,3)")
+            raise RuntimeError("[sampling-points] acoustic points must be finite with shape (n,3)")
         self.active_mask = np.asarray(active_mask, dtype=bool)
         if self.active_mask.shape != (len(self.points),):
-            raise InterpolationError("sampling-support", "active_mask must contain one value per acoustic point")
+            raise RuntimeError("[sampling-support] active_mask must contain one value per acoustic point")
         self.active_indices = np.flatnonzero(self.active_mask)
 
         source_arrays = tuple(
@@ -307,25 +300,25 @@ class OnePointSampler:
             for value in (source_x, source_y, source_z)
         )
         if any(tuple(value.shape[1:]) != (1, 1, 1) or value.shape != source_arrays[0].shape for value in source_arrays):
-            raise InterpolationError("sampling-source-mesh", "one_point source coordinates require shape (nel,1,1,1)")
+            raise RuntimeError("[sampling-source-mesh] one_point source coordinates require shape (nel,1,1,1)")
         if not all(np.all(np.isfinite(value)) for value in source_arrays):
-            raise InterpolationError("sampling-source-mesh", "source cell centres must be finite")
+            raise RuntimeError("[sampling-source-mesh] source cell centres must be finite")
         self.source_shape = source_arrays[0].shape
         centroids = np.column_stack(tuple(value.reshape(-1) for value in source_arrays))
         element_ids = np.ascontiguousarray(source_element_ids, dtype=np.int64)
         if element_ids.shape != (self.source_shape[0],) or np.unique(element_ids).size != len(element_ids):
-            raise InterpolationError("sampling-source-mesh", "source_element_ids must identify the cells uniquely")
+            raise RuntimeError("[sampling-source-mesh] source_element_ids must identify the cells uniquely")
 
         membership = np.ascontiguousarray(source_region_membership, dtype=bool)
         target_regions = np.ascontiguousarray(target_region_mask, dtype=bool)
         if membership.ndim != 2 or membership.shape[1] != len(element_ids) or membership.shape[0] < 1:
-            raise InterpolationError("sampling-regions", "source_region_membership must have shape (region,cell)")
+            raise RuntimeError("[sampling-regions] source_region_membership must have shape (region,cell)")
         if target_regions.shape != (membership.shape[0], len(self.points)):
-            raise InterpolationError("sampling-regions", "target_region_mask must have shape (region,acoustic_point)")
+            raise RuntimeError("[sampling-regions] target_region_mask must have shape (region,acoustic_point)")
         if np.any(self.active_mask & ~np.any(target_regions, axis=0)):
-            raise InterpolationError("sampling-regions", "every active point must lie in at least one active region")
+            raise RuntimeError("[sampling-regions] every active point must lie in at least one active region")
         if np.any(~np.any(membership, axis=0)):
-            raise InterpolationError("sampling-regions", "every source cell must belong to at least one region")
+            raise RuntimeError("[sampling-regions] every source cell must belong to at least one region")
 
         # Sort the cells by element_gid
         source_order = np.argsort(element_ids, kind="stable")
@@ -336,9 +329,9 @@ class OnePointSampler:
             point = self.points[point_index]
             candidates = np.flatnonzero(np.any(membership[target_regions[:, point_index]], axis=0))
             if candidates.size == 0:
-                raise InterpolationError(
-                    "sampling-uncovered",
-                    f"acoustic point {int(point_index)} has no source cell centre in an active region",
+                raise RuntimeError(
+                    f"[sampling-uncovered] acoustic point {int(point_index)} has no source cell centre in an active "
+                    "region"
                 )
             delta = centroids[candidates] - point
             distance_squared = np.einsum("ij,ij->i", delta, delta)
@@ -362,16 +355,15 @@ class OnePointSampler:
         local_fields = [np.ascontiguousarray(value, dtype=np.float64) for value in fields]
         for ordinal, field in enumerate(local_fields):
             if field.shape != self.source_shape or not np.all(np.isfinite(field)):
-                raise InterpolationError("sampling-fields", f"field {ordinal} must be finite with shape {self.source_shape}")
+                raise RuntimeError(f"[sampling-fields] field {ordinal} must be finite with shape {self.source_shape}")
         if gradients is not None:
             if len(gradients) != len(local_fields):
-                raise InterpolationError("sampling-gradients", "one gradient is required for every field")
+                raise RuntimeError("[sampling-gradients] one gradient is required for every field")
             gradients = [np.ascontiguousarray(value, dtype=np.float64) for value in gradients]
             for ordinal, gradient in enumerate(gradients):
                 if gradient.shape != (self.source_shape[0], 3) or not np.all(np.isfinite(gradient)):
-                    raise InterpolationError(
-                        "sampling-gradients",
-                        f"gradient {ordinal} must be finite with shape {(self.source_shape[0], 3)}",
+                    raise RuntimeError(
+                        f"[sampling-gradients] gradient {ordinal} must be finite with shape {(self.source_shape[0], 3)}"
                     )
         result = np.zeros((len(self.points), len(local_fields)), dtype=np.float64)
         for ordinal, field in enumerate(local_fields):

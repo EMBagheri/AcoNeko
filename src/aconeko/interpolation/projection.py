@@ -9,44 +9,14 @@ from typing import Sequence
 
 import numpy as np
 
-from .errors import InterpolationError, RetryableQuadratureError
+from .data import InterpolationConfig
 from .mesh import TET4, AcousticMesh, AcousticQuadrature
 
 
-@dataclass(frozen=True)
-class ProjectionConfig:
+class RetryableQuadratureError(RuntimeError):
     """
-    Settings of the conservative correction.
-
-    Parameters
-    ----------
-    svd_relative_cutoff : float, optional
-        Relative cutoff of the singular values (default is 1e-12).
-    correction_quality_limit : float, optional
-        Largest ratio of the weighted correction norm to the reference norm of a cell (default is 4).
-    correction_reference_floor : float, optional
-        Smallest reference norm (default is 1e-30).
-    moment_floor : float, optional
-        Smallest moment scale of the tolerances (default is 1e-30).
+    Projection error that the next quadrature order may resolve.
     """
-
-    svd_relative_cutoff: float = 1.0e-12
-    correction_quality_limit: float = 4.0
-    correction_reference_floor: float = 1.0e-30
-    moment_floor: float = 1.0e-30
-
-    def __post_init__(self) -> None:
-        numeric = np.asarray(
-            (
-                self.svd_relative_cutoff,
-                self.correction_quality_limit,
-                self.correction_reference_floor,
-                self.moment_floor,
-            ),
-            dtype=np.float64,
-        )
-        if not np.all(np.isfinite(numeric)) or np.any(numeric <= 0.0):
-            raise InterpolationError("projection-config", "projection cutoffs, limit, and physical floors must be finite and positive")
 
 
 @dataclass(frozen=True)
@@ -67,7 +37,7 @@ class GalerkinResult:
 def _component_view(values: np.ndarray) -> tuple[np.ndarray, tuple[int, ...]]:
     array = np.ascontiguousarray(values, dtype=np.float64)
     if array.ndim < 1:
-        raise InterpolationError("projection-shape", "field values require a point dimension")
+        raise RuntimeError("[projection-shape] field values require a point dimension")
     trailing = tuple(array.shape[1:])
     components = int(np.prod(trailing, dtype=np.int64)) if trailing else 1
     return array.reshape(array.shape[0], components), trailing
@@ -96,23 +66,23 @@ def canonical_native_moments(
     zones = np.ascontiguousarray(zone_weights, dtype=np.float64)
     count = len(ids)
     if weights.shape != (count,) or field.shape[0] != count or not donor.shape == owner.shape == share.shape:
-        raise InterpolationError("native-moments", "owner, point, weight, and field lengths differ")
+        raise RuntimeError("[native-moments] owner, point, weight, and field lengths differ")
     if zones.ndim != 2 or zones.shape[1] != count:
-        raise InterpolationError("native-moments", "zone_weights must have shape (region,donor_point)")
+        raise RuntimeError("[native-moments] zone_weights must have shape (region,donor_point)")
     if (
         np.any(owner < 0) or np.any(owner >= int(n_cells)) or np.any(donor < 0) or np.any(donor >= count)
         or np.unique(ids).size != ids.size
     ):
-        raise InterpolationError("native-moments", "donor ownership/IDs are invalid")
+        raise RuntimeError("[native-moments] donor ownership/IDs are invalid")
     if np.any(weights <= 0.0) or not np.all(np.isfinite(field)) or not np.all(np.isfinite(zones)):
-        raise InterpolationError("native-moments", "native weights must be positive and all inputs finite")
+        raise RuntimeError("[native-moments] native weights must be positive and all inputs finite")
     active = np.sum(zones, axis=0) > 0.0
     if np.any(active) and not np.allclose(
         np.sum(zones, axis=0)[active], 1.0,
         rtol=64.0 * np.finfo(np.float64).eps,
         atol=64.0 * np.finfo(np.float64).eps,
     ):
-        raise InterpolationError("zone-reconstruction", "native diagnostic zone weights do not sum to one")
+        raise RuntimeError("[zone-reconstruction] native diagnostic zone weights do not sum to one")
 
     components = field.shape[1]
     moments = np.zeros((int(n_cells), zones.shape[0], components), dtype=np.float64)
@@ -141,7 +111,7 @@ def conservative_correction(
     native_moments: np.ndarray,
     region_ids: Sequence[int],
     *,
-    config: ProjectionConfig,
+    config: InterpolationConfig,
 ) -> ProjectionResult:
     """
     Corrects the samples of each cell with the smallest weighted change that gives the native moment of every region.
@@ -156,14 +126,14 @@ def conservative_correction(
     components = raw.shape[1]
     expected_native_shape = (n_cells, n_regions, *trailing)
     if raw.shape[0] != len(quadrature.points) or zones.shape != (n_regions, len(quadrature.points)):
-        raise InterpolationError("projection-shape", "raw samples and target zones must match acoustic quadrature points")
+        raise RuntimeError("[projection-shape] raw samples and target zones must match acoustic quadrature points")
     if native_array.shape != expected_native_shape:
-        raise InterpolationError("projection-shape", f"native moments must have shape {expected_native_shape}")
+        raise RuntimeError(f"[projection-shape] native moments must have shape {expected_native_shape}")
     ordered_region_ids = np.ascontiguousarray(region_ids, dtype=np.int64)
     if ordered_region_ids.shape != (n_regions,) or np.any(np.diff(ordered_region_ids) <= 0):
-        raise InterpolationError("projection-region-order", "region IDs must be strictly increasing")
+        raise RuntimeError("[projection-region-order] region IDs must be strictly increasing")
     if not np.all(np.isfinite(raw)) or not np.all(np.isfinite(zones)) or not np.all(np.isfinite(native_array)):
-        raise InterpolationError("projection-nonfinite", "projection inputs must be finite")
+        raise RuntimeError("[projection-nonfinite] projection inputs must be finite")
 
     native_flat = native_array.reshape(n_cells, n_regions, components)
     corrected = raw.copy()
@@ -190,8 +160,8 @@ def conservative_correction(
             if missing.size:
                 region = int(missing[0])
                 raise RetryableQuadratureError(
-                    "native-without-target-support",
-                    f"cell_id={cell_id} region_id={int(ordered_region_ids[region])} component={component} has native contribution without active target support",
+                    f"[native-without-target-support] cell_id={cell_id} region_id={int(ordered_region_ids[region])} "
+                    f"component={component} has native contribution without active target support"
                 )
             active_rows = np.flatnonzero(supported)
             delta = np.zeros_like(raw_cell)
@@ -209,8 +179,8 @@ def conservative_correction(
                     )
                     if np.any(np.abs(inconsistency) > tolerance):
                         raise RetryableQuadratureError(
-                            "rank-deficient-constraints",
-                            f"cell_id={cell_id} component={component} has rank-deficient nonredundant region constraints rank={rank}/{active_rows.size}",
+                            f"[rank-deficient-constraints] cell_id={cell_id} component={component} has rank-deficient "
+                            f"nonredundant region constraints rank={rank}/{active_rows.size}"
                         )
                 weighted_delta = right_t[:rank].T @ (
                     (left[:, :rank].T @ rhs) / singular[:rank]
@@ -232,8 +202,8 @@ def conservative_correction(
             ratio = correction_norm / reference_norm
             if ratio > cfg.correction_quality_limit:
                 raise RetryableQuadratureError(
-                    "correction-quality",
-                    f"cell_id={cell_id} component={component} correction_ratio={ratio:.17g} exceeds the limit {cfg.correction_quality_limit:.17g}",
+                    f"[correction-quality] cell_id={cell_id} component={component} correction_ratio={ratio:.17g} "
+                    f"exceeds the limit {cfg.correction_quality_limit:.17g}"
                 )
             maximum_ratio = max(maximum_ratio, ratio)
             corrected[selection, component] = raw_cell + delta
@@ -252,8 +222,8 @@ def conservative_correction(
                 )
                 if abs(residual) > tolerance:
                     raise RetryableQuadratureError(
-                        "mapping-residual",
-                        f"cell_id={cell_id} region_id={int(ordered_region_ids[region])} component={component} corrected moment residual={residual:.17g} tolerance={tolerance:.17g}",
+                        f"[mapping-residual] cell_id={cell_id} region_id={int(ordered_region_ids[region])} "
+                        f"component={component} corrected moment residual={residual:.17g} tolerance={tolerance:.17g}"
                     )
     return ProjectionResult(
         corrected.reshape((len(raw), *trailing)) if trailing else corrected[:, 0],
@@ -270,6 +240,7 @@ def assemble_galerkin_load(
     corrected_samples: np.ndarray,
     target_zone_weights: np.ndarray,
     native_moments: np.ndarray,
+    moment_scales: np.ndarray,
     *,
     moment_floor: float,
 ) -> GalerkinResult:
@@ -285,7 +256,7 @@ def assemble_galerkin_load(
     n_regions = zones.shape[0]
     expected_native = (mesh.n_cells, n_regions, *trailing)
     if values.shape[0] != len(quadrature.points) or zones.shape[1] != values.shape[0] or native.shape != expected_native:
-        raise InterpolationError("galerkin-shape", "Galerkin inputs do not share mesh/quadrature/region dimensions")
+        raise RuntimeError("[galerkin-shape] Galerkin inputs do not share mesh/quadrature/region dimensions")
     max_nodes = mesh.max_nodes_per_cell
     cell_count = mesh.n_cells * max_nodes
     cell_loads = np.zeros((mesh.n_cells, max_nodes, components), dtype=np.float64)
@@ -320,19 +291,23 @@ def assemble_galerkin_load(
     nodal_sum = np.sum(global_load, axis=0, dtype=np.float64)
     native_flat = native.reshape(mesh.n_cells, n_regions, components)
     expected_sum = np.sum(native_flat, axis=(0, 1), dtype=np.float64)
-    terms_scale = np.sum(np.abs(cell_loads), axis=(0, 1), dtype=np.float64)
+    # Scale the roundoff by the moment scales of the correction
+    terms_scale = np.maximum(
+        np.sum(np.abs(cell_loads), axis=(0, 1), dtype=np.float64),
+        np.sum(np.asarray(moment_scales, dtype=np.float64).reshape(-1, components), axis=0),
+    )
     tolerance = 64.0 * np.finfo(np.float64).eps * np.maximum.reduce(
         (terms_scale, np.abs(expected_sum), np.full(components, float(moment_floor)))
     )
     if np.any(np.abs(nodal_sum - expected_sum) > tolerance):
-        raise InterpolationError("galerkin-partition", "partition of unity did not tie nodal sums to native moments")
+        raise RuntimeError("[galerkin-partition] partition of unity did not tie nodal sums to native moments")
     if not np.allclose(
         np.sum(zone_global, axis=0),
         global_load,
         rtol=64.0 * np.finfo(np.float64).eps,
         atol=64.0 * np.finfo(np.float64).eps * float(moment_floor),
     ):
-        raise InterpolationError("zone-reconstruction", "split zone Galerkin loads do not reconstruct the unsplit load")
+        raise RuntimeError("[zone-reconstruction] split zone Galerkin loads do not reconstruct the unsplit load")
     def restore(array: np.ndarray, leading: tuple[int, ...]) -> np.ndarray:
         shape = (*leading, *trailing) if trailing else leading
         return np.ascontiguousarray(array.reshape(shape))

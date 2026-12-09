@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly, upfirdn
 
-from aconeko.interpolation.errors import InterpolationError
 from aconeko.interpolation.resampling import (
     TemporalPassthrough,
     TemporalResampler,
@@ -112,7 +111,7 @@ def test_only_outputs_with_full_filter_support_are_produced():
     assert np.all(indices * design.down >= g)
     assert np.all(indices * design.down <= (count - 1) * design.up - g)
     assert indices[0] * design.down - design.down < g
-    with pytest.raises(InterpolationError, match="fir-support"):
+    with pytest.raises(RuntimeError, match="fir-support"):
         TemporalResampler(design, 2 * g // design.up, 0.0, fade_in_duration=0.0)
 
 
@@ -134,5 +133,5 @@ def test_passband_is_the_smallest_band_and_nyquist_only_when_decimating():
 
 
 def test_irrational_cadence_ratio_is_rejected():
-    with pytest.raises(InterpolationError, match="resampling-rational"):
+    with pytest.raises(RuntimeError, match="resampling-rational"):
         _design(0.01, 0.01 * np.pi)

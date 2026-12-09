@@ -8,10 +8,10 @@ import h5py
 import numpy as np
 import pytest
 
+from aconeko.interpolation.data import StructuredMeshConfig
 from aconeko.interpolation.mesh import (
     GENERATED_REGIONS,
     HEXA8,
-    StructuredMeshConfig,
     generate_structured_mesh,
     read_cfs_mesh,
     validate_acoustic_mesh,
@@ -20,7 +20,7 @@ from aconeko.interpolation.writer import (
     H_LOAD,
     SOURCE_DENSITY,
     SOURCE_LOAD,
-    CfsSourceFile,
+    CfsSourceWriter,
     lumped_nodal_volume,
 )
 
@@ -39,6 +39,7 @@ def _mesh_config(**changes):
         points_per_wavelength=10.0,
         core_spacing=(0.25, 0.25, 0.25),
         grading_cap=1.25,
+        grading_growth=1.25,
     )
     values.update(changes)
     return StructuredMeshConfig(**values)
@@ -77,9 +78,9 @@ def test_lumped_nodal_volume_is_the_cell_volume():
 
 
 def _write(path, mesh, steps, *, mesh_file=None, units=UNITS):
-    writer = CfsSourceFile(path, mesh, mesh_file=mesh_file, units=units, overwrite=False)
+    writer = CfsSourceWriter(path, mesh, mesh_file=mesh_file, units=units, overwrite=False)
     for time, load, h_load in steps:
-        writer.add(time, load, order=2, native_sum=float(np.sum(load)), h_load=h_load)
+        writer.add(time, load, order=2, native_sum=float(np.sum(load)), moment_scale=0.0, h_load=h_load)
     writer.close()
     return writer.verify()
 

@@ -9,19 +9,30 @@ from typing import Sequence
 
 import numpy as np
 
-from .errors import InterpolationError
-
 
 EPS_FACTOR = 64.0 * np.finfo(np.float64).eps
 NORMALIZED_RESIDUAL_LIMIT = 1.0e-12
+CHECK_LABELS = {
+    "filtered-element-integral": "filtered fields summed over each element against their element integrals",
+    "per-cell-per-zone-mapping": "integral of each acoustic cell and region",
+    "zone-reconstruction": "region loads added up against the total load",
+    "native-crighton-mass": "zero source integral at the CFD points",
+    "native-crighton-momentum": "zero lighthill_h integral at the CFD points",
+    "native-crighton-region-mass": "zero source integral of each region at the CFD points",
+    "native-crighton-region-momentum": "zero lighthill_h integral of each region at the CFD points",
+    "mapped-crighton-mass": "zero source integral at the acoustic points",
+    "mapped-crighton-momentum": "zero lighthill_h integral at the acoustic points",
+    "mapped-crighton-region-mass": "zero source integral of each region at the acoustic points",
+    "mapped-crighton-region-momentum": "zero lighthill_h integral of each region at the acoustic points",
+}
 
 
 @dataclass(frozen=True)
-class GateDiagnostic:
+class CheckResult:
     """
     Stores the residuals, the tolerance and the scale of one check for the log.
     """
-    gate: str
+    check: str
     component: int | None
     region_id: int | None
     absolute_residual: float
@@ -36,7 +47,7 @@ class GateDiagnostic:
         component = "scalar" if self.component is None else str(self.component)
         region = "global" if self.region_id is None else str(self.region_id)
         return (
-            f"check={self.gate} component={component} region={region} "
+            f"check={self.check} component={component} region={region} "
             f"absolute_residual={self.absolute_residual:.17g} "
             f"normalized_residual={self.normalized_residual:.17g} "
             f"tolerance={self.tolerance:.17g} scale={self.characteristic_scale:.17g} "
@@ -44,7 +55,7 @@ class GateDiagnostic:
         )
 
 
-class ScaledRoundoffGate:
+class ScaledRoundoffCheck:
     """
     A class to check that contributions sum to zero within roundoff.
     The scale is the largest of the absolute sum, the absolute sum of the first nonzero call and the floor.
@@ -58,10 +69,7 @@ class ScaledRoundoffGate:
     """
 
     def __init__(self, physical_floor: float, units: str):
-        floor = float(physical_floor)
-        if not np.isfinite(floor) or floor <= 0.0:
-            raise InterpolationError("check-floor", "a positive finite physical floor must be configured")
-        self.physical_floor = floor
+        self.physical_floor = float(physical_floor)
         self.units = units
         self.characteristic_scale: float | None = None
 
@@ -69,13 +77,13 @@ class ScaledRoundoffGate:
         self,
         contributions: np.ndarray,
         *,
-        gate: str,
+        check: str,
         component: int | None = None,
         region_id: int | None = None,
-    ) -> GateDiagnostic:
+    ) -> CheckResult:
         values = np.ascontiguousarray(contributions, dtype=np.float64).reshape(-1)
         if not np.all(np.isfinite(values)):
-            raise InterpolationError("check-nonfinite", f"{gate} contributions contain nonfinite values")
+            raise RuntimeError(f"[check-nonfinite] {check} contributions contain nonfinite values")
         absolute_scale = float(np.sum(np.abs(values), dtype=np.float64))
         # Keep the scale of the first nonzero call
         if self.characteristic_scale is None and absolute_scale > 0.0:
@@ -86,8 +94,8 @@ class ScaledRoundoffGate:
         normalized = abs(residual) / scale
         tolerance = EPS_FACTOR * scale
         passed = abs(residual) <= tolerance and normalized <= NORMALIZED_RESIDUAL_LIMIT
-        diagnostic = GateDiagnostic(
-            gate,
+        diagnostic = CheckResult(
+            check,
             component,
             region_id,
             abs(residual),
@@ -99,11 +107,11 @@ class ScaledRoundoffGate:
             passed,
         )
         if not passed:
-            raise InterpolationError(gate, diagnostic.log_line())
+            raise RuntimeError(f"[{check}] {diagnostic.log_line()}")
         return diagnostic
 
 
-def filtered_element_integrals(
+def filtered_integral_check(
     name: str,
     terms: np.ndarray,
     advertised: np.ndarray,
@@ -111,7 +119,7 @@ def filtered_element_integrals(
     *,
     physical_floor: float,
     units: str,
-) -> tuple[GateDiagnostic, ...]:
+) -> tuple[CheckResult, ...]:
     """
     Checks the filtered element integrals against the filtered field summed over each element.
 
@@ -124,7 +132,7 @@ def filtered_element_integrals(
     """
 
     actual = np.sum(terms, axis=1, dtype=np.float64)
-    diagnostics: list[GateDiagnostic] = []
+    diagnostics: list[CheckResult] = []
     for index in np.ndindex(advertised.shape):
         element = index[0]
         component = index[1] if len(index) > 1 else None
@@ -136,7 +144,7 @@ def filtered_element_integrals(
         )
         residual = float(actual[index] - advertised[index])
         tolerance = EPS_FACTOR * scale
-        diagnostic = GateDiagnostic(
+        diagnostic = CheckResult(
             "filtered-element-integral",
             component,
             int(element_gid[element]),
@@ -150,15 +158,14 @@ def filtered_element_integrals(
         )
         diagnostics.append(diagnostic)
         if not diagnostic.passed:
-            raise InterpolationError(
-                "filtered-element-integral",
-                f"filtered {name} disagrees with its filtered element integral "
-                f"for element_gid={int(element_gid[element])} {diagnostic.log_line()}",
+            raise RuntimeError(
+                f"[filtered-element-integral] filtered {name} disagrees with its filtered element integral for "
+                f"element_gid={int(element_gid[element])} {diagnostic.log_line()}"
             )
     return tuple(diagnostics)
 
 
-def mapping_gate(
+def mapping_check(
     corrected_moments: np.ndarray,
     native_moments: np.ndarray,
     region_ids: Sequence[int],
@@ -167,7 +174,7 @@ def mapping_gate(
     units: str,
     contribution_scales: np.ndarray,
     characteristic_scales: np.ndarray,
-) -> tuple[GateDiagnostic, ...]:
+) -> tuple[CheckResult, ...]:
     """
     Checks for every acoustic cell and region that the corrected moment equals the native moment.
     """
@@ -175,20 +182,20 @@ def mapping_gate(
     actual = np.ascontiguousarray(corrected_moments, dtype=np.float64)
     expected = np.ascontiguousarray(native_moments, dtype=np.float64)
     if actual.shape != expected.shape or actual.ndim < 2:
-        raise InterpolationError("mapping-check", "corrected and native moment arrays must share (cell,region,...) shape")
+        raise RuntimeError("[mapping-check] corrected and native moment arrays must share (cell,region,...) shape")
     regions = np.asarray(region_ids, dtype=np.int64)
     if regions.shape != (actual.shape[1],):
-        raise InterpolationError("mapping-check", "region IDs do not match moment rows")
+        raise RuntimeError("[mapping-check] region IDs do not match moment rows")
     trailing = int(np.prod(actual.shape[2:], dtype=np.int64)) if actual.ndim > 2 else 1
     actual_flat = actual.reshape(actual.shape[0], actual.shape[1], trailing)
     expected_flat = expected.reshape(expected.shape[0], expected.shape[1], trailing)
     contribution = np.ascontiguousarray(contribution_scales, dtype=np.float64).reshape(actual_flat.shape)
     characteristic = np.ascontiguousarray(characteristic_scales, dtype=np.float64).reshape(actual_flat.shape)
     if np.any(~np.isfinite(contribution)) or np.any(contribution < 0.0):
-        raise InterpolationError("mapping-check", "mapping contribution scales must be finite and nonnegative")
+        raise RuntimeError("[mapping-check] mapping contribution scales must be finite and nonnegative")
     if np.any(~np.isfinite(characteristic)) or np.any(characteristic < 0.0):
-        raise InterpolationError("mapping-check", "mapping characteristic scales must be finite and nonnegative")
-    diagnostics: list[GateDiagnostic] = []
+        raise RuntimeError("[mapping-check] mapping characteristic scales must be finite and nonnegative")
+    diagnostics: list[CheckResult] = []
     for cell in range(actual.shape[0]):
         for region in range(actual.shape[1]):
             for component in range(trailing):
@@ -201,24 +208,24 @@ def mapping_gate(
                 tolerance = EPS_FACTOR * scale
                 normalized = abs(residual) / scale
                 passed = abs(residual) <= tolerance and normalized <= NORMALIZED_RESIDUAL_LIMIT
-                diagnostic = GateDiagnostic(
+                diagnostic = CheckResult(
                     "per-cell-per-zone-mapping", component if trailing > 1 else None,
                     int(regions[region]), abs(residual), normalized, tolerance, scale,
                     float(physical_floor), units, passed,
                 )
                 diagnostics.append(diagnostic)
                 if not passed:
-                    raise InterpolationError("per-cell-per-zone-mapping", f"cell_id={cell} {diagnostic.log_line()}")
+                    raise RuntimeError(f"[per-cell-per-zone-mapping] cell_id={cell} {diagnostic.log_line()}")
     return tuple(diagnostics)
 
 
-def zone_reconstruction_gate(
+def zone_reconstruction_check(
     zone_values: np.ndarray,
     unsplit: np.ndarray,
     *,
     physical_floor: float,
     units: str,
-) -> GateDiagnostic:
+) -> CheckResult:
     """
     Checks that the zone loads of all regions add up to the unsplit load.
     """
@@ -226,7 +233,7 @@ def zone_reconstruction_gate(
     zones = np.ascontiguousarray(zone_values, dtype=np.float64)
     total = np.ascontiguousarray(unsplit, dtype=np.float64)
     if zones.ndim < 1 or zones.shape[1:] != total.shape:
-        raise InterpolationError("zone-reconstruction", "zone arrays must have one leading region dimension")
+        raise RuntimeError("[zone-reconstruction] zone arrays must have one leading region dimension")
     reconstructed = np.zeros_like(total)
     for region in range(zones.shape[0]):
         reconstructed += zones[region]
@@ -234,16 +241,16 @@ def zone_reconstruction_gate(
     scale = max(float(np.sum(np.abs(total))), float(np.sum(np.abs(zones))), float(physical_floor))
     absolute = float(np.max(np.abs(residual_array), initial=0.0))
     tolerance = EPS_FACTOR * scale
-    diagnostic = GateDiagnostic(
+    diagnostic = CheckResult(
         "zone-reconstruction", None, None, absolute, absolute / scale, tolerance,
         scale, float(physical_floor), units, absolute <= tolerance,
     )
     if not diagnostic.passed:
-        raise InterpolationError("zone-reconstruction", diagnostic.log_line())
+        raise RuntimeError(f"[zone-reconstruction] {diagnostic.log_line()}")
     return diagnostic
 
 
-class CrightonGateSuite:
+class CrightonChecks:
     """
     A class to check the Crighton zero sums (mass and momentum) of the Lighthill source and lighthill_h.
     Each check keeps its own scale, globally and for each region it is given.
@@ -261,10 +268,10 @@ class CrightonGateSuite:
         self._source_units = source_units
         self._h_floor = float(h_floor)
         self._h_units = h_units
-        self.source_gate = ScaledRoundoffGate(source_floor, source_units)
-        self.h_gates = tuple(ScaledRoundoffGate(h_floor, h_units) for _ in range(3))
-        self._region_source_gates: dict[int, ScaledRoundoffGate] = {}
-        self._region_h_gates: dict[int, tuple[ScaledRoundoffGate, ...]] = {}
+        self.source_check = ScaledRoundoffCheck(source_floor, source_units)
+        self.h_checks = tuple(ScaledRoundoffCheck(h_floor, h_units) for _ in range(3))
+        self._region_source_checks: dict[int, ScaledRoundoffCheck] = {}
+        self._region_h_checks: dict[int, tuple[ScaledRoundoffCheck, ...]] = {}
 
     def evaluate(
         self,
@@ -274,16 +281,16 @@ class CrightonGateSuite:
         region_weights: np.ndarray | None,
         region_ids: Sequence[int],
         prefix: str,
-    ) -> tuple[GateDiagnostic, ...]:
+    ) -> tuple[CheckResult, ...]:
         source = np.ascontiguousarray(source_contributions, dtype=np.float64)
         h = np.ascontiguousarray(h_contributions, dtype=np.float64)
         if h.shape != (*source.shape, 3):
-            raise InterpolationError("crighton-shape", "h contributions must append three components to source shape")
-        diagnostics = [self.source_gate.evaluate_zero(source, gate=f"{prefix}-crighton-mass")]
+            raise RuntimeError("[crighton-shape] h contributions must append three components to source shape")
+        diagnostics = [self.source_check.evaluate_zero(source, check=f"{prefix}-crighton-mass")]
         for component in range(3):
             diagnostics.append(
-                self.h_gates[component].evaluate_zero(
-                    h[..., component], gate=f"{prefix}-crighton-momentum", component=component
+                self.h_checks[component].evaluate_zero(
+                    h[..., component], check=f"{prefix}-crighton-momentum", component=component
                 )
             )
         # Zero sums of each region
@@ -292,26 +299,26 @@ class CrightonGateSuite:
         regions = np.asarray(region_weights, dtype=np.float64)
         ids = np.asarray(region_ids, dtype=np.int64)
         if regions.shape[1:] != source.shape or ids.shape != (regions.shape[0],):
-            raise InterpolationError("crighton-region", "region weights/IDs do not match contribution shape")
+            raise RuntimeError("[crighton-region] region weights/IDs do not match contribution shape")
         for region in range(regions.shape[0]):
             region_id = int(ids[region])
-            source_gate = self._region_source_gates.setdefault(
-                region_id, ScaledRoundoffGate(self._source_floor, self._source_units)
+            source_check = self._region_source_checks.setdefault(
+                region_id, ScaledRoundoffCheck(self._source_floor, self._source_units)
             )
-            h_gates = self._region_h_gates.setdefault(
+            h_checks = self._region_h_checks.setdefault(
                 region_id,
-                tuple(ScaledRoundoffGate(self._h_floor, self._h_units) for _ in range(3)),
+                tuple(ScaledRoundoffCheck(self._h_floor, self._h_units) for _ in range(3)),
             )
             diagnostics.append(
-                source_gate.evaluate_zero(
-                    source * regions[region], gate=f"{prefix}-crighton-region-mass",
+                source_check.evaluate_zero(
+                    source * regions[region], check=f"{prefix}-crighton-region-mass",
                     region_id=region_id,
                 )
             )
             for component in range(3):
                 diagnostics.append(
-                    h_gates[component].evaluate_zero(
-                        h[..., component] * regions[region], gate=f"{prefix}-crighton-region-momentum",
+                    h_checks[component].evaluate_zero(
+                        h[..., component] * regions[region], check=f"{prefix}-crighton-region-momentum",
                         component=component, region_id=region_id,
                     )
                 )

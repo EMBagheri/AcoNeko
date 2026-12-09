@@ -9,13 +9,17 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from .errors import InterpolationError
+from .data import LIGHTHILL, PCWE_NONCONVECTIVE
 from .mesh import HEXA8, TET4, AcousticMesh, build_acoustic_quadrature, read_cfs_mesh
 
 
 SOURCE_LOAD = "acouRhsLoad"
 SOURCE_DENSITY = "acouRhsLoadDensity"
 H_LOAD = "lighthillHLoad"
+UNITS = {
+    LIGHTHILL: {SOURCE_LOAD: "Pa*m", SOURCE_DENSITY: "Pa/m^2", H_LOAD: "Pa*m^2"},
+    PCWE_NONCONVECTIVE: {SOURCE_LOAD: "m^3/s", SOURCE_DENSITY: "1/s"},
+}
 ELEMENT_TYPE_NAMES = (
     "HEXA20", "HEXA27", "HEXA8", "LINE2", "LINE3", "POINT", "POLYGON", "POLYHEDRON",
     "PYRA13", "PYRA14", "PYRA5", "QUAD4", "QUAD8", "QUAD9", "TET10", "TET4",
@@ -83,7 +87,7 @@ def _write_mesh(handle: h5py.File, mesh: AcousticMesh) -> None:
     group.create_group("Groups")
 
 
-class CfsSourceFile:
+class CfsSourceWriter:
     """
     A class to write the acoustic mesh and one result step per call of add to a CFS HDF5 file.
     The steps hold acouRhsLoad, acouRhsLoadDensity and lighthillHLoad, if units names it, on the nodes of each volume region.
@@ -106,6 +110,7 @@ class CfsSourceFile:
         self.units = dict(units)
         self.times: list[float] = []
         self.native_sums: list[float] = []
+        self.moment_scales: list[float] = []
         self._lumped: dict[int, np.ndarray] = {}
         self._handle = h5py.File(self.path, "w")
         try:
@@ -146,19 +151,21 @@ class CfsSourceFile:
             self._handle.close()
             raise
 
-    def add(self, time: float, load: np.ndarray, *, order: int, native_sum: float, h_load: np.ndarray | None) -> None:
+    def add(
+        self, time: float, load: np.ndarray, *, order: int, native_sum: float, moment_scale: float,
+        h_load: np.ndarray | None,
+    ) -> None:
         """
         Writes Step_n with its StepValue and the nodal values of every quantity on each region.
         For acouRhsLoadDensity the load is divided by the lumped nodal volume of the quadrature order.
         """
         load = np.ascontiguousarray(np.asarray(load, dtype=np.float64).reshape(-1))
         if load.shape != (self.mesh.n_nodes,):
-            raise InterpolationError(
-                "cfs-file-shape",
-                f"the load has {load.size} values for {self.mesh.n_nodes} acoustic nodes",
+            raise RuntimeError(
+                f"[cfs-file-shape] the load has {load.size} values for {self.mesh.n_nodes} acoustic nodes"
             )
         if not np.all(np.isfinite(load)):
-            raise InterpolationError("cfs-file-nonfinite", "nodal load is nonfinite")
+            raise RuntimeError("[cfs-file-nonfinite] nodal load is nonfinite")
         order = int(order)
         # Lumped nodal volume, once per quadrature order
         if order not in self._lumped:
@@ -170,7 +177,7 @@ class CfsSourceFile:
         values = {SOURCE_LOAD: load[:, None], SOURCE_DENSITY: density[:, None]}
         if H_LOAD in self.units:
             if h_load is None:
-                raise InterpolationError("cfs-file-h", "Lighthill step without h loads")
+                raise RuntimeError("[cfs-file-h] Lighthill step without h loads")
             values[H_LOAD] = np.ascontiguousarray(h_load, dtype=np.float64).reshape(self.mesh.n_nodes, 3)
         number = len(self.times) + 1
         step = self._multistep.create_group(f"Step_{number}")
@@ -195,26 +202,27 @@ class CfsSourceFile:
                 stored = step[f"{name}/{region}/Nodes/Real"][()]
                 expected = values[name][np.asarray(nodes, dtype=np.int64) - 1]
                 if stored.tobytes() != np.ascontiguousarray(expected).tobytes():
-                    raise InterpolationError("cfs-file-readback", f"{name} on {region} differs on reread")
-        self._check_conservation(load, native_sum)
+                    raise RuntimeError(f"[cfs-file-readback] {name} on {region} differs on reread")
+        self._check_conservation(load, native_sum, moment_scale)
         self.times.append(float(time))
         self.native_sums.append(float(native_sum))
+        self.moment_scales.append(float(moment_scale))
 
     @staticmethod
-    def _check_conservation(load: np.ndarray, native: float) -> float:
-        scale = max(float(np.sum(np.abs(load))), abs(native), 1.0e-300)
+    def _check_conservation(load: np.ndarray, native: float, moment_scale: float) -> float:
+        # Scale the roundoff by the moment scales of the correction
+        scale = max(float(np.sum(np.abs(load))), abs(native), moment_scale, 1.0e-300)
         residual = abs(float(np.sum(load)) - native) / scale
         if residual > 64.0 * np.finfo(np.float64).eps:
-            raise InterpolationError(
-                "cfs-file-conservation",
-                f"nodal load sum differs from the native moments by {residual:.3e}",
+            raise RuntimeError(
+                f"[cfs-file-conservation] nodal load sum differs from the native moments by {residual:.3e}"
             )
         return residual
 
     def close(self) -> None:
 
         if not self.times:
-            raise InterpolationError("cfs-file-empty", "no acoustic step to write")
+            raise RuntimeError("[cfs-file-empty] no acoustic step to write")
         self._handle.close()
 
     def abort(self) -> None:
@@ -230,22 +238,22 @@ class CfsSourceFile:
             np.array_equal(reopened.coordinates, self.mesh.coordinates)
             and np.array_equal(reopened.connectivity, self.mesh.connectivity)
         ):
-            raise InterpolationError("cfs-file-mesh", "the written mesh differs")
+            raise RuntimeError("[cfs-file-mesh] the written mesh differs")
         worst = 0.0
         with h5py.File(self.path, "r") as handle:
             multistep = handle["Results/Mesh/MultiStep_1"]
             if int(multistep.attrs["LastStepNum"]) != len(self.times):
-                raise InterpolationError("cfs-file-steps", "the written step count differs")
+                raise RuntimeError("[cfs-file-steps] the written step count differs")
             for name in self.units:
                 stored = multistep[f"ResultDescription/{name}/StepValues"][()]
                 if not np.array_equal(stored, np.asarray(self.times, dtype=np.float64)):
-                    raise InterpolationError("cfs-file-steps", f"{name} step values differ")
-            for number, native in enumerate(self.native_sums, start=1):
+                    raise RuntimeError(f"[cfs-file-steps] {name} step values differ")
+            for number, (native, moment_scale) in enumerate(zip(self.native_sums, self.moment_scales), start=1):
                 load = np.zeros(self.mesh.n_nodes, dtype=np.float64)
                 for region, _cells, nodes in self.mesh.regions:
                     data = multistep[f"Step_{number}/{SOURCE_LOAD}/{region}/Nodes/Real"][()]
                     load[np.asarray(nodes, dtype=np.int64) - 1] = data[:, 0]
-                worst = max(worst, self._check_conservation(load, native))
+                worst = max(worst, self._check_conservation(load, native, moment_scale))
         return {
             "steps": len(self.times),
             "first_time": self.times[0],

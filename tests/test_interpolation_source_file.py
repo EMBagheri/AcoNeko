@@ -13,16 +13,9 @@ import pytest
 import yaml
 
 from aconeko.interpolation.cli import main
-from aconeko.interpolation.contract import (
-    LIGHTHILL,
-    PCWE_NONCONVECTIVE,
-    VolumeEndRecord,
-    VolumeSourceContractError,
-    VolumeSourceValidator,
-    crc64_ecma182_rows,
-    element_crc64,
-)
-from aconeko.interpolation.reader import SourceFileReader
+from aconeko.interpolation.data import LIGHTHILL, PCWE_NONCONVECTIVE, VolumeEndRecord
+from aconeko.interpolation.source_checks import VolumeSourceChecks, crc64_ecma182_rows, element_crc64
+from aconeko.interpolation.source_reader import VolumeSourceReader
 from aconeko.scripts.mock_volume_source import build_mock_source, write_source_file
 from helpers import command_env, mpiexec, python_module, require_adios2, require_pysemtools, run_command
 
@@ -46,19 +39,17 @@ def test_element_crc_matches_crc64_ecma182():
 
 
 def _validate(path):
-    validator = VolumeSourceValidator(
-        lighthill_source_integral_floor=1.0e-20, lighthill_h_integral_floor=1.0e-20
-    )
-    with SourceFileReader(path) as reader:
+    checks = VolumeSourceChecks(lighthill_source_integral_floor=1.0e-20, lighthill_h_integral_floor=1.0e-20)
+    with VolumeSourceReader(path) as reader:
         attributes, static = reader.read_setup()
-        validator.validate_setup(attributes, static)
+        checks.validate_setup(attributes, static)
         records = []
         for record in reader.records():
             if isinstance(record, VolumeEndRecord):
-                validator.validate_end(record.header, record.present_variables)
+                checks.validate_end(record.header, record.present_variables)
             else:
-                records.append(validator.validate_dynamic(record))
-    validator.finish()
+                records.append(checks.validate_dynamic(record))
+    checks.finish()
     return attributes, static, records
 
 
@@ -94,15 +85,15 @@ def _wrong_integral(record):
 
 
 @pytest.mark.parametrize(
-    "change, code",
+    "change, message",
     (
-        (lambda r: [r[0], replace(r[1], element_crc64=r[1].element_crc64 + np.uint64(1)), r[2]], "element-crc64"),
-        (lambda r: [r[0], _wrong_integral(r[1]), r[2]], "element-integral"),
-        (lambda r: [r[0], r[2], r[1]], "sequence-gap"),
-        (lambda r: r[:2], "early-end"),
+        (lambda r: [r[0], replace(r[1], element_crc64=r[1].element_crc64 + np.uint64(1)), r[2]], "element_crc64 mismatch"),
+        (lambda r: [r[0], _wrong_integral(r[1]), r[2]], "element_integral_source mismatch"),
+        (lambda r: [r[0], r[2], r[1]], "dynamic sequence gap"),
+        (lambda r: r[:2], "END arrived before"),
     ),
 )
-def test_contract_violations_are_rejected(tmp_path, change, code):
+def test_faulty_source_files_are_rejected(tmp_path, change, message):
     require_adios2()
     setup, records, end = build_mock_source(PCWE_NONCONVECTIVE, expected_dynamic_steps=3, one_point=True)
     records = change(list(records))
@@ -111,9 +102,8 @@ def test_contract_violations_are_rejected(tmp_path, change, code):
         end = replace(end, header=header)
     path = tmp_path / "source.bp"
     write_source_file(path, setup, tuple(records), end)
-    with pytest.raises(VolumeSourceContractError) as error:
+    with pytest.raises(ValueError, match=message):
         _validate(path)
-    assert error.value.code == code
 
 
 def _case(tmp_path, **changes):
@@ -203,7 +193,7 @@ def test_command_rejects_a_source_outside_source_support(tmp_path, capsys):
 @pytest.mark.parametrize(
     "changes, message",
     (
-        ({"interpolation": {"quadrature_order": [2]}}, "unknown key"),
+        ({"interpolation": {"quadrature_order": [2]}}, "Unknown configuration key"),
         ({"resampling": None}, "must be a mapping"),
         ({"interpolation": {"h_integral_floor": 1.0e-20}}, "Lighthill sources only"),
     ),

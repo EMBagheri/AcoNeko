@@ -10,8 +10,6 @@ from fractions import Fraction
 import numpy as np
 from scipy.signal import firwin, freqz, kaiserord, upfirdn
 
-from .errors import InterpolationError
-
 
 @dataclass(frozen=True)
 class FirDesign:
@@ -49,15 +47,15 @@ def exact_resampling_ratio(
     source_dt = float(source_dt)
     acoustic_dt = float(acoustic_dt)
     if not np.isfinite(source_dt) or not np.isfinite(acoustic_dt) or min(source_dt, acoustic_dt) <= 0.0:
-        raise InterpolationError("resampling-cadence", "source_dt and acoustic_dt must be finite and positive")
+        raise RuntimeError("[resampling-cadence] source_dt and acoustic_dt must be finite and positive")
     if not np.isfinite(fixed_dt_tolerance) or fixed_dt_tolerance <= 0.0:
-        raise InterpolationError("resampling-cadence", "fixed_dt_tolerance must be finite and positive")
+        raise RuntimeError("[resampling-cadence] fixed_dt_tolerance must be finite and positive")
     dt_ratio = acoustic_dt / source_dt  # M/L
     fraction = Fraction(dt_ratio).limit_denominator(int(max_denominator))
     if abs(float(fraction) - dt_ratio) > float(fixed_dt_tolerance):
-        raise InterpolationError(
-            "resampling-rational",
-            f"acoustic_dt/source_dt={dt_ratio:.17g} is not a small exact rational within tolerance={fixed_dt_tolerance:.17g}",
+        raise RuntimeError(
+            f"[resampling-rational] acoustic_dt/source_dt={dt_ratio:.17g} is not a small exact rational within "
+            f"tolerance={fixed_dt_tolerance:.17g}"
         )
     return int(fraction.denominator), int(fraction.numerator)
 
@@ -82,9 +80,7 @@ def resolve_passband_hz(
         or not np.isfinite(acoustic_dt)
         or min(source_dt, acoustic_dt) <= 0.0
     ):
-        raise InterpolationError(
-            "fir-band", "source_dt and acoustic_dt must be finite and positive"
-        )
+        raise RuntimeError("[fir-band] source_dt and acoustic_dt must be finite and positive")
     limits: list[float] = []
     for value in (
         highest_frequency_of_interest_hz,
@@ -95,9 +91,7 @@ def resolve_passband_hz(
             continue
         limit = float(value)
         if not np.isfinite(limit) or limit <= 0.0:
-            raise InterpolationError(
-                "fir-band", "present target-band limits must be finite and positive"
-            )
+            raise RuntimeError("[fir-band] present target-band limits must be finite and positive")
         limits.append(limit)
     if acoustic_dt > source_dt:
         limits.append(0.5 / acoustic_dt)
@@ -131,7 +125,7 @@ def design_fir(
     source_nyquist = 0.5 / float(source_dt)
     bands = np.asarray((passband_hz, acoustic_nyquist), dtype=np.float64)
     if not np.all(np.isfinite(bands)) or np.any(bands <= 0.0):
-        raise InterpolationError("fir-band", "the passband must be finite and positive")
+        raise RuntimeError("[fir-band] the passband must be finite and positive")
     passband = float(np.min(bands))
     transition = float(transition_hz)
     attenuation = float(attenuation_db)
@@ -141,13 +135,11 @@ def design_fir(
         or transition <= 0.0
         or passband + transition >= alias_edge
     ):
-        raise InterpolationError(
-            "fir-band",
-            "passband plus a positive transition must stay below the source "
-            "and acoustic Nyquist frequencies",
+        raise RuntimeError(
+            "[fir-band] passband plus a positive transition must stay below the source and acoustic Nyquist frequencies"
         )
     if not np.isfinite(attenuation) or attenuation <= 0.0:
-        raise InterpolationError("fir-attenuation", "stopband attenuation must be finite and positive")
+        raise RuntimeError("[fir-attenuation] stopband attenuation must be finite and positive")
     upsampled_frequency = up / float(source_dt)
     normalized_transition = transition / (0.5 * upsampled_frequency)
     minimum_length, beta = kaiserord(attenuation, normalized_transition)
@@ -211,7 +203,7 @@ def derive_schedule(
 
     count = int(input_count)
     if count < 1:
-        raise InterpolationError("fir-support", "input_count must be positive")
+        raise RuntimeError("[fir-support] input_count must be positive")
     g = int(design.group_delay)
     up = int(design.up)
     down = int(design.down)
@@ -225,15 +217,10 @@ def derive_schedule(
         f"L={up}, M={down}, got {count}"
     )
     if last_input_tick < 2 * g:
-        raise InterpolationError(
-            "fir-support",
-            f"input sequence contains no full-FIR-support output: {shortfall}",
-        )
+        raise RuntimeError(f"[fir-support] input sequence contains no full-FIR-support output: {shortfall}")
     if last < first:
-        raise InterpolationError(
-            "fir-support",
-            "input sequence contains no acoustic-grid point with full FIR "
-            f"support: {shortfall}",
+        raise RuntimeError(
+            f"[fir-support] input sequence contains no acoustic-grid point with full FIR support: {shortfall}"
         )
     indices = np.arange(first, last + 1, dtype=np.int64)
     times = float(time_origin) + indices.astype(np.float64) * design.acoustic_dt
@@ -247,7 +234,7 @@ def half_hann_fade_in(times: np.ndarray, start_time: float, duration: float) -> 
     values = np.ascontiguousarray(times, dtype=np.float64)
     duration = float(duration)
     if not np.isfinite(duration) or duration < 0.0:
-        raise InterpolationError("temporal-fade", "fade-in duration must be finite and nonnegative")
+        raise RuntimeError("[temporal-fade] fade-in duration must be finite and nonnegative")
     if duration == 0.0:
         return np.ones_like(values)
     phase = (values - float(start_time)) / duration
@@ -347,15 +334,14 @@ class TemporalResampler:
             or source.shape[0] != delay_length
             or not np.all(np.isfinite(source))
         ):
-            raise InterpolationError(
-                "fir-window",
-                "a FIR window must contain exactly "
-                f"{delay_length} finite source records for this polyphase design",
+            raise RuntimeError(
+                f"[fir-window] a FIR window must contain exactly {delay_length} finite source records for this "
+                "polyphase design"
             )
         start = int(window_start)
         position = int(output_position)
         if start < 0 or position < 0 or position >= self.schedule.output_count:
-            raise InterpolationError("fir-window", "FIR window indices are invalid")
+            raise RuntimeError("[fir-window] FIR window indices are invalid")
         output_index = int(self.schedule.output_indices[position])
         half_len = self.design.group_delay
         first_numerator = output_index * self.design.down - half_len
@@ -364,10 +350,7 @@ class TemporalResampler:
         ) // self.design.up
         last_support = (output_index * self.design.down + half_len) // self.design.up
         if start > first_support or start + delay_length - 1 < last_support:
-            raise InterpolationError(
-                "fir-support",
-                "the delay line does not contain the complete polyphase tap support",
-            )
+            raise RuntimeError("[fir-support] the delay line does not contain the complete polyphase tap support")
         trailing_shape = source.shape[1:]
         # Plain convolution without rate change
         if self.design.up == self.design.down == 1:
@@ -386,10 +369,7 @@ class TemporalResampler:
                     - start * self.design.up
                 )
                 if raw_index <= 0:
-                    raise InterpolationError(
-                        "fir-index",
-                        "translated polyphase convolution index must be positive",
-                    )
+                    raise RuntimeError("[fir-index] translated polyphase convolution index must be positive")
                 # Row 1 is the convolution sample at raw_index
                 complete = upfirdn(
                     self._window_filter,
@@ -401,10 +381,7 @@ class TemporalResampler:
                     cval=0,
                 )
                 if complete.shape[0] < 2:
-                    raise InterpolationError(
-                        "fir-index",
-                        "translated polyphase convolution sample is outside the delay line",
-                    )
+                    raise RuntimeError("[fir-index] translated polyphase convolution sample is outside the delay line")
                 output = complete[1].reshape(trailing_shape)
         output = output * self.fade[position]
         return np.ascontiguousarray(output)
@@ -428,11 +405,9 @@ class TemporalPassthrough:
         source_dt = float(source_dt)
         count = int(input_count)
         if not np.isfinite(source_dt) or source_dt <= 0.0:
-            raise InterpolationError(
-                "passthrough-cadence", "source_dt must be finite and positive"
-            )
+            raise RuntimeError("[passthrough-cadence] source_dt must be finite and positive")
         if count < 1:
-            raise InterpolationError("passthrough-support", "input_count must be positive")
+            raise RuntimeError("[passthrough-support] input_count must be positive")
         indices = np.arange(count, dtype=np.int64)
         times = float(time_origin) + indices.astype(np.float64) * source_dt
         self.schedule = ResamplingSchedule(
@@ -471,10 +446,7 @@ class TemporalPassthrough:
             or position < 0
             or position >= self.schedule.output_count
         ):
-            raise InterpolationError(
-                "passthrough-window",
-                "a passthrough window must contain its one finite source record",
-            )
+            raise RuntimeError("[passthrough-window] a passthrough window must contain its one finite source record")
         output = np.array(source[0], copy=True, order="C")
         output *= self.fade[position]
         return np.ascontiguousarray(output)

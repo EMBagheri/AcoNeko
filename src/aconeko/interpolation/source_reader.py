@@ -12,19 +12,17 @@ from typing import Iterator, Sequence
 
 import numpy as np
 
-from .contract import (
+from .data import (
     ALL_GRADIENT_VARIABLES,
     LIGHTHILL,
-    RecordKind,
     STATIC_VARIABLES,
+    RecordKind,
     VolumeDynamicRecord,
     VolumeEndRecord,
     VolumeSourceAttributes,
     VolumeStaticData,
-    error,
-    header_from_arrays,
-    validate_selection_coverage,
 )
+from .source_checks import header_from_arrays, source_error, validate_selection_coverage
 
 
 _ADIOS_TYPE_NAMES = {
@@ -41,48 +39,12 @@ _ADIOS_TYPE_NAMES = {
     "string": "string",
 }
 
-_STRING_ATTRIBUTES = {
-    "contract_name",
-    "producer_kind",
-    "source_kind",
-    "equation_form",
-    "unknown_kind",
-    "source_units",
-    "derivative_locus",
-    "window_application",
-    "window_fingerprint",
-    "float_type",
-    "layout_order",
-    "mesh_fingerprint",
-    "region_policy",
-    "derivative_scheme",
-    "temporal_derivative_scheme",
-}
-_INTEGER_ATTRIBUTES = {
-    "contract_major",
-    "contract_minor",
-    "minimum_consumer_minor",
-    "expected_dynamic_steps",
-    "producer_rank_count",
-    "spatial_dimension",
-    "nel_global",
-    "lx",
-    "ly",
-    "lz",
-    "nq_global",
-    "region_count",
-}
+# ADIOS2 dtype and type of a scalar attribute, by the type of its field
+_SCALAR_ATTRIBUTES = {"str": ("string", str), "int": ("int64", int), "float": ("float64", float)}
 _FORMAT_ATTRIBUTES = {
     "contract_name": "the format name",
     "contract_major": "the major version",
     "contract_minor": "the minor version",
-}
-_FLOAT_ATTRIBUTES = {
-    "source_dt",
-    "time_origin",
-    "fixed_dt_tolerance",
-    "rho0",
-    "c0",
 }
 
 
@@ -103,11 +65,11 @@ def _parse_block_vector(value: object, dimensions: int) -> tuple[int, ...]:
     else:
         result = tuple(int(item) for item in re.findall(r"-?\d+", str(value)))
     if len(result) != dimensions:
-        raise error("selection-metadata", "ADIOS2 block selection metadata is malformed.")
+        raise source_error("ADIOS2 block selection metadata is malformed.")
     return result
 
 
-class SourceFileReader:
+class VolumeSourceReader:
     """
     A class to read a volume source BP file step by step.
 
@@ -145,7 +107,7 @@ class SourceFileReader:
             self._engine.Close()
             self._engine = None
 
-    def __enter__(self) -> SourceFileReader:
+    def __enter__(self) -> VolumeSourceReader:
         return self
 
     def __exit__(self, exc_type, exc, traceback) -> bool:
@@ -172,10 +134,7 @@ class SourceFileReader:
             return None
         actual_dtype = _adios_dtype(attribute)
         if actual_dtype != dtype:
-            raise error(
-                "attribute-type",
-                f"{_shown(name)} must have dtype {dtype}, got {actual_dtype}.",
-            )
+            raise source_error(f"{_shown(name)} must have dtype {dtype}, got {actual_dtype}.")
         if dtype == "string":
             return [str(value) for value in attribute.DataString()]
         return np.asarray(attribute.Data()).reshape(-1)
@@ -183,45 +142,36 @@ class SourceFileReader:
     def _scalar_attribute(self, name: str, dtype: str):
         values = self._attribute(name, dtype)
         if values is None:
-            raise error("missing-attribute", f"{_shown(name)} is missing from the source file.")
+            raise source_error(f"{_shown(name)} is missing from the source file.")
         if len(values) != 1:
-            raise error("attribute-shape", f"{_shown(name)} must be scalar.")
+            raise source_error(f"{_shown(name)} must be scalar.")
         return values[0]
 
     def _read_attributes(self) -> VolumeSourceAttributes:
         values: dict[str, object] = {}
         for field in fields(VolumeSourceAttributes):
             name = field.name
-            if name in _STRING_ATTRIBUTES:
-                values[name] = str(self._scalar_attribute(name, "string"))
-            elif name in _INTEGER_ATTRIBUTES:
-                values[name] = int(self._scalar_attribute(name, "int64"))
-            elif name in _FLOAT_ATTRIBUTES:
-                values[name] = float(self._scalar_attribute(name, "float64"))
+            if field.type in _SCALAR_ATTRIBUTES:
+                dtype, kind = _SCALAR_ATTRIBUTES[field.type]
+                values[name] = kind(self._scalar_attribute(name, dtype))
             elif name == "required_features":
                 encoded = self._attribute(name, "string")
                 if encoded is None:
-                    raise error("missing-attribute", "attribute 'required_features' is missing from the source file.")
+                    raise source_error("attribute 'required_features' is missing from the source file.")
                 if len(encoded) == 1 and encoded[0].startswith("["):
                     try:
                         decoded = json.loads(encoded[0])
                     except ValueError as exc:
-                        raise error(
-                            "required-features-encoding",
-                            "required_features must be a JSON list of strings.",
-                        ) from exc
+                        raise source_error("required_features must be a JSON list of strings.") from exc
                     if not isinstance(decoded, list):
-                        raise error(
-                            "required-features-encoding",
-                            "required_features must be a JSON list of strings.",
-                        )
+                        raise source_error("required_features must be a JSON list of strings.")
                     values[name] = tuple(decoded)
                 else:
                     values[name] = tuple(encoded)
             elif name == "element_type":
                 element_type = self._attribute(name, "string")
                 if element_type is not None and len(element_type) != 1:
-                    raise error("attribute-shape", "attribute 'element_type' must be scalar.")
+                    raise source_error("attribute 'element_type' must be scalar.")
                 values[name] = None if element_type is None else element_type[0]
             else:
                 raise AssertionError(f"unmapped attribute {name}")
@@ -233,27 +183,18 @@ class SourceFileReader:
         """
         variable = self._io.InquireVariable(name)
         if variable is None or not bool(variable):
-            raise error("missing-variable", f"mandatory variable '{name}' is missing.")
+            raise source_error(f"mandatory variable '{name}' is missing.")
         actual_dtype = _adios_dtype(variable)
         if actual_dtype != dtype:
-            raise error(
-                "variable-type",
-                f"variable '{name}' must have dtype {dtype}, got {actual_dtype}.",
-            )
+            raise source_error(f"variable '{name}' must have dtype {dtype}, got {actual_dtype}.")
         expected_shape = tuple(int(value) for value in shape)
         actual_shape = tuple(int(value) for value in variable.Shape())
         if actual_shape != expected_shape:
-            raise error(
-                "variable-shape",
-                f"variable '{name}' must have shape {expected_shape}, got {actual_shape}.",
-            )
+            raise source_error(f"variable '{name}' must have shape {expected_shape}, got {actual_shape}.")
         try:
             blocks = self._engine.BlocksInfo(name, int(self._engine.CurrentStep()))
         except Exception as exc:
-            raise error(
-                "selection-metadata",
-                f"ADIOS2 block selection metadata is unavailable for variable '{name}'.",
-            ) from exc
+            raise source_error(f"ADIOS2 block selection metadata is unavailable for variable '{name}'.") from exc
         validate_selection_coverage(
             name,
             expected_shape,
@@ -286,17 +227,13 @@ class SourceFileReader:
         if self.attributes is not None:
             raise RuntimeError("the setup step has been read already")
         if not self._begin_step():
-            raise error("missing-setup", "the file holds no setup step.")
+            raise source_error("the file holds no setup step.")
         available = self._available_variables()
         missing = sorted(set(STATIC_VARIABLES) - available)
         if missing:
-            raise error(
-                "missing-variable", f"the setup step is missing variable '{missing[0]}'."
-            )
+            raise source_error(f"the setup step is missing variable '{missing[0]}'.")
         if available - set(STATIC_VARIABLES):
-            raise error(
-                "setup-step", "the first step must contain only the static setup variables."
-            )
+            raise source_error("the first step must contain only the static setup variables.")
         attributes = self._read_attributes()
         tensor = (attributes.nel_global, attributes.lz, attributes.ly, attributes.lx)
         values: dict[str, np.ndarray] = {

@@ -11,20 +11,22 @@ from pathlib import Path
 
 import numpy as np
 
-from aconeko.interpolation.contract import (
-    CONTRACT_MAJOR,
-    CONTRACT_MINOR,
-    CONTRACT_NAME,
+from aconeko.interpolation.data import (
     DERIVATIVE_LOCUS,
+    DYNAMIC_COMMON_VARIABLES,
+    FORMAT_MAJOR,
+    FORMAT_MINOR,
+    FORMAT_NAME,
     FORMULATIONS,
     LAYOUT_ORDER,
     LIGHTHILL,
+    LIGHTHILL_VARIABLES,
     ONE_POINT,
-    PCWE_NONCONVECTIVE,
     REGION_BOX,
     REGION_POLICY,
     REGION_SPHERE,
-    SPECTRAL_CONTRACT_MINOR,
+    SOURCE_KINDS,
+    SPECTRAL_FORMAT_MINOR,
     STATIC_ELEMENT_VARIABLES,
     STATIC_METADATA_VARIABLES,
     VolumeDynamicRecord,
@@ -33,15 +35,11 @@ from aconeko.interpolation.contract import (
     VolumeSetupRecord,
     VolumeSourceAttributes,
     VolumeStaticData,
-    canonical_nan_array,
-    combined_window_value,
-    element_crc64,
     gradient_variables,
-    mesh_fingerprint,
-    region_window_values,
     required_features,
-    window_fingerprint,
 )
+from aconeko.interpolation.source_checks import canonical_nan_array, element_crc64, mesh_fingerprint, window_fingerprint
+from aconeko.interpolation.windows import combined_window_value, region_window_values
 
 
 # Number of dynamic steps, source timestep and time of the first step
@@ -158,9 +156,9 @@ def _attributes(
     else:
         derivative_scheme = "openfoam_fvc_div" if one_point else "conservative_gll_tensor_divergence"
     return VolumeSourceAttributes(
-        contract_name=CONTRACT_NAME,
-        contract_major=CONTRACT_MAJOR,
-        contract_minor=CONTRACT_MINOR if one_point else SPECTRAL_CONTRACT_MINOR,
+        contract_name=FORMAT_NAME,
+        contract_major=FORMAT_MAJOR,
+        contract_minor=FORMAT_MINOR if one_point else SPECTRAL_FORMAT_MINOR,
         minimum_consumer_minor=1 if one_point else 0,
         required_features=required_features(source_kind),
         producer_kind="openfoam" if one_point else "neko",
@@ -242,9 +240,9 @@ def _dynamic_record(
         **gradient_values,
     )
     # present_variables of the step
-    present = {"step_int", "step_real", "source", "element_integral_source", "element_crc64", *gradient_values}
+    present = {*DYNAMIC_COMMON_VARIABLES, *gradient_values}
     if attributes.source_kind == LIGHTHILL:
-        present.update(("lighthill_h", "element_integral_h"))
+        present.update(LIGHTHILL_VARIABLES)
     return VolumeDynamicRecord(
         header=VolumeRecordHeader(
             record_kind=1,
@@ -274,7 +272,7 @@ def build_mock_source(
     Returns setup, dynamic and END records for a Lighthill or PCWE source.
     """
 
-    if source_kind not in (LIGHTHILL, PCWE_NONCONVECTIVE):
+    if source_kind not in SOURCE_KINDS:
         raise ValueError(f"unsupported source_kind {source_kind!r}")
     if int(expected_dynamic_steps) < 1:
         raise ValueError("expected_dynamic_steps must be positive")
@@ -372,10 +370,17 @@ def write_source_file(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Write a small mock aconeko.volume_source BP file.")
+    parser = argparse.ArgumentParser(
+        description="Write a small mock aconeko.volume_source BP file, "
+        "by default of spectral elements without gradients."
+    )
     parser.add_argument("output", type=Path, help="BP file to write")
-    parser.add_argument("--source-kind", choices=(LIGHTHILL, PCWE_NONCONVECTIVE), default=LIGHTHILL)
-    parser.add_argument("--steps", type=int, default=DEFAULT_STEPS, help="Number of dynamic records")
+    parser.add_argument(
+        "--source-kind", choices=SOURCE_KINDS, default=LIGHTHILL, help="Source kind (default is %(default)s)"
+    )
+    parser.add_argument(
+        "--steps", type=int, default=DEFAULT_STEPS, help="Number of dynamic records (default is %(default)s)"
+    )
     parser.add_argument(
         "--one-point", action="store_true", help="Write finite-volume cells instead of spectral elements"
     )

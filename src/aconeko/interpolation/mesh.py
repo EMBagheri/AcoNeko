@@ -13,7 +13,7 @@ import h5py
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .errors import InterpolationError
+from .data import StructuredMeshConfig
 
 
 TET4 = 9
@@ -21,72 +21,6 @@ HEXA8 = 11
 SUPPORTED_ELEMENT_TYPES = (TET4, HEXA8)
 GENERATED_REGIONS = ("source_support", "propagation_margin", "pml")
 INWARD_STEP = 1.0e-6
-
-
-def _triple(value: float | Sequence[float], name: str) -> tuple[float, float, float]:
-    values = np.asarray(value if not np.isscalar(value) else (value, value, value), dtype=np.float64)
-    if values.shape != (3,) or not np.all(np.isfinite(values)):
-        raise InterpolationError("mesh-config", f"{name} must contain three finite values")
-    return tuple(float(item) for item in values)
-
-
-def _six(value: float | Sequence[float], name: str) -> tuple[float, ...]:
-    values = np.asarray(value if not np.isscalar(value) else (value,) * 6, dtype=np.float64)
-    if values.shape != (6,) or not np.all(np.isfinite(values)) or np.any(values <= 0.0):
-        raise InterpolationError("mesh-config", f"{name} must contain six finite positive face widths")
-    return tuple(float(item) for item in values)
-
-
-@dataclass(frozen=True)
-class StructuredMeshConfig:
-    """
-    A class to hold the settings of the structured HEXA8 mesh.
-    The source box from source_min to source_max gets a propagation margin and a PML on each of its six faces.
-    Their thicknesses are given in the order x_min, x_max, y_min, y_max, z_min, z_max.
-    """
-
-    source_min: tuple[float, float, float]
-    source_max: tuple[float, float, float]
-    margins: tuple[float, ...]
-    pml: tuple[float, ...]
-    f_max: float
-    c_min: float
-    points_per_wavelength: float
-    core_spacing: tuple[float, float, float]
-    grading_cap: float
-    grading_growth: float | None = None
-
-    def __post_init__(self) -> None:
-        lower = _triple(self.source_min, "source_min")
-        upper = _triple(self.source_max, "source_max")
-        if np.any(np.asarray(lower) >= np.asarray(upper)):
-            raise InterpolationError("mesh-config", "source_min must be strictly below source_max")
-        margins = _six(self.margins, "margins")
-        pml = _six(self.pml, "pml")
-        spacing = _triple(self.core_spacing, "core_spacing")
-        scalar = np.asarray(
-            (self.f_max, self.c_min, self.points_per_wavelength, self.grading_cap),
-            dtype=np.float64,
-        )
-        if not np.all(np.isfinite(scalar)) or np.any(scalar <= 0.0):
-            raise InterpolationError("mesh-config", "frequency, sound speed, PPW, and grading cap must be positive")
-        if self.grading_cap < 1.0:
-            raise InterpolationError("mesh-config", "grading_cap must be at least one")
-        growth = self.grading_cap if self.grading_growth is None else float(self.grading_growth)
-        if not np.isfinite(growth) or growth < 1.0 or growth > self.grading_cap:
-            raise InterpolationError("mesh-config", "grading_growth must lie in [1, grading_cap]")
-        if np.any(np.asarray(spacing) <= 0.0):
-            raise InterpolationError("mesh-config", "core_spacing must be positive")
-        object.__setattr__(self, "source_min", lower)
-        object.__setattr__(self, "source_max", upper)
-        object.__setattr__(self, "margins", margins)
-        object.__setattr__(self, "pml", pml)
-        object.__setattr__(self, "core_spacing", spacing)
-        object.__setattr__(self, "grading_growth", growth)
-
-    @property
-    def wavelength_spacing_limit(self) -> float:
-        return float(self.c_min) / (float(self.points_per_wavelength) * float(self.f_max))
 
 
 @dataclass(frozen=True)
@@ -143,10 +77,7 @@ def _geometric_widths(length: float, inner_width: float, growth: float) -> np.nd
     count = max(1, int(math.ceil(length / (inner_width * growth))))
     width = length / count
     if width < inner_width / growth or width > inner_width * growth:
-        raise InterpolationError(
-            "mesh-grading",
-            "zone thickness cannot meet the adjacent-cell grading cap",
-        )
+        raise RuntimeError("[mesh-grading] zone thickness cannot meet the adjacent-cell grading cap")
     return np.full(count, width, dtype=np.float64)
 
 
@@ -176,7 +107,7 @@ def _axis_lattice(
     lattice = np.concatenate((low[::-1], core, high))
     lattice = np.unique(lattice)
     if np.any(np.diff(lattice) <= 0.0):
-        raise InterpolationError("mesh-lattice", "generated lattice is not strictly monotone")
+        raise RuntimeError("[mesh-lattice] generated lattice is not strictly monotone")
     return np.ascontiguousarray(lattice)
 
 
@@ -199,7 +130,7 @@ def _region_triplets(
     for name, mask in masks:
         elements = np.flatnonzero(mask).astype(np.int32) + 1
         if elements.size == 0:
-            raise InterpolationError("mesh-region", f"generated region '{name}' is empty")
+            raise RuntimeError(f"[mesh-region] generated region '{name}' is empty")
         nodes = np.unique(connectivity[elements - 1, :8]).astype(np.uint32)
         result.append((name, elements, nodes))
     return tuple(result)
@@ -238,14 +169,13 @@ def _check_cells(coordinates: np.ndarray, connectivity: np.ndarray, kinds: np.nd
             | np.any(ordered[:, 1:] == ordered[:, :-1], axis=1)
         )
         if np.any(invalid):
-            raise InterpolationError(
-                "mesh-connectivity", f"cell {int(cells[np.argmax(invalid)])} has invalid one-based connectivity"
+            raise RuntimeError(
+                f"[mesh-connectivity] cell {int(cells[np.argmax(invalid)])} has invalid one-based connectivity"
             )
         padded = np.any(connectivity[cells, node_count:] != 0, axis=1)
         if np.any(padded):
-            raise InterpolationError(
-                "mesh-connectivity",
-                f"cell {int(cells[np.argmax(padded)])} has nonzero padding after its linear nodes",
+            raise RuntimeError(
+                f"[mesh-connectivity] cell {int(cells[np.argmax(padded)])} has nonzero padding after its linear nodes"
             )
         corners = coordinates[nodes - 1]
         if kind == TET4:
@@ -254,7 +184,7 @@ def _check_cells(coordinates: np.ndarray, connectivity: np.ndarray, kinds: np.nd
                 axis=2,
             ))
             if not np.all(np.isfinite(determinants)) or np.any(determinants <= 0.0):
-                raise InterpolationError("mesh-orientation", "TET4 has nonpositive signed volume/orientation")
+                raise RuntimeError("[mesh-orientation] TET4 has nonpositive signed volume/orientation")
         else:
             gauss, _ = np.polynomial.legendre.leggauss(2)
             check_axis = np.unique(np.concatenate(((-1.0, 0.0, 1.0), gauss)))
@@ -264,12 +194,13 @@ def _check_cells(coordinates: np.ndarray, connectivity: np.ndarray, kinds: np.nd
                 _, derivatives = _hex_shape(reference)
                 determinants = np.linalg.det(np.einsum("cai,aj->cij", corners, derivatives))
                 if not np.all(np.isfinite(determinants)) or np.any(determinants <= 0.0):
-                    raise InterpolationError("mesh-jacobian", "HEXA8 has a nonpositive quadrature Jacobian")
+                    raise RuntimeError("[mesh-jacobian] HEXA8 has a nonpositive quadrature Jacobian")
         face_nodes = np.sort(nodes[:, np.asarray(faces)].reshape(-1, len(faces[0])), axis=1)
         unique, counts = np.unique(face_nodes, axis=0, return_counts=True)
         if np.any(counts > 2):
-            raise InterpolationError(
-                "mesh-shared-face", f"non-manifold shared face {tuple(int(value) for value in unique[np.argmax(counts > 2)])}"
+            raise RuntimeError(
+                "[mesh-shared-face] non-manifold shared face "
+                f"{tuple(int(value) for value in unique[np.argmax(counts > 2)])}"
             )
 
 
@@ -289,24 +220,25 @@ def validate_acoustic_mesh(
     conn_raw = np.asarray(connectivity)
     kinds = np.ascontiguousarray(types, dtype=np.int32).reshape(-1)
     if xyz.ndim != 2 or xyz.shape[1] != 3 or xyz.shape[0] < 4 or not np.all(np.isfinite(xyz)):
-        raise InterpolationError("mesh-coordinates", "mesh coordinates must have finite shape (n,3)")
+        raise RuntimeError("[mesh-coordinates] mesh coordinates must have finite shape (n,3)")
     if np.unique(xyz, axis=0).shape[0] != xyz.shape[0]:
-        raise InterpolationError("mesh-coordinates", "mesh coordinates must be unique")
+        raise RuntimeError("[mesh-coordinates] mesh coordinates must be unique")
     if conn_raw.ndim != 2 or conn_raw.shape[0] != kinds.size or conn_raw.shape[1] < 4:
-        raise InterpolationError("mesh-connectivity", "connectivity must have one zero-padded row per element")
+        raise RuntimeError("[mesh-connectivity] connectivity must have one zero-padded row per element")
     if not np.issubdtype(conn_raw.dtype, np.integer):
         if not np.all(np.isfinite(conn_raw)) or not np.array_equal(conn_raw, np.rint(conn_raw)):
-            raise InterpolationError("mesh-connectivity", "connectivity must contain integer one-based IDs")
+            raise RuntimeError("[mesh-connectivity] connectivity must contain integer one-based IDs")
     conn = np.ascontiguousarray(conn_raw, dtype=np.int64)
     unsupported = sorted(set(int(value) for value in kinds) - set(SUPPORTED_ELEMENT_TYPES))
     if unsupported:
         labels = {10: "TET10", 12: "HEXA20", 13: "HEXA27", 16: "WEDGE6", 17: "WEDGE15", 18: "WEDGE18"}
         rendered = ", ".join(labels.get(value, str(value)) for value in unsupported)
-        raise InterpolationError("mesh-element-type", f"unsupported acoustic element type(s): {rendered}, volume regions may hold TET4 and HEXA8 only")
-    if np.any(kinds == HEXA8) and conn_raw.shape[1] < 8:
-        raise InterpolationError(
-            "mesh-connectivity", "HEXA8 connectivity requires eight one-based node columns"
+        raise RuntimeError(
+            f"[mesh-element-type] unsupported acoustic element type(s): {rendered}, volume regions may hold TET4 and "
+            "HEXA8 only"
         )
+    if np.any(kinds == HEXA8) and conn_raw.shape[1] < 8:
+        raise RuntimeError("[mesh-connectivity] HEXA8 connectivity requires eight one-based node columns")
 
     _check_cells(xyz, conn, kinds)
 
@@ -315,23 +247,23 @@ def validate_acoustic_mesh(
     names: set[str] = set()
     for name, elements_raw, nodes_raw in regions:
         if not isinstance(name, str) or not name or name in names:
-            raise InterpolationError("mesh-region", "mesh region names must be nonempty and unique")
+            raise RuntimeError("[mesh-region] mesh region names must be nonempty and unique")
         names.add(name)
         elements = np.ascontiguousarray(elements_raw, dtype=np.int64).reshape(-1)
         nodes = np.ascontiguousarray(nodes_raw, dtype=np.int64).reshape(-1)
         if elements.size == 0 or nodes.size == 0 or np.any(elements < 1) or np.any(elements > kinds.size):
-            raise InterpolationError("mesh-region", f"region '{name}' has invalid one-based element IDs")
+            raise RuntimeError(f"[mesh-region] region '{name}' has invalid one-based element IDs")
         if np.any(nodes < 1) or np.any(nodes > xyz.shape[0]):
-            raise InterpolationError("mesh-region", f"region '{name}' has invalid one-based node IDs")
+            raise RuntimeError(f"[mesh-region] region '{name}' has invalid one-based node IDs")
         if not np.array_equal(elements, np.unique(elements)) or not np.array_equal(nodes, np.unique(nodes)):
-            raise InterpolationError("mesh-region", f"region '{name}' IDs must be sorted and unique")
+            raise RuntimeError(f"[mesh-region] region '{name}' IDs must be sorted and unique")
         required_nodes = np.unique(conn[elements - 1][conn[elements - 1] > 0])
         if not np.array_equal(nodes, required_nodes):
-            raise InterpolationError("mesh-region", f"region '{name}' node IDs do not exactly cover its elements")
+            raise RuntimeError(f"[mesh-region] region '{name}' node IDs do not exactly cover its elements")
         covered[elements - 1] += 1
         canonical_regions.append((name, elements, nodes))
     if np.any(covered == 0):
-        raise InterpolationError("mesh-region", "mesh regions do not cover every volume element")
+        raise RuntimeError("[mesh-region] mesh regions do not cover every volume element")
     # Generated regions first, then the others by name
     rank = {name: index for index, name in enumerate(GENERATED_REGIONS)}
     canonical_regions.sort(key=lambda item: (rank.get(item[0], len(rank)), item[0]))
@@ -346,18 +278,18 @@ def validate_acoustic_mesh(
             or not np.all(np.isfinite(upper))
             or np.any(lower >= upper)
         ):
-            raise InterpolationError("mesh-source-support", "source bounds must be ordered finite triples")
+            raise RuntimeError("[mesh-source-support] source bounds must be ordered finite triples")
         support = next(
             (item for item in canonical_regions if item[0] == "source_support"), None
         )
         if support is None:
-            raise InterpolationError(
-                "mesh-source-support", "source bounds require a source_support region"
-            )
+            raise RuntimeError("[mesh-source-support] source bounds require a source_support region")
         support_xyz = xyz[support[2] - 1]
         tolerance = 256.0 * np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(xyz))))
         if np.any(np.min(support_xyz, axis=0) > lower + tolerance) or np.any(np.max(support_xyz, axis=0) < upper - tolerance):
-            raise InterpolationError("mesh-source-support", "source_support region does not contain the complete damped source bounds")
+            raise RuntimeError(
+                "[mesh-source-support] source_support region does not contain the complete damped source bounds"
+            )
         support_cells = np.asarray(support[1], dtype=np.int64) - 1
         probe_axes = tuple(
             np.asarray((lower[axis], 0.5 * (lower[axis] + upper[axis]), upper[axis]))
@@ -372,10 +304,9 @@ def validate_acoustic_mesh(
                 for cell in support_cells
             ):
                 rendered = ",".join(f"{value:.17g}" for value in probe)
-                raise InterpolationError(
-                    "mesh-source-support",
-                    "source_support region does not contain the complete damped "
-                    f"source bounds, uncovered probe=({rendered})",
+                raise RuntimeError(
+                    "[mesh-source-support] source_support region does not contain the complete damped source bounds, "
+                    f"uncovered probe=({rendered})"
                 )
 
     return AcousticMesh(xyz, conn, kinds, tuple(canonical_regions))
@@ -427,10 +358,10 @@ def generate_structured_mesh(config: StructuredMeshConfig) -> AcousticMesh:
         lo, hi = config.source_min[axis], config.source_max[axis]
         core_mask = (lattice[:-1] >= lo) & (lattice[1:] <= hi)
         if np.max(widths[core_mask]) > h_limit * (1.0 + 64.0 * np.finfo(np.float64).eps):
-            raise InterpolationError("mesh-wavelength", "generated core violates the points-per-wavelength rule")
+            raise RuntimeError("[mesh-wavelength] generated core violates the points-per-wavelength rule")
         ratios = np.maximum(widths[1:] / widths[:-1], widths[:-1] / widths[1:])
         if np.any(ratios > config.grading_cap * (1.0 + 128.0 * np.finfo(np.float64).eps)):
-            raise InterpolationError("mesh-grading", f"axis {axis} exceeds the adjacent-cell grading cap")
+            raise RuntimeError(f"[mesh-grading] axis {axis} exceeds the adjacent-cell grading cap")
     return mesh
 
 
@@ -457,12 +388,12 @@ def read_cfs_mesh(path: str | Path) -> AcousticMesh:
                 if int(group.attrs["Dimension"]) == 3
             ]
         except KeyError as exc:
-            raise InterpolationError("mesh-file", f"{target} is not a CFS HDF5 mesh: {exc}") from exc
+            raise RuntimeError(f"[mesh-file] {target} is not a CFS HDF5 mesh: {exc}") from exc
     if not regions:
-        raise InterpolationError("mesh-region", f"{target} has no volume region")
+        raise RuntimeError(f"[mesh-region] {target} has no volume region")
     elements = np.unique(np.concatenate([item[1] for item in regions]))
     if np.any(elements < 1) or np.any(elements > types.size):
-        raise InterpolationError("mesh-region", "volume regions hold invalid one-based element numbers")
+        raise RuntimeError("[mesh-region] volume regions hold invalid one-based element numbers")
     cell_numbers = np.zeros(types.size + 1, dtype=np.int64)
     cell_numbers[elements] = np.arange(1, elements.size + 1)
     return validate_acoustic_mesh(
@@ -481,7 +412,7 @@ def build_acoustic_quadrature(mesh: AcousticMesh, order: int) -> AcousticQuadrat
 
     order = int(order)
     if order < 1:
-        raise InterpolationError("quadrature-order", "quadrature order must be positive")
+        raise RuntimeError("[quadrature-order] quadrature order must be positive")
     line_nodes, line_weights = np.polynomial.legendre.leggauss(order)
     unit_nodes = 0.5 * (line_nodes + 1.0)
     unit_weights = 0.5 * line_weights
@@ -503,7 +434,7 @@ def build_acoustic_quadrature(mesh: AcousticMesh, order: int) -> AcousticQuadrat
             determinants = np.linalg.det(np.matmul(corners.transpose(0, 2, 1), derivatives))
             bad = np.flatnonzero(~(determinants > 0.0))
             if bad.size:
-                raise InterpolationError("quadrature-jacobian", f"cell {int(cells[bad[0]])} TET4 determinant is nonpositive")
+                raise RuntimeError(f"[quadrature-jacobian] cell {int(cells[bad[0]])} TET4 determinant is nonpositive")
             point = 0
             for iu, u in enumerate(unit_nodes):
                 for iv, v in enumerate(unit_nodes):
@@ -525,7 +456,9 @@ def build_acoustic_quadrature(mesh: AcousticMesh, order: int) -> AcousticQuadrat
                 determinants = np.linalg.det(np.matmul(corners.transpose(0, 2, 1), derivatives))
                 bad = np.flatnonzero(~(np.isfinite(determinants) & (determinants > 0.0)))
                 if bad.size:
-                    raise InterpolationError("quadrature-jacobian", f"cell {int(cells[bad[0]])} HEXA8 determinant is nonpositive")
+                    raise RuntimeError(
+                        f"[quadrature-jacobian] cell {int(cells[bad[0]])} HEXA8 determinant is nonpositive"
+                    )
                 points[rows[:, point]] = np.matmul(shape, corners)
                 weights[rows[:, point]] = reference_weight * determinants
                 shapes[rows[:, point], :8] = shape
@@ -538,7 +471,7 @@ def build_acoustic_quadrature(mesh: AcousticMesh, order: int) -> AcousticQuadrat
         order,
     )
     if np.any(result.weights <= 0.0):
-        raise InterpolationError("quadrature-jacobian", "acoustic quadrature has nonpositive weights/Jacobians")
+        raise RuntimeError("[quadrature-jacobian] acoustic quadrature has nonpositive weights/Jacobians")
     return result
 
 
@@ -594,7 +527,7 @@ def donor_to_cell_ownership(
     ids = np.asarray(point_ids, dtype=np.int64)
     element_xyz = np.ascontiguousarray(element_centres, dtype=np.float64)
     if xyz.ndim != 2 or xyz.shape[1] != 3 or ids.shape != (len(xyz),) or element_xyz.shape != xyz.shape:
-        raise InterpolationError("donor-ownership", "donor points/IDs have inconsistent shapes")
+        raise RuntimeError("[donor-ownership] donor points/IDs have inconsistent shapes")
     bounds_min = np.empty((mesh.n_cells, 3), dtype=np.float64)
     bounds_max = np.empty_like(bounds_min)
     for kind, node_count in ((TET4, 4), (HEXA8, 8)):
@@ -617,9 +550,9 @@ def donor_to_cell_ownership(
         hits = [int(cell) for cell in candidates if _point_in_cell(mesh, int(cell), point, tolerance)]
         if not hits:
             coordinate = ",".join(f"{value:.17g}" for value in point)
-            raise InterpolationError(
-                "donor-coverage",
-                f"donor point_id={int(ids[point_index])} coordinate=({coordinate}) has no acoustic-cell owner",
+            raise RuntimeError(
+                f"[donor-coverage] donor point_id={int(ids[point_index])} coordinate=({coordinate}) has no "
+                "acoustic-cell owner"
             )
         if len(hits) > 1:
             moved = point + INWARD_STEP * (element_xyz[point_index] - point)

@@ -12,35 +12,30 @@ import numpy as np
 import pytest
 import yaml
 
-from aconeko.interpolation.contract import (
+from aconeko.interpolation.data import (
     LIGHTHILL,
     PCWE_NONCONVECTIVE,
     REGION_BOX,
+    InterpolationConfig,
+    ResamplingConfig,
+    StructuredMeshConfig,
     VolumeDynamicRecord,
     VolumeEndRecord,
     VolumeRecordHeader,
     VolumeSetupRecord,
-    VolumeSourceContractError,
-    VolumeSourceValidator,
     VolumeStaticData,
+)
+from aconeko.interpolation.engine import Interpolator
+from aconeko.interpolation.mesh import HEXA8, donor_to_cell_ownership, generate_structured_mesh, validate_acoustic_mesh
+from aconeko.interpolation.projection import canonical_native_moments
+from aconeko.interpolation.source_checks import (
+    VolumeSourceChecks,
     canonical_nan_array,
-    combined_window_value,
     element_crc64,
     mesh_fingerprint,
-    region_window_values,
     window_fingerprint,
 )
-from aconeko.interpolation.engine import InterpolationConfig, Interpolator, ResamplingConfig
-from aconeko.interpolation.errors import InterpolationError
-from aconeko.interpolation.mesh import (
-    HEXA8,
-    StructuredMeshConfig,
-    donor_to_cell_ownership,
-    generate_structured_mesh,
-    validate_acoustic_mesh,
-)
-from aconeko.interpolation.projection import ProjectionConfig, canonical_native_moments
-from aconeko.interpolation.windows import region_values_at_points
+from aconeko.interpolation.windows import combined_window_value, region_values_at_points, region_window_values
 from aconeko.scripts.mock_volume_source import build_mock_source, write_source_file
 from helpers import command_env, python_module, require_adios2, require_pysemtools
 
@@ -97,14 +92,15 @@ def _row_mesh():
     )
 
 
-def _config(resampling=None, quality=1.0e6):
+def _config(quality=1.0e6):
     return InterpolationConfig(
         quadrature_orders=(2,),
-        projection=ProjectionConfig(correction_quality_limit=quality),
         source_integral_floor=1.0e-20,
         h_integral_floor=1.0e-20,
-        resampling=resampling,
-        fade_in_s=0.0,
+        svd_relative_cutoff=1.0e-12,
+        correction_quality_limit=quality,
+        correction_reference_floor=1.0e-30,
+        moment_floor=1.0e-30,
     )
 
 
@@ -112,9 +108,7 @@ def _run(kind, steps, *, gradients=False, resampling=None, mesh=None, quality=1.
     setup, records, end = build_mock_source(
         kind, expected_dynamic_steps=steps, one_point=True, gradients=gradients
     )
-    engine = Interpolator(
-        setup.attributes, setup.static, mesh or _cell_mesh(), _config(resampling, quality)
-    )
+    engine = Interpolator(setup.attributes, setup.static, mesh or _cell_mesh(), _config(quality), resampling, 0.0)
     loads = np.stack([step.nodal_load for step in engine.run([*records, end])])
     return setup, records, engine, loads
 
@@ -189,12 +183,12 @@ def test_gradients_redistribute_the_load_inside_each_cell():
 
 
 def test_source_cell_outside_the_mesh_is_rejected():
-    with pytest.raises(InterpolationError, match="donor-coverage"):
+    with pytest.raises(RuntimeError, match="donor-coverage"):
         _run(PCWE_NONCONVECTIVE, 2, mesh=_cell_mesh(cells=(0, 1, 2)))
 
 
 def test_correction_above_the_quality_limit_fails_on_every_order():
-    with pytest.raises(InterpolationError, match="quadrature-retry-exhausted"):
+    with pytest.raises(RuntimeError, match="quadrature-retry-exhausted"):
         _run(PCWE_NONCONVECTIVE, 2, gradients=True, quality=1.0e-9)
 
 
@@ -213,14 +207,14 @@ def test_a_correction_that_misses_its_moment_fails(monkeypatch):
         return left, 1.001 * singular, right
 
     monkeypatch.setattr(np.linalg, "svd", inexact_svd)
-    with pytest.raises(InterpolationError, match="mapping-residual"):
+    with pytest.raises(RuntimeError, match="mapping-residual"):
         _run(PCWE_NONCONVECTIVE, 2, mesh=_row_mesh())
 
 
 def test_records_without_end_are_rejected():
     setup, records, _ = build_mock_source(PCWE_NONCONVECTIVE, expected_dynamic_steps=2, one_point=True)
-    engine = Interpolator(setup.attributes, setup.static, _cell_mesh(), _config())
-    with pytest.raises(VolumeSourceContractError, match="without the END step"):
+    engine = Interpolator(setup.attributes, setup.static, _cell_mesh(), _config(), None, 0.0)
+    with pytest.raises(ValueError, match="without the END step"):
         list(engine.run(records))
 
 
@@ -241,17 +235,17 @@ def _gll(count):
     return nodes, 2.0 / (count * (count - 1) * legendre.legval(nodes, coefficients) ** 2)
 
 
-def _cube_source(kind, regions, fields, *, count=4, order=4, steps=2):
+def _cube_source(kind, regions, fields, *, count=4, order=4, steps=2, half=1.0):
     """
-    Builds a spectral source of count^3 box elements on [-1, 1]^3 with order GLL points per direction.
+    Builds a source of count^3 box elements on [-half, half]^3 with order GLL points per direction, cells for order 1.
     regions holds box_min, box_max, window_core and window_width of each box region.
     fields returns the source and lighthill_h of a step from the static data.
     """
 
-    nodes, weights = _gll(order)
+    nodes, weights = _gll(order) if order > 1 else (np.zeros(1), np.full(1, 2.0))
     reference = np.meshgrid(nodes, nodes, nodes, indexing="ij")[::-1]
-    size = 2.0 / count
-    lower = -1.0 + size * np.arange(count)
+    size = 2.0 * half / count
+    lower = -half + size * np.arange(count)
     starts = [(x0, y0, z0) for z0 in lower for y0 in lower for x0 in lower]
     x, y, z = (np.stack([start[axis] + 0.5 * size * (reference[axis] + 1.0) for start in starts]) for axis in range(3))
     tensor = weights[:, None, None] * weights[None, :, None] * weights[None, None, :]
@@ -282,7 +276,7 @@ def _cube_source(kind, regions, fields, *, count=4, order=4, steps=2):
         derivative_stencil_layers=np.zeros(3, dtype=np.int32),
     )
     static = replace(static, window_value=combined_window_value(region_window_values(static)))
-    setup, _, _ = build_mock_source(kind, expected_dynamic_steps=steps)
+    setup, _, _ = build_mock_source(kind, expected_dynamic_steps=steps, one_point=order == 1)
     attributes = replace(
         setup.attributes,
         window_fingerprint=window_fingerprint(static),
@@ -335,6 +329,7 @@ def _aligned_mesh(spacing):
         StructuredMeshConfig(
             source_min=(-1.0, -1.0, -1.0), source_max=(1.0, 1.0, 1.0), margins=(1.0,) * 6, pml=(1.0,) * 6,
             f_max=10.0, c_min=343.0, points_per_wavelength=10.0, core_spacing=(spacing,) * 3, grading_cap=1.25,
+            grading_growth=1.25,
         )
     )
 
@@ -473,6 +468,29 @@ def test_points_on_element_faces_take_one_value(tmp_path):
     assert result.returncode == 2 and "[sampling-discontinuous]" in result.stderr
 
 
+def _laplacian(static, step):
+    """
+    Seven-point Laplacian of a bump on 8 x 8 x 8 cells of width 0.125, its sum over the cells is zero.
+    """
+
+    x, y, z = (axis.reshape(8, 8, 8) for axis in (static.x, static.y, static.z))
+    radius = (x**2 + y**2 + z**2) / 0.38**2
+    bump = np.pad(np.where(radius < 1.0, (1.0 - radius) ** 3, 0.0) * (1.0 + 0.3 * x + 0.2 * y**2) * (1.0 + 0.5 * step), 1)
+    laplacian = sum(np.roll(bump, shift, axis) for axis in range(3) for shift in (1, -1)) - 6.0 * bump
+    return np.ascontiguousarray(laplacian[1:-1, 1:-1, 1:-1].reshape(-1, 1, 1, 1)) / 0.125**2, None
+
+
+def test_cancelling_loads_pass_the_conservation_check_of_the_file(tmp_path):
+    require_adios2()
+    region = ((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5), (0.25, 0.25, 0.25), (0.25, 0.25, 0.25))
+    source = _cube_source(PCWE_NONCONVECTIVE, (region,), _laplacian, count=8, order=1, steps=4, half=0.5)
+    result, load = _interpolate(tmp_path, source, 1.0, orders=(3,))
+    assert result.returncode == 0, result.stderr
+    # The nodal loads cancel to a small part of the source terms
+    _, static, records, _ = source
+    assert np.sum(np.abs(load)) < 0.01 * np.sum(np.abs(static.w_jacobian * records[0].source))
+
+
 def test_lighthill_source_with_overlapping_regions_is_accepted():
     overlapping = ((0.0, -1.0, -1.0), (1.0, 1.0, 1.0), (0.25, 0.5, 0.5), (0.25, 0.5, 0.5))
 
@@ -483,9 +501,9 @@ def test_lighthill_source_with_overlapping_regions_is_accepted():
         return (1.0 + step) * (static.x - shift) * static.window_value, (1.0 + step) * h
 
     attributes, static, records, end = _cube_source(LIGHTHILL, (CUBE_REGION, overlapping), lighthill)
-    validator = VolumeSourceValidator(lighthill_source_integral_floor=1.0e-20, lighthill_h_integral_floor=1.0e-20)
-    validator.validate_setup(attributes, static)
+    checks = VolumeSourceChecks(lighthill_source_integral_floor=1.0e-20, lighthill_h_integral_floor=1.0e-20)
+    checks.validate_setup(attributes, static)
     for record in records:
-        validator.validate_dynamic(record)
-    validator.validate_end(end.header, end.present_variables)
-    validator.finish()
+        checks.validate_dynamic(record)
+    checks.validate_end(end.header, end.present_variables)
+    checks.finish()

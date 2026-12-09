@@ -10,28 +10,31 @@ from typing import Iterable, Iterator
 
 import numpy as np
 
-from .contract import (
+from .checks import (
+    CHECK_LABELS,
+    EPS_FACTOR,
+    CheckResult,
+    CrightonChecks,
+    filtered_integral_check,
+    mapping_check,
+    zone_reconstruction_check,
+)
+from .data import (
     LIGHTHILL,
+    LIGHTHILL_GRADIENT_VARIABLES,
     ONE_POINT,
+    InterpolationConfig,
+    ResamplingConfig,
     VolumeDynamicRecord,
     VolumeEndRecord,
     VolumeSourceAttributes,
-    VolumeSourceValidator,
     VolumeStaticData,
-)
-from .errors import InterpolationError, RetryableQuadratureError
-from .gates import (
-    CrightonGateSuite,
-    GateDiagnostic,
-    filtered_element_integrals,
-    mapping_gate,
-    zone_reconstruction_gate,
 )
 from .mesh import AcousticMesh, AcousticQuadrature, build_acoustic_quadrature, donor_to_cell_ownership
 from .projection import (
     GalerkinResult,
-    ProjectionConfig,
     ProjectionResult,
+    RetryableQuadratureError,
     assemble_galerkin_load,
     canonical_native_moments,
     conservative_correction,
@@ -44,51 +47,13 @@ from .resampling import (
     resolve_passband_hz,
 )
 from .sampling import OnePointSampler, SpectralSampler
+from .source_checks import VolumeSourceChecks
+from .source_reader import VolumeSourceReader
 from .windows import independently_damped_region_mask, native_window_data, target_window_data
+from .writer import CfsSourceWriter
 
 
 H_INTEGRAL_UNITS = "Pa*m^2"
-GRADIENT_FIELDS = (
-    "lighthill_h_x_gradient",
-    "lighthill_h_y_gradient",
-    "lighthill_h_z_gradient",
-)
-
-
-@dataclass(frozen=True)
-class ResamplingConfig:
-    """
-    Settings of the time resampling.
-    """
-
-    acoustic_dt_s: float
-    highest_frequency_of_interest_hz: float | None
-    acoustic_mesh_band_hz: float | None
-    producer_resolved_band_hz: float | None
-    transition_hz: float
-    attenuation_db: float
-    max_rational_denominator: int
-
-
-@dataclass(frozen=True)
-class InterpolationConfig:
-    quadrature_orders: tuple[int, ...]
-    projection: ProjectionConfig
-    source_integral_floor: float
-    h_integral_floor: float
-    resampling: ResamplingConfig | None
-    fade_in_s: float
-
-    def __post_init__(self) -> None:
-        orders = tuple(int(value) for value in self.quadrature_orders)
-        if not orders or any(value < 1 for value in orders) or any(b <= a for a, b in zip(orders, orders[1:])):
-            raise InterpolationError("config", "quadrature_orders must be strictly increasing positive integers")
-        floors = np.asarray((self.source_integral_floor, self.h_integral_floor), dtype=np.float64)
-        if not np.all(np.isfinite(floors)) or np.any(floors <= 0.0):
-            raise InterpolationError("config", "conservation checks require positive physical floors")
-        if not np.isfinite(self.fade_in_s) or self.fade_in_s < 0.0:
-            raise InterpolationError("config", "fade_in_s must be finite and nonnegative")
-        object.__setattr__(self, "quadrature_orders", orders)
 
 
 @dataclass(frozen=True)
@@ -98,6 +63,7 @@ class InterpolatedStep:
     h_load: np.ndarray | None
     quadrature_order: int
     native_sum: float
+    moment_scale: float
 
 
 @dataclass(frozen=True)
@@ -134,53 +100,55 @@ class Interpolator:
         static: VolumeStaticData,
         mesh: AcousticMesh,
         config: InterpolationConfig,
+        resampling: ResamplingConfig | None,
+        fade_in_s: float,
     ):
         self.mesh = mesh
         self.config = config
-        self.validator = VolumeSourceValidator(
+        # Floor of the lighthill_h integrals, 1e-24 if the case file does not give it
+        self.h_integral_floor = 1.0e-24 if config.h_integral_floor is None else config.h_integral_floor
+        self.source_checks = VolumeSourceChecks(
             lighthill_source_integral_floor=config.source_integral_floor,
-            lighthill_h_integral_floor=config.h_integral_floor,
+            lighthill_h_integral_floor=self.h_integral_floor,
         )
-        self.setup = self.validator.validate_setup(attributes, static)
+        self.setup = self.source_checks.validate_setup(attributes, static)
         self.source_units = f"{attributes.source_units}*m^3"
         self.fir: FirDesign | None = None
-        if config.resampling is None:
+        if resampling is None:
             self.acoustic_dt = float(attributes.source_dt)
             self.resampler: TemporalResampler | TemporalPassthrough = TemporalPassthrough(
                 attributes.source_dt,
                 attributes.expected_dynamic_steps,
                 attributes.time_origin,
-                fade_in_duration=config.fade_in_s,
+                fade_in_duration=fade_in_s,
             )
         else:
-            settings = config.resampling
             passband = resolve_passband_hz(
                 source_dt=attributes.source_dt,
-                acoustic_dt=settings.acoustic_dt_s,
-                highest_frequency_of_interest_hz=settings.highest_frequency_of_interest_hz,
-                acoustic_mesh_band_hz=settings.acoustic_mesh_band_hz,
-                producer_resolved_band_hz=settings.producer_resolved_band_hz,
+                acoustic_dt=resampling.acoustic_dt_s,
+                highest_frequency_of_interest_hz=resampling.highest_frequency_of_interest_hz,
+                acoustic_mesh_band_hz=resampling.acoustic_mesh_band_hz,
+                producer_resolved_band_hz=resampling.producer_resolved_band_hz,
             )
             if passband is None:
-                raise InterpolationError(
-                    "resampling",
-                    "resampling needs at least one band when the acoustic time step does not decimate",
+                raise RuntimeError(
+                    "[resampling] resampling needs at least one band when the acoustic time step does not decimate"
                 )
-            self.acoustic_dt = float(settings.acoustic_dt_s)
+            self.acoustic_dt = float(resampling.acoustic_dt_s)
             self.fir = design_fir(
                 source_dt=attributes.source_dt,
                 acoustic_dt=self.acoustic_dt,
                 passband_hz=passband,
-                transition_hz=settings.transition_hz,
-                attenuation_db=settings.attenuation_db,
+                transition_hz=resampling.transition_hz,
+                attenuation_db=resampling.attenuation_db,
                 fixed_dt_tolerance=attributes.fixed_dt_tolerance,
-                max_denominator=settings.max_rational_denominator,
+                max_denominator=resampling.max_rational_denominator,
             )
             self.resampler = TemporalResampler(
                 self.fir,
                 attributes.expected_dynamic_steps,
                 attributes.time_origin,
-                fade_in_duration=config.fade_in_s,
+                fade_in_duration=fade_in_s,
             )
         # Find the owner cells of each CFD point
         donor_points = np.column_stack((static.x.reshape(-1), static.y.reshape(-1), static.z.reshape(-1)))
@@ -212,12 +180,14 @@ class Interpolator:
         self.source_cells = np.zeros(mesh.n_cells, dtype=bool)
         for resource in self.resources:
             self.source_cells[resource.quadrature.cell_ids[resource.active_mask]] = True
+        # Regions with loaded cells
+        self.loaded_regions = [name for name, cells, _ in mesh.regions if np.any(self.source_cells[cells - 1])]
         self._selected_index = 0
         self.crighton = (
-            CrightonGateSuite(
+            CrightonChecks(
                 source_floor=config.source_integral_floor,
                 source_units=self.source_units,
-                h_floor=config.h_integral_floor,
+                h_floor=self.h_integral_floor,
                 h_units=H_INTEGRAL_UNITS,
             )
             if attributes.source_kind == LIGHTHILL
@@ -280,10 +250,10 @@ class Interpolator:
                 )
         return self._samplers[resource.order]
 
-    def _record(self, diagnostics: Iterable[GateDiagnostic]) -> None:
+    def _record(self, diagnostics: Iterable[CheckResult]) -> None:
         for item in diagnostics:
-            previous = self.maximum_normalized_residual.get(item.gate, 0.0)
-            self.maximum_normalized_residual[item.gate] = max(previous, float(item.normalized_residual))
+            previous = self.maximum_normalized_residual.get(item.check, 0.0)
+            self.maximum_normalized_residual[item.check] = max(previous, float(item.normalized_residual))
 
     def _native_moments(self, values: np.ndarray) -> np.ndarray:
         static = self.setup.static
@@ -314,9 +284,8 @@ class Interpolator:
                 gradients = [record.source_gradient]
                 if record.lighthill_h is not None:
                     if record.h_gradients is None:
-                        raise InterpolationError(
-                            "sampling-gradients",
-                            "Lighthill one_point reconstruction requires all h gradients",
+                        raise RuntimeError(
+                            "[sampling-gradients] Lighthill one_point reconstruction requires all h gradients"
                         )
                     gradients.extend(record.h_gradients)
             sampled = sampler.sample(fields, gradients=gradients)
@@ -329,7 +298,7 @@ class Interpolator:
             resource.zone_weights,
             source_native,
             static.region_id,
-            config=self.config.projection,
+            config=self.config,
         )
         source_galerkin = assemble_galerkin_load(
             self.mesh,
@@ -337,7 +306,8 @@ class Interpolator:
             source_projection.corrected,
             resource.zone_weights,
             source_native,
-            moment_floor=self.config.projection.moment_floor,
+            source_projection.moment_scales,
+            moment_floor=self.config.moment_floor,
         )
         h_projection = h_galerkin = None
         if record.lighthill_h is not None and h_native is not None:
@@ -347,7 +317,7 @@ class Interpolator:
                 resource.zone_weights,
                 h_native,
                 static.region_id,
-                config=self.config.projection,
+                config=self.config,
             )
             h_galerkin = assemble_galerkin_load(
                 self.mesh,
@@ -355,7 +325,8 @@ class Interpolator:
                 h_projection.corrected,
                 resource.zone_weights,
                 h_native,
-                moment_floor=self.config.projection.moment_floor,
+                h_projection.moment_scales,
+                moment_floor=self.config.moment_floor,
             )
         return sampled, source_projection, source_galerkin, h_projection, h_galerkin
 
@@ -377,7 +348,7 @@ class Interpolator:
         weights = static.w_jacobian
         nel = weights.shape[0]
         self._record(
-            filtered_element_integrals(
+            filtered_integral_check(
                 "source",
                 (weights * record.source).reshape(nel, -1),
                 record.element_integral_source,
@@ -388,12 +359,12 @@ class Interpolator:
         )
         if record.lighthill_h is not None and record.element_integral_h is not None:
             self._record(
-                filtered_element_integrals(
+                filtered_integral_check(
                     "lighthill_h",
                     (weights[..., None] * record.lighthill_h).reshape(nel, -1, 3),
                     record.element_integral_h,
                     static.element_gid,
-                    physical_floor=self.config.h_integral_floor,
+                    physical_floor=self.h_integral_floor,
                     units=H_INTEGRAL_UNITS,
                 )
             )
@@ -420,9 +391,8 @@ class Interpolator:
             self._selected_index = index
             break
         if result is None:
-            raise InterpolationError(
-                "quadrature-retry-exhausted",
-                f"orders={self.config.quadrature_orders} final={last_retry}",
+            raise RuntimeError(
+                f"[quadrature-retry-exhausted] orders={self.config.quadrature_orders} final={last_retry}"
             )
         selected = self.resources[self._selected_index]
         _, source_projection, source_galerkin, h_projection, h_galerkin = result
@@ -435,7 +405,7 @@ class Interpolator:
         source_scales = source_projection.moment_scales
         self._source_mapping_scales = self._freeze_scales(self._source_mapping_scales, source_scales)
         self._record(
-            mapping_gate(
+            mapping_check(
                 source_projection.corrected_moments,
                 source_projection.native_moments,
                 static.region_id,
@@ -452,11 +422,11 @@ class Interpolator:
             h_scales = h_projection.moment_scales
             self._h_mapping_scales = self._freeze_scales(self._h_mapping_scales, h_scales)
             self._record(
-                mapping_gate(
+                mapping_check(
                     h_projection.corrected_moments,
                     h_projection.native_moments,
                     static.region_id,
-                    physical_floor=self.config.h_integral_floor,
+                    physical_floor=self.h_integral_floor,
                     units=H_INTEGRAL_UNITS,
                     contribution_scales=h_scales,
                     characteristic_scales=self._h_mapping_scales,
@@ -464,7 +434,7 @@ class Interpolator:
             )
         self._record(
             (
-                zone_reconstruction_gate(
+                zone_reconstruction_check(
                     source_galerkin.zone_global_loads,
                     source_galerkin.global_load,
                     physical_floor=self.config.source_integral_floor,
@@ -476,10 +446,10 @@ class Interpolator:
             assert h_galerkin is not None and h_projection is not None
             self._record(
                 (
-                    zone_reconstruction_gate(
+                    zone_reconstruction_check(
                         h_galerkin.zone_global_loads,
                         h_galerkin.global_load,
-                        physical_floor=self.config.h_integral_floor,
+                        physical_floor=self.h_integral_floor,
                         units=H_INTEGRAL_UNITS,
                     ),
                 )
@@ -519,6 +489,7 @@ class Interpolator:
             None if h_galerkin is None else np.asarray(h_galerkin.global_load),
             selected.order,
             float(np.sum(source_native)),
+            float(np.sum(source_projection.moment_scales)),
         )
 
     def _filter(
@@ -546,7 +517,7 @@ class Interpolator:
             element_integral_h=filtered("element_integral_h") if lighthill else None,
             source_gradient=filtered("source_gradient") if gradients else None,
             h_gradients=(
-                tuple(filtered(name) for name in GRADIENT_FIELDS)
+                tuple(filtered(name) for name in LIGHTHILL_GRADIENT_VARIABLES)
                 if gradients and lighthill
                 else None
             ),
@@ -566,12 +537,12 @@ class Interpolator:
         end_seen = False
         for item in records:
             if isinstance(item, VolumeEndRecord):
-                self.validator.validate_end(item.header, item.present_variables)
+                self.source_checks.validate_end(item.header, item.present_variables)
                 end_seen = True
                 continue
             if end_seen:
-                raise InterpolationError("record-after-end", "a dynamic record follows the END record")
-            self.validator.validate_dynamic(item)
+                raise RuntimeError("[record-after-end] a dynamic record follows the END record")
+            self.source_checks.validate_dynamic(item)
             current = int(item.header.sequence_index)
             if len(delay) == delay_length:
                 delay.popleft()
@@ -582,19 +553,62 @@ class Interpolator:
                 and self.resampler.ready_input_index(position) <= current
             ):
                 if len(delay) != delay_length:
-                    raise InterpolationError(
-                        "fir-support", "an acoustic output became ready before the delay line was full"
-                    )
+                    raise RuntimeError("[fir-support] an acoustic output became ready before the delay line was full")
                 filtered = self._filter(
                     tuple(delay), window_start=current - delay_length + 1, output_position=position
                 )
                 output_time = float(self.resampler.schedule.output_times[position])
                 yield self._interpolate(filtered, output_time)
                 position += 1
-        self.validator.finish()
+        self.source_checks.finish()
         if not end_seen:
-            raise InterpolationError("missing-end", "the records end without the END record")
+            raise RuntimeError("[missing-end] the records end without the END record")
         if position != self.output_count:
-            raise InterpolationError(
-                "fir-support", f"produced {position} acoustic steps, expected {self.output_count}"
-            )
+            raise RuntimeError(f"[fir-support] produced {position} acoustic steps, expected {self.output_count}")
+
+
+class InterpolationProcessor:
+    """
+    A class to interpolate every step of the source reader and write it with the writer.
+    """
+
+    def __init__(self, source_reader: VolumeSourceReader, interpolator: Interpolator, writer: CfsSourceWriter):
+        self.source_reader = source_reader
+        self.interpolator = interpolator
+        self.writer = writer
+
+    def run(self) -> None:
+
+        interpolator = self.interpolator
+        with self.source_reader:
+            try:
+                for step in interpolator.run(self.source_reader.records()):
+                    self.writer.add(
+                        step.time,
+                        step.nodal_load,
+                        order=step.quadrature_order,
+                        native_sum=step.native_sum,
+                        moment_scale=step.moment_scale,
+                        h_load=step.h_load,
+                    )
+                self.writer.close()
+                # Reread the written file
+                check = self.writer.verify()
+            except BaseException:
+                self.writer.abort()
+                raise
+        loaded = interpolator.loaded_regions
+        print(
+            f"wrote {self.writer.path}: {check['steps']} steps, largest relative nodal-sum residual "
+            f"{check['max_relative_nodal_sum_residual']:.3g}, loads on the regions {loaded}"
+        )
+        if len(loaded) > 1:
+            print("note: OpenCFS adds the rhsValues of regions that share nodes")
+        print(
+            f"quadrature order {interpolator.selected_quadrature_order}, "
+            f"largest correction ratio {interpolator.maximum_correction_ratio:.3g}"
+        )
+        print(f"largest relative error of each check, limit {EPS_FACTOR:.3g}:")
+        for name, label in CHECK_LABELS.items():
+            if name in interpolator.maximum_normalized_residual:
+                print(f"  {label}: {interpolator.maximum_normalized_residual[name]:.3g}")
