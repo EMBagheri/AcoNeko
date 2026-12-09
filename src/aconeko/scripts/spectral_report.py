@@ -11,6 +11,7 @@ import sys
 import numpy as np
 
 from ..spectral_toolkit import (
+    BAND_FRACTIONS,
     REFERENCE_PRESSURE_PA,
     WINDOW_NAMES,
     apply_a_weighting,
@@ -34,11 +35,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--narrowband-csv", default=None, help="Path to the narrowband CSV table (frequency, PSD, SPL)")
     parser.add_argument("--band-csv", default=None, help="Path to the band level CSV table")
     parser.add_argument(
-        "--octave-fraction",
-        type=int,
-        default=3,
-        choices=(1, 3),
-        help="1 for 1/1-octave or 3 for 1/3-octave IEC base-2 bands",
+        "--bands",
+        default="third_octave",
+        choices=tuple(BAND_FRACTIONS),
+        help="octave for 1/1-octave or third_octave for 1/3-octave IEC base-2 bands",
     )
     parser.add_argument(
         "--reference-pressure-pa",
@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Fractional-octave band levels
     centers, levels = band_levels(
-        frequencies, psd, fraction=args.octave_fraction, f_min_hz=args.f_min_hz, f_max_hz=args.f_max_hz,
+        frequencies, psd, fraction=BAND_FRACTIONS[args.bands], f_min_hz=args.f_min_hz, f_max_hz=args.f_max_hz,
         reference_pressure_pa=args.reference_pressure_pa, a_weighted=args.a_weighting,
     )
     if args.band_csv:

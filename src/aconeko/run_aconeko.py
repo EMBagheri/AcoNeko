@@ -14,13 +14,19 @@ _DESCRIPTION = "Run aconeko from a YAML configuration file."
 _YAML_SUFFIXES = frozenset({".yaml", ".yml"})
 
 # Each operation with the module and function that run it, imported only when chosen
-OPERATION_REGISTRY = {
+OPERATIONS = {
     "solve": "aconeko.run_aconeko:solve_main",
     "xdmf": "aconeko.scripts.create_xdmf:main",
     "wav": "aconeko.scripts.convert_to_wav:main",
     "plot-spectrum": "aconeko.scripts.plot_spectrum:main",
     "plot-csv": "aconeko.scripts.plot_csv:main",
+    "concatenate": "aconeko.scripts.concatenate_sources:main",
+    "spectral-report": "aconeko.scripts.spectral_report:main",
+    "stream-source": "aconeko.scripts.stream_source:main",
+    "permeable-stream-source": "aconeko.scripts.permeable_stream_source:main",
+    "stream-hdf5-dump": "aconeko.scripts.stream_hdf5_dump:main",
     "interpolate": "aconeko.interpolation.cli:main",
+    "volume-source": "aconeko.scripts.mock_volume_source:main",
 }
 
 
@@ -31,7 +37,8 @@ def build_parser():
 
     parser = argparse.ArgumentParser(
         description=_DESCRIPTION,
-        epilog=f"operations: run_aconeko {{{','.join(OPERATION_REGISTRY)}}} [arguments], each with its own --help",
+        epilog=f"operations: run_aconeko {{{','.join(OPERATIONS)}}} [arguments], each with its own --help",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "config_file",
@@ -124,7 +131,7 @@ def _load_operation_main(operation: str):
     Imports the main function of one operation.
     """
 
-    module_name, attribute = OPERATION_REGISTRY[operation].split(":", 1)
+    module_name, attribute = OPERATIONS[operation].split(":", 1)
     return getattr(import_module(module_name), attribute)
 
 
@@ -151,7 +158,7 @@ def _looks_like_classic_solve(argv: list[str]) -> bool:
 
 
 def _unknown_operation(operation: str) -> int:
-    valid = ", ".join(OPERATION_REGISTRY)
+    valid = ", ".join(OPERATIONS)
     print(
         f"run_aconeko: error: unknown operation {operation!r}\n"
         f"valid operations: {valid}\n"
@@ -168,7 +175,7 @@ def main(argv: list[str] | None = None):
     """
 
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] in OPERATION_REGISTRY:
+    if arguments and arguments[0] in OPERATIONS:
         operation = arguments[0]
         return _load_operation_main(operation)(arguments[1:])
 

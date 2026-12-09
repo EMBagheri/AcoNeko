@@ -3,10 +3,17 @@ Checks the defaults, the receiver types and the refused input of the YAML config
 """
 
 import copy
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from aconeko.config import ConfigError, ConfigLoader
+from aconeko.data import (
+    AcousticAnalogyConfig, AcousticParameters, Adios2SourceConfig, DirectivityReceiverConfig, DisplayConfig,
+    Hdf5SourceConfig, OutputConfig, ParallelConfig, PointReceiverConfig, ProfilingConfig, ReceiverConfig,
+    RotatingFrameConfig, SourceRegionConfig, StreamingConfig,
+)
 from aconeko.run_aconeko import main as run_aconeko
 from helpers import solver_config, write_config
 
@@ -53,6 +60,37 @@ def test_a_minimal_file_gets_the_defaults(tmp_path):
     assert config.acoustic_parameters.density == 1.0 and config.acoustic_parameters.length_scale == 1.0
     assert config.output.update.flush_interval_steps == 1
 
+
+def test_a_file_with_only_the_required_keys_gives_the_defaults_of_the_dataclasses(tmp_path):
+    required = {
+        "source": {"mode": "hdf5_batch", "hdf5": {"source_file": "input.h5"}},
+        "acoustic_parameters": {"sound_speed": 343.0},
+        "receiver": {"type": "point", "point": {"receiver_coords": [[1.0, 0.0, 0.0]]}},
+        "output": {"output_file": "output.npz"},
+    }
+    config = load(tmp_path, required)
+    assert config.source.hdf5 == Hdf5SourceConfig(source_file=Path("input.h5"))
+    assert config.acoustic_parameters == AcousticParameters(sound_speed=343.0)
+    assert config.receiver == ReceiverConfig(type="point", point=PointReceiverConfig(receiver_coords=((1.0, 0.0, 0.0),)))
+    assert config.output == OutputConfig(output_file=Path("output.npz"))
+    for name, section in [
+        ("source_region", SourceRegionConfig), ("acoustic_analogy", AcousticAnalogyConfig),
+        ("rotating_frame", RotatingFrameConfig), ("streaming", StreamingConfig), ("parallel", ParallelConfig),
+        ("display", DisplayConfig), ("profiling", ProfilingConfig),
+    ]:
+        assert getattr(config, name) == section()
+
+    # The stream names follow the model, the one planned difference from the dataclass
+    for model, names in [("curle", {}), ("fwh_permeable", {"io_name": "permeable_fwh_insitu_io", "stream_name": "PermeableFwhStream"})]:
+        stream = dict(required, source={"mode": "adios2_stream", "adios2": {}}, acoustic_analogy={"model": model})
+        assert load(tmp_path, stream).source.adios2 == replace(Adios2SourceConfig(), **names)
+
+    for kind, samples in [("circle", [8]), ("hemisphere", [4, 8])]:
+        directivity = {"kind": kind, "center_m": [0.0, 0.0, 0.0], "radius_m": 2.0, "samples": samples}
+        receiver = load(tmp_path, dict(required, receiver={"type": "directivity", "directivity": directivity})).receiver
+        assert receiver.directivity == DirectivityReceiverConfig(
+            kind=kind, center_m=(0.0, 0.0, 0.0), radius_m=2.0, samples=tuple(samples)
+        )
 
 @pytest.mark.parametrize("name", RECEIVERS)
 def test_every_receiver_type_loads(tmp_path, name):

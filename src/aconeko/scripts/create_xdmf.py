@@ -12,6 +12,7 @@ import sys
 import h5py
 
 from ..xdmf import (
+    TOPOLOGY_TYPES,
     XdmfOutputCollisionError,
     atomic_xdmf_text,
     relative_hdf5_reference,
@@ -59,9 +60,7 @@ def write_grid(out, h5: h5py.File, h5_name: str, kind: str, step: int | None = N
         shape = topology.shape
         if len(shape) not in (1, 2):
             raise ValueError(f"Unsupported topology shape for XDMF: {shape}")
-        topology_type = "Mixed" if len(shape) == 1 else {
-            1: "Polyvertex", 2: "Polyline", 3: "Triangle", 4: "Quadrilateral", 8: "Hexahedron",
-        }.get(shape[1])
+        topology_type = "Mixed" if len(shape) == 1 else TOPOLOGY_TYPES.get(shape[1])
         if topology_type is None:
             raise ValueError(f"Unsupported fixed-width XDMF topology with {shape[1]} nodes per element.")
         if topology_type == "Polyvertex":

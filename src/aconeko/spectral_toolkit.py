@@ -15,9 +15,9 @@ WINDOW_NAMES: tuple[str, ...] = ("hann", "hamming", "blackman", "rectangle")
 # Reference sound pressure in air
 REFERENCE_PRESSURE_PA: float = 2.0e-5
 
+BAND_FRACTIONS: dict[str, int] = {"octave": 1, "third_octave": 3}
+
 _A_WEIGHT_POLES = (20.598997, 107.65265, 737.86223, 12194.217)
-
-
 
 
 def canonical_window(name) -> str:

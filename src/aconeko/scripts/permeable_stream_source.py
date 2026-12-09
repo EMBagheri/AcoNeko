@@ -360,7 +360,7 @@ def _stream_attributes(surface_set: SurfaceSet) -> dict[str, str | np.ndarray]:
     spheres = [surface for surface in surfaces if surface.surface_type == "sphere"]
     boxes = [surface for surface in surfaces if surface.surface_type == "box"]
     has_open_boxes = any(box.open_faces for box in boxes)
-    # Stream contract aconeko.permeable_fwh, version 1.1 with open box faces
+    # Version 1.1 of the stream attributes with open box faces, else 1.0
     attributes: dict[str, str | np.ndarray] = {
         "contract_name": "aconeko.permeable_fwh",
         "contract_version": "1.1" if has_open_boxes else "1.0",
@@ -512,7 +512,7 @@ def publish(args, geometry: SourceGeometry) -> int:
             # Monopole fields and meta at the source time of the step
             source_time = args.start_time + (step - 1) * args.dt
             fields = analytic_monopole_fields(
-                geometry.points, source_center, source_time, frequency=args.frequency, q0=args.q0, rho0=args.rho0,
+                geometry.points, source_center, source_time, frequency=args.frequency, q0=args.q0, rho0=args.density,
                 sound_speed=args.sound_speed, density_mode=args.density_mode,
             )
             values = _dynamic_values(fields)
@@ -541,7 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--surfaces", required=True, help="Inline JSON or a JSON file with the sphere/boxes schema")
     parser.add_argument("--frequency", type=float, default=DEFAULT_FREQUENCY)
     parser.add_argument("--q0", type=float, default=DEFAULT_Q0)
-    parser.add_argument("--rho0", type=float, default=DEFAULT_RHO0)
+    parser.add_argument("--density", type=float, default=DEFAULT_RHO0)
     parser.add_argument("--sound-speed", type=float, default=DEFAULT_SOUND_SPEED)
     parser.add_argument("--dt", type=float, default=DEFAULT_DT)
     parser.add_argument("--steps", type=int, default=DEFAULT_STEPS)
@@ -550,7 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--density-mode",
         choices=("none", "constant", "analytic"),
         default="none",
-        help="Omit the density pair, write rho0/0, or write rho0+p/c^2 and p_dot/c^2",
+        help="Omit the density pair, write density/0, or write density+p/c^2 and p_dot/c^2",
     )
     parser.add_argument(
         "--max-steps-per-second", type=float, default=0.0, help="Maximum steps per second, zero for no limit"
@@ -565,10 +565,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _validate_cli(args) -> None:
     """
-    At least two steps and positive frequency, q0, rho0, sound speed and dt.
+    At least two steps and positive frequency, q0, density, sound speed and dt.
     """
     positive = {
-        "--frequency": args.frequency, "--q0": args.q0, "--rho0": args.rho0, "--sound-speed": args.sound_speed,
+        "--frequency": args.frequency, "--q0": args.q0, "--density": args.density, "--sound-speed": args.sound_speed,
         "--dt": args.dt,
     }
     for label, value in positive.items():
@@ -592,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_geometry_summary(geometry)
         fields = analytic_monopole_fields(
             geometry.points, monopole_center(geometry), args.start_time, frequency=args.frequency, q0=args.q0,
-            rho0=args.rho0, sound_speed=args.sound_speed, density_mode=args.density_mode,
+            rho0=args.density, sound_speed=args.sound_speed, density_mode=args.density_mode,
         )
         for name, values in _dynamic_values(fields).items():
             if not np.all(np.isfinite(values)):

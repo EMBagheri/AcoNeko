@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .spectral_toolkit import (
-    REFERENCE_PRESSURE_PA,
+    BAND_FRACTIONS,
     complete_samples,
     octave_band_spectrum,
     overall_level,
@@ -23,7 +23,6 @@ from .spectral_toolkit import (
 Array = np.ndarray
 
 PRESET_KINDS: tuple[str, ...] = ("arc", "circle", "hemisphere")
-BAND_FRACTIONS: dict[str, int] = {"octave": 1, "third_octave": 3}
 POLAR_TABLE_SCHEMA = "aconeko.directivity.polar_table.v1"
 POLAR_TABLE_WINDOW = "hann"
 POLAR_TABLE_MIN_SAMPLES = 4
@@ -157,8 +156,8 @@ def build_arc_preset(
     *,
     center_m,
     radius_m,
-    plane_normal=(0.0, 0.0, 1.0),
-    reference_direction=(1.0, 0.0, 0.0),
+    plane_normal,
+    reference_direction,
     start_angle_deg: float,
     stop_angle_deg: float,
     samples,
@@ -221,8 +220,8 @@ def build_circle_preset(
     *,
     center_m,
     radius_m,
-    plane_normal=(0.0, 0.0, 1.0),
-    reference_direction=(1.0, 0.0, 0.0),
+    plane_normal,
+    reference_direction,
     samples,
 ) -> DirectivityPreset:
     """
@@ -259,8 +258,8 @@ def build_hemisphere_preset(
     *,
     center_m,
     radius_m,
-    polar_axis=(0.0, 0.0, 1.0),
-    reference_direction=(1.0, 0.0, 0.0),
+    polar_axis,
+    reference_direction,
     samples,
 ) -> DirectivityPreset:
     """
@@ -434,11 +433,6 @@ def format_preset_log_line(preset: DirectivityPreset, name: str) -> str:
     )
 
 
-
-
-
-
-
 @dataclass(frozen=True)
 class PolarTable:
     """
@@ -461,8 +455,8 @@ def history_polar_table(
     time: Array,
     pressure: Array,
     *,
-    bands: str = "third_octave",
-    reference_pressure_pa: float = REFERENCE_PRESSURE_PA,
+    bands: str,
+    reference_pressure_pa: float,
 ) -> PolarTable:
     """
     Computes level_db and overall_level_db of each receiver from its pressure history.
@@ -475,10 +469,10 @@ def history_polar_table(
         Times of the pressure samples, shape (n_times,).
     pressure : ndarray
         Pressure history of each receiver, shape (n_points, n_times).
-    bands : str, optional
-        octave or third_octave (default is third_octave).
-    reference_pressure_pa : float, optional
-        Reference pressure of the levels (default is REFERENCE_PRESSURE_PA).
+    bands : str
+        octave or third_octave.
+    reference_pressure_pa : float
+        Reference pressure of the levels.
 
     Returns
     -------
@@ -645,7 +639,6 @@ def _angle_columns(preset: DirectivityPreset) -> list[tuple[str, Array]]:
         ),
         ("azimuth_deg", np.asarray(preset.angles_deg, dtype=np.float64)),
     ]
-
 
 
 def _table_arrays(table: PolarTable, *, name: str) -> dict[str, Array]:

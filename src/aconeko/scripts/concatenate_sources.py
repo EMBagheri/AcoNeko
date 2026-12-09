@@ -15,7 +15,8 @@ import tempfile
 
 import h5py
 import numpy as np
-import yaml
+
+from aconeko.config import REQUIRED, ConfigError, read_keys, read_yaml_file
 
 
 class OutputCollisionError(RuntimeError):
@@ -34,30 +35,32 @@ def _read_config(config_file: str | Path):
     """
     Reads the source and output file names from the concatenate_source section of the YAML file.
     """
-    config_path = Path(config_file)
-    with config_path.open("r", encoding="utf-8") as file:
-        config = yaml.safe_load(file) or {}
-    if not isinstance(config, dict):
-        raise KeyError("Concatenation config root must be a mapping.")
-
-    section = config.get("concatenate_source")
-    if not isinstance(section, dict):
-        raise KeyError("Config must contain concatenate_source.")
-
-    source_files = section.get("source_files")
-    output_file = section.get("output_file")
-    if (
-        not isinstance(source_files, list)
-        or not source_files
-        or any(not isinstance(path, str) or not path for path in source_files)
-        or not isinstance(output_file, str)
-        or not output_file
-    ):
-        raise KeyError("Concatenation config must define a nonempty source_files list and output_file.")
+    raw = read_yaml_file(config_file)
+    unknown = sorted(set(raw) - {"concatenate_source"})
+    if unknown:
+        raise ConfigError(f"Unknown top-level config section(s): {unknown}")
+    if raw.get("concatenate_source") is None:
+        raise ConfigError("Missing required section 'concatenate_source'.")
+    section = read_keys(raw["concatenate_source"], "concatenate_source", {
+        "source_files": (_file_names, REQUIRED),
+        "output_file": (_file_name, REQUIRED),
+    })
 
     # Relative paths start from the folder of the YAML file
-    base = config_path.resolve().parent
-    return [str(base / Path(value).expanduser()) for value in source_files], str(base / Path(output_file).expanduser())
+    base = Path(config_file).resolve().parent
+    return [str(base / path) for path in section["source_files"]], str(base / section["output_file"])
+
+
+def _file_name(value, name: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{name} must be a nonempty file name, got {value!r}.")
+    return Path(value).expanduser()
+
+
+def _file_names(value, name: str) -> list[Path]:
+    if not isinstance(value, list) or not value:
+        raise ConfigError(f"{name} must be a nonempty list of file names, got {value!r}.")
+    return [_file_name(item, f"{name}[]") for item in value]
 
 
 def _hash_array(hasher, value) -> None:
@@ -337,7 +340,7 @@ def main(argv: list[str] | None = None):
     try:
         source_files, output_file = _read_config(args.config_file)
         concatenate_sources(source_files, output_file, overwrite=bool(args.overwrite))
-    except (OutputCollisionError, SourceCompatibilityError, OSError, KeyError, ValueError, yaml.YAMLError) as exc:
+    except (OutputCollisionError, SourceCompatibilityError, OSError, KeyError, ValueError) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"concatenate_sources: error: {message}", file=sys.stderr)
         return 1

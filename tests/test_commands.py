@@ -36,7 +36,7 @@ def test_every_command_answers_help(command, capsys):
     assert "usage:" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("operation, target", run_aconeko.OPERATION_REGISTRY.items())
+@pytest.mark.parametrize("operation, target", run_aconeko.OPERATIONS.items())
 def test_run_aconeko_hands_each_operation_its_arguments(monkeypatch, operation, target):
     module, function = target.split(":")
     calls = []
@@ -54,14 +54,14 @@ def test_a_yaml_file_is_solved_and_an_unknown_word_is_refused(monkeypatch, capsy
     assert run_aconeko.main(["slove"]) == 2
     error = capsys.readouterr().err
     assert "unknown operation 'slove'" in error
-    assert all(operation in error for operation in run_aconeko.OPERATION_REGISTRY)
+    assert all(operation in error for operation in run_aconeko.OPERATIONS)
 
 
 def test_the_help_of_run_aconeko_lists_its_operations(capsys):
     with pytest.raises(SystemExit):
         run_aconeko.main(["--help"])
     out = capsys.readouterr().out
-    assert all(operation in out for operation in run_aconeko.OPERATION_REGISTRY)
+    assert all(operation in out for operation in run_aconeko.OPERATIONS)
 
 
 def test_plot_csv_exports_next_to_the_state_file(tmp_path):

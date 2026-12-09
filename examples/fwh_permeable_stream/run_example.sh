@@ -9,5 +9,5 @@ solver=$!
 # Exact field of a monopole on the surfaces, 81 steps
 aconeko-permeable-stream-source --surfaces surfaces.json \
   --io-name permeable_fwh_example_io --stream-name PermeableFwhExample \
-  --density-mode constant --rho0 1.0 --frequency 50.0 --dt 5.0e-4 --start-time=-1.0e-2 --steps 81
+  --density-mode constant --density 1.0 --frequency 50.0 --dt 5.0e-4 --start-time=-1.0e-2 --steps 81
 wait "$solver"

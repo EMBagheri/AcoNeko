@@ -158,8 +158,8 @@ class DirectivityReceiverConfig:
     center_m: tuple[float, float, float]
     radius_m: float
     samples: tuple[int, ...]
-    plane_normal: tuple[float, float, float] | None = None
-    polar_axis: tuple[float, float, float] | None = None
+    plane_normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    polar_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
     reference_direction: tuple[float, float, float] = (1.0, 0.0, 0.0)
     angular_span_deg: tuple[float, float] | None = None
     bands: str = "third_octave"

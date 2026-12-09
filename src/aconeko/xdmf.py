@@ -14,6 +14,9 @@ from uuid import uuid4
 
 TimeMap = Mapping[int, float]
 
+# XDMF cell type of each number of nodes per cell
+TOPOLOGY_TYPES = {1: "Polyvertex", 2: "Polyline", 3: "Triangle", 4: "Quadrilateral", 8: "Hexahedron"}
+
 
 class XdmfOutputCollisionError(FileExistsError):
     """
@@ -119,7 +122,9 @@ def _write_topology(
     # Cells of one type, shape (n_elem, n_node), or mixed cells, shape (n_item,)
     if len(topology_shape) == 2:
         n_elem, n_node = topology_shape
-        topology_type = _topology_type_from_nodes(n_node)
+        topology_type = TOPOLOGY_TYPES.get(n_node)
+        if topology_type is None:
+            raise ValueError(f"Unsupported fixed-width XDMF topology with {n_node} nodes per element.")
         xdmf.write(f'        <Topology Type="{topology_type}" Dimensions="{n_elem}">\n')
         xdmf.write(
             f'          <DataItem Dimensions="{n_elem} {n_node}" DataType="Int" '
@@ -135,22 +140,6 @@ def _write_topology(
     else:
         raise ValueError(f"Unsupported topology shape for XDMF: {topology_shape}")
     xdmf.write('        </Topology>\n')
-
-
-def _topology_type_from_nodes(n_node: int):
-    if n_node == 1:
-        return "Polyvertex"
-    if n_node == 2:
-        return "Polyline"
-    if n_node == 3:
-        return "Triangle"
-    if n_node == 4:
-        return "Quadrilateral"
-    if n_node == 8:
-        return "Hexahedron"
-    raise ValueError(
-        f"Unsupported fixed-width XDMF topology with {n_node} nodes per element."
-    )
 
 
 def relative_hdf5_reference(hdf5_path: Path, xdmf_path: Path):

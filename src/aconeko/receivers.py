@@ -39,16 +39,13 @@ def create_receiver_set(config: ReceiverConfig):
     if config.type == "point":
         return _point_receivers(config)
 
-    if config.type == "mic_array" and config.method == "from_existing_mesh":
+    if config.method == "from_existing_mesh":
         return _mesh_receivers(config)
 
-    if config.type == "mic_array" and config.method == "from_corners":
+    if config.method == "from_corners":
         return _corner_receivers(config)
 
-    if config.type == "directivity":
-        return _directivity_receivers(config)
-
-    raise ValueError(f"Unsupported receiver configuration: {config}")
+    return _directivity_receivers(config)
 
 
 def observer_batch_slices(n_observers: int, observer_batch_size: int | None):
@@ -70,17 +67,11 @@ def observer_batch_slices(n_observers: int, observer_batch_size: int | None):
 
 
 def _point_receivers(config: ReceiverConfig):
-    if config.point is None:
-        raise ValueError("receiver.type='point' requires receiver.point.")
-
     points = _as_points(config.point.receiver_coords, "receiver.point.receiver_coords")
     return ReceiverSet(points=points, topology=None)
 
 
 def _mesh_receivers(config: ReceiverConfig):
-    if config.from_existing_mesh is None:
-        raise ValueError("receiver.method='from_existing_mesh' requires receiver.from_existing_mesh.")
-
     mesh_file = Path(config.from_existing_mesh.existing_mesh)
     if not mesh_file.exists():
         raise FileNotFoundError(f"Receiver mesh file not found: {mesh_file}")
@@ -102,9 +93,6 @@ def _mesh_receivers(config: ReceiverConfig):
 
 
 def _corner_receivers(config: ReceiverConfig):
-    if config.from_corners is None:
-        raise ValueError("receiver.method='from_corners' requires receiver.from_corners.")
-
     cfg = config.from_corners
     points, topology = generate_plane_grid_with_topology(
         corner_1=cfg.corner_1,
@@ -117,9 +105,6 @@ def _corner_receivers(config: ReceiverConfig):
 
 
 def _directivity_receivers(config: ReceiverConfig):
-    if config.directivity is None:
-        raise ValueError("receiver.type='directivity' requires receiver.directivity.")
-
     preset = build_directivity_preset(config.directivity)
     points = _as_points(preset.points, f"receiver.directivity {preset.kind} points")
     return ReceiverSet(points=points, topology=None)
