@@ -57,6 +57,24 @@ def mpi_launch_detected(environment: dict[str, str] | None = None) -> bool:
     return False
 
 
+def current_progress_rank(environment: dict[str, str] | None = None) -> int:
+    """
+    Returns the rank of this process from the variables of the MPI launcher, or 0 without them.
+    """
+
+    values = os.environ if environment is None else environment
+    for name in _MPI_RANK_ENVIRONMENT_KEYS:
+        if name not in values:
+            continue
+        try:
+            rank = int(values[name])
+        except (TypeError, ValueError):
+            continue
+        if rank >= 0:
+            return rank
+    return 0
+
+
 def require_working_mpi_if_launched(*, force_serial: bool = False) -> None:
     """
     Raises RuntimeError if an MPI launch is detected but mpi4py cannot be imported.
@@ -87,10 +105,13 @@ class MpiContext:
         Communicator (default is MPI.COMM_WORLD if mpi4py is available).
     force_serial : bool
         Run as one rank without MPI (default is False).
+    print_rank : int
+        Rank that prints (default is 0).
     """
 
     comm: Any | None = None
     force_serial: bool = False
+    print_rank: int = 0
 
     def __post_init__(self):
         if self.force_serial and self.comm is not None:
@@ -118,9 +139,9 @@ class MpiContext:
 
         return self.rank == 0
 
-    def should_print(self, print_rank: int = 0):
+    def should_print(self):
 
-        return self.rank == print_rank
+        return self.rank == self.print_rank
 
     def barrier(self):
 

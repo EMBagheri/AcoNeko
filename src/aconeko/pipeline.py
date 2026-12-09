@@ -49,11 +49,12 @@ class AcousticPipelineFactory:
         )
 
     def create_mpi_context(self):
-        context = MpiContext(force_serial=self.force_serial)
+        print_rank = self.config.display.print_rank
+        context = MpiContext(force_serial=self.force_serial, print_rank=print_rank)
         if context.comm is not None and self.config.source.mode == "adios2_stream":
             # Own communicator for an online run with an ADIOS2 stream
             world = context.comm
-            return MpiContext(comm=world.Split(1, world.Get_rank()))
+            return MpiContext(comm=world.Split(1, world.Get_rank()), print_rank=print_rank)
         return context
 
     def create_source_reader(self, mpi_context: MpiContext):

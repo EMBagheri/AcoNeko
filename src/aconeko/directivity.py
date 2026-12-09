@@ -341,7 +341,7 @@ def build_directivity_preset(item) -> DirectivityPreset:
     Builds the preset of a receiver.directivity block.
     """
 
-    kind = str(getattr(item, "kind", ""))
+    kind = item.kind
     if kind == "arc":
         span = item.angular_span_deg
         return build_arc_preset(
@@ -552,7 +552,7 @@ def write_directivity_polar_table(config, output_file) -> tuple[Path, Path, int,
     return (*write_polar_table(output_file, table, name=_output_stem(output_file)), pressure.shape[1], time.size)
 
 
-def write_polar_tables(config, output_files, mpi_context) -> None:
+def write_polar_tables(config, output_files) -> None:
     """
     Writes the polar table of the directivity receivers for each output file.
     """
@@ -561,11 +561,9 @@ def write_polar_tables(config, output_files, mpi_context) -> None:
         try:
             npz_path, csv_path, used, total = write_directivity_polar_table(config, output_file)
         except TooFewSamplesError as error:
-            if mpi_context.should_print(config.display.print_rank):
-                print(f"[aconeko] warning: {error}", flush=True)
+            print(f"[aconeko] warning: {error}", flush=True)
             continue
-        if mpi_context.should_print(config.display.print_rank):
-            print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
+        print(f"[aconeko] polar table from {used} of {total} samples: {npz_path} and {csv_path}", flush=True)
 
 
 def _complete_sample_count(time: Array, time_complete) -> int:

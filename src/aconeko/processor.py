@@ -91,7 +91,7 @@ class AcousticStreamingProcessor:
             with self.profiler.section("source_reader.close"):
                 self.source_reader.close()
             if success:
-                self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
+                self.profiler.print_report(self.mpi_context)
 
     def _uses_receiver_decomposition(self):
         return self.config.parallel.decomposition == "receiver"
@@ -137,7 +137,7 @@ class AcousticStreamingProcessor:
         )
 
     def _print_run_recommendations(self, global_source_size: int, receivers: ReceiverSet):
-        if not self.mpi_context.should_print(self.config.display.print_rank):
+        if not self.mpi_context.should_print():
             return
 
         n_source = max(1, int(global_source_size))
@@ -657,7 +657,7 @@ class AcousticStreamingProcessor:
             raise
 
     def _progress_offline(self, completed: int, total: int, message: str = ""):
-        if self.mpi_context.should_print(self.config.display.print_rank):
+        if self.mpi_context.should_print():
             self.progress_reporter.offline_progress(
                 completed,
                 total,
@@ -665,7 +665,7 @@ class AcousticStreamingProcessor:
             )
 
     def _progress_stream(self, message: str, stage: str, current: int):
-        if self.mpi_context.should_print(self.config.display.print_rank):
+        if self.mpi_context.should_print():
             self.progress_reporter.stream_event(
                 self._with_time_complete(message),
                 stage=stage,

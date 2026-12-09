@@ -76,7 +76,7 @@ class TimeProfiler:
             for name, record in self.records.items()
         }
 
-    def print_report(self, mpi_context, *, print_rank: int = 0):
+    def print_report(self, mpi_context):
         """
         Prints the times of each section over all ranks on print_rank.
         """
@@ -86,7 +86,7 @@ class TimeProfiler:
 
         gathered = mpi_context.allgather(self.snapshot())
 
-        if not mpi_context.should_print(print_rank):
+        if not mpi_context.should_print():
             return
 
         rows = []

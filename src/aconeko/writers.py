@@ -265,7 +265,7 @@ class DirectivitySignalWriter(NpzSignalWriter):
     """
 
     def _write_after_move(self):
-        write_polar_tables(self.config, [self.output_file], self.mpi_context)
+        write_polar_tables(self.config, [self.output_file])
 
 
 @dataclass

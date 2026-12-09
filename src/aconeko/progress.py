@@ -11,36 +11,11 @@ import sys
 import time
 
 from .data import AconekoConfig
+from .mpi_utils import current_progress_rank
 
 
 PROGRESS_PREFIX = "[aconeko:progress]"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_MPI_RANK_ENVIRONMENT_KEYS = (
-    "OMPI_COMM_WORLD_RANK",
-    "PMI_RANK",
-    "PMIX_RANK",
-    "MV2_COMM_WORLD_RANK",
-    "MPI_LOCALRANKID",
-    "SLURM_PROCID",
-)
-
-
-def current_progress_rank(environment: dict[str, str] | None = None) -> int:
-    """
-    Returns the rank of this process from the variables of the MPI launcher, or 0 without them.
-    """
-
-    values = os.environ if environment is None else environment
-    for name in _MPI_RANK_ENVIRONMENT_KEYS:
-        if name not in values:
-            continue
-        try:
-            rank = int(values[name])
-        except (TypeError, ValueError):
-            continue
-        if rank >= 0:
-            return rank
-    return 0
 
 
 def write_progress_line(line: str) -> None:
