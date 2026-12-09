@@ -115,14 +115,9 @@ class TimeProfiler:
 
         total_reference = 0.0
         for _, name, _, _, _, inc_mean, _, _, _, _, _ in rows:
-            if name == "processor.run_hdf5_total":
+            if name == "processor.run_total":
                 total_reference = float(inc_mean)
                 break
-        if total_reference <= 0.0:
-            for _, name, _, _, _, inc_mean, _, _, _, _, _ in rows:
-                if name == "processor.run_adios2_total":
-                    total_reference = float(inc_mean)
-                    break
         if total_reference <= 0.0 and rows:
             total_reference = max(float(row[9]) for row in rows)
 

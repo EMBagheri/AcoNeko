@@ -32,6 +32,8 @@ from .source_checks import (
     validate_permeable_steps,
     validate_static_layout,
 )
+from .mpi_utils import MpiContext
+from .preprocessing import write_processed_copy
 
 try:
     import adios2.bindings as adios2
@@ -181,6 +183,9 @@ class StepHandle:
 
 class SourceReader(ABC):
 
+    # A file has all its steps before the run, a stream sends them one by one
+    all_steps_known = False
+
     def __init__(self, config: AconekoConfig, comm=None):
         self.config = config
         self.comm = comm
@@ -217,15 +222,6 @@ class SourceReader(ABC):
         The permeable FW-H model also needs u, u_dot, rho and rho_dot.
         """
         raise NotImplementedError
-
-    def configure_observer_time_window(self, bounds):
-        pass
-
-    def output_step_handles(self):
-        return None
-
-    def time_complete(self):
-        return None
 
     def _apply_source_region(self, points: Array):
         region = self.config.source_region
@@ -266,22 +262,10 @@ class SourceReader(ABC):
         rho: Array | None,
         rho_dot: Array | None,
     ):
-        density_given = rho is not None
-        if not density_given:
-            rho = np.full(p.shape[0], float(self.config.acoustic_parameters.density), dtype=float)
-            rho_dot = np.zeros(p.shape[0], dtype=float)
-        p, p_dot, u, u_dot, rho, rho_dot = (
-            self._mask_dynamic_array(values) for values in (p, p_dot, u, u_dot, rho, rho_dot)
-        )
-        validate_permeable_step_values(
-            label,
-            p=p,
-            p_dot=p_dot,
-            u=u,
-            u_dot=u_dot,
-            rho=rho if density_given else None,
-            rho_dot=rho_dot if density_given else None,
-        )
+        p, p_dot, u, u_dot = (self._mask_dynamic_array(values) for values in (p, p_dot, u, u_dot))
+        if rho is not None:
+            rho, rho_dot = self._mask_dynamic_array(rho), self._mask_dynamic_array(rho_dot)
+        validate_permeable_step_values(label, p=p, p_dot=p_dot, u=u, u_dot=u_dot, rho=rho, rho_dot=rho_dot)
         return SourceStep(
             step_index=handle.step_index,
             write_step=handle.write_step,
@@ -307,10 +291,10 @@ class Hdf5BatchSourceReader(SourceReader):
     Steps for the permeable FW-H model also have u, u_dot and the attribute DT.
     """
 
+    all_steps_known = True
+
     def __init__(self, config: AconekoConfig, comm=None):
         super().__init__(config, comm=comm)
-        if config.source.hdf5 is None:
-            raise ValueError("Hdf5BatchSourceReader requires source.hdf5 config.")
         self.hdf5_config = config.source.hdf5
         self.source_file = Path(self.hdf5_config.source_file)
         self.file: h5py.File | None = None
@@ -331,6 +315,15 @@ class Hdf5BatchSourceReader(SourceReader):
             validate_permeable_static_values(self.file)
         self._available_step_indices = available_steps(self.file, self.source_file)
         self._requested_step_indices = self._select_requested_step_indices()
+        # Read the requested steps from a processed copy if filter or time_interpolation is enabled
+        if self.hdf5_config.filter.enabled or self.hdf5_config.time_interpolation.enabled:
+            context = MpiContext(comm=self.comm, force_serial=self.comm is None)
+            self.source_file = write_processed_copy(
+                self.file, self._requested_step_indices, self.hdf5_config, self.permeable, context
+            )
+            self.file.close()
+            self.file = h5py.File(self.source_file, "r")
+            self._available_step_indices = list(self._requested_step_indices)
         self._output_step_indices = list(self._requested_step_indices)
         self._step_indices = list(self._requested_step_indices)
         self._time_complete = None
@@ -550,23 +543,17 @@ class Hdf5BatchSourceReader(SourceReader):
         start = int(self.hdf5_config.start_step)
         end = self.hdf5_config.end_step
         stride = int(self.hdf5_config.stride)
-        if stride < 1:
-            raise ValueError("source.hdf5.stride must be >= 1.")
 
         if end is None:
             end = available[-1]
         selected = requested_steps(available, start, int(end), stride, self.source_file)
         if len(selected) < 2:
             raise ValueError("At least two valid requested source timesteps are required.")
+        fixed_dt = not self.hdf5_config.time_interpolation.enabled
         if self.permeable:
-            validate_permeable_steps(self.file, selected)
+            validate_permeable_steps(self.file, selected, fixed_dt=fixed_dt)
         else:
-            validate_curle_steps(
-                self.file,
-                selected,
-                source_file=self.source_file,
-                require_fixed_dt=not self.hdf5_config.time_interpolation.enabled,
-            )
+            validate_curle_steps(self.file, selected, source_file=self.source_file, require_fixed_dt=fixed_dt)
         return selected
 
     def _handles_for_steps(self, steps: list[int]):
@@ -622,8 +609,6 @@ class Adios2StreamSourceReader(SourceReader):
 
     def __init__(self, config: AconekoConfig, comm=None):
         super().__init__(config, comm=comm)
-        if config.source.adios2 is None:
-            raise ValueError("Adios2StreamSourceReader requires source.adios2 config.")
         self.adios_config = config.source.adios2
         self.ad = None
         self.io = None
@@ -634,6 +619,7 @@ class Adios2StreamSourceReader(SourceReader):
         self._active_handle: StepHandle | None = None
         self._density_step_presence: bool | None = None
         self._permeable_variables_validated = False
+        self._unit_density = False
 
     def open(self):
         if adios2 is None:
@@ -666,7 +652,7 @@ class Adios2StreamSourceReader(SourceReader):
                 )
         except Exception as exc:
             # Name the open_timeout_secs entry only for a run from a config file
-            key = " (source.adios2.open_timeout_secs)" if isinstance(self.config, AconekoConfig) else ""
+            key = " (source.adios2.open_timeout_secs)" if self.config.config_file is not None else ""
             raise RuntimeError(
                 f"ADIOS2 stream '{self.adios_config.stream_name}' did not open within "
                 f"{self.adios_config.open_timeout_secs:g} s{key}: {exc}"
@@ -683,31 +669,10 @@ class Adios2StreamSourceReader(SourceReader):
         self._density_step_presence = None
         self._permeable_variables_validated = False
 
-    def detect_stream_contract(self):
-        """
-        Finds from the attributes of the stream whether it holds a permeable FW-H or a Curle source.
-        """
+    def take_layout_from_stream(self):
 
         self._require_engine()
-        if "contract_name" not in self.io.AvailableAttributes():
-            return "curle"
-        contract_name = self._attribute("contract_name", "string")
-        if contract_name != "aconeko.permeable_fwh":
-            raise ValueError(
-                "Unsupported ADIOS2 attribute 'contract_name': "
-                f"'{contract_name}'. Expected 'aconeko.permeable_fwh'."
-            )
-        return "fwh_permeable"
-
-    def permeable_density_is_explicit(self):
-
-        if not self.permeable:
-            return False
-        if self._density_step_presence is None:
-            raise RuntimeError(
-                "Read a permeable dynamic step before querying density presence."
-            )
-        return bool(self._density_step_presence)
+        self.permeable = "contract_name" in self.io.AvailableAttributes()
 
     def get_global_source_size(self):
 
@@ -720,14 +685,7 @@ class Adios2StreamSourceReader(SourceReader):
             raise RuntimeError("ADIOS2 stream ended before static source data was received.")
 
         self._static_step_active = True
-        # Layout of the stream for the model auto
-        if self.config.acoustic_analogy.model == "auto":
-            self.permeable = self.detect_stream_contract() == "fwh_permeable"
         self._global_source_size = self._get_variable_size("x")
-        if self.permeable:
-            for name in ("x", "y", "z", "nx", "ny", "nz", "area"):
-                self._validate_variable(name, "float64", self._global_source_size)
-            self._validate_variable("surface_id", "int32", self._global_source_size)
         return self._global_source_size
 
     def read_static_geometry(self, layout: SourceLayout | None = None):
@@ -740,7 +698,18 @@ class Adios2StreamSourceReader(SourceReader):
 
         source_slice = layout.local_slice
         try:
-            surface_set = self._read_surface_set(global_size) if self.permeable else None
+            # Source kind of the stream against the layout of the reader
+            stream_permeable = "contract_name" in self.io.AvailableAttributes()
+            if stream_permeable != self.permeable:
+                kind = "permeable FW-H" if stream_permeable else "Curle"
+                model = self.config.acoustic_analogy.model
+                raise ValueError(f"ADIOS2 stream holds a {kind} source, acoustic_analogy.model is '{model}'.")
+            surface_set = None
+            if self.permeable:
+                for name in ("x", "y", "z", "nx", "ny", "nz", "area"):
+                    self._validate_variable(name, "float64", global_size)
+                self._validate_variable("surface_id", "int32", global_size)
+                surface_set = self._read_surface_set(global_size)
             points = np.column_stack([self._read_1d(name, source_slice) for name in ("x", "y", "z")])
             normals = np.column_stack([self._read_1d(name, source_slice) for name in ("nx", "ny", "nz")])
             area = self._read_1d("area", source_slice)
@@ -845,7 +814,7 @@ class Adios2StreamSourceReader(SourceReader):
                 f"changes at step {handle.step_index}."
             )
         rho = rho_dot = None
-        if has_rho:
+        if has_rho and not self._unit_density:
             rho = self._read_1d("rho", source_slice)
             rho_dot = self._read_1d("rho_dot", source_slice)
         return self._permeable_step(handle, source_slice, label, p, p_dot, u, u_dot, rho, rho_dot)
@@ -988,6 +957,8 @@ class Adios2StreamSourceReader(SourceReader):
                 "['compressible_actual', 'incompressible_unit'], "
                 f"got '{density_policy}'."
             )
+        # The stream sends rho 1 under incompressible_unit, the analogy takes acoustic_parameters.density instead
+        self._unit_density = density_policy == "incompressible_unit"
         if not np.isfinite(self._attribute("pressure_reference", "float64")):
             raise ValueError(
                 "ADIOS2 attribute 'pressure_reference' must be finite."
@@ -1181,15 +1152,13 @@ class Adios2StreamSourceReader(SourceReader):
                 )
 
     def _global_surface_area_sums(self, local_sums: Array, layout: SourceLayout, global_size: int):
-        if layout.local_start == 0 and layout.local_count == int(global_size):
-            return local_sums
-        if self.comm is None or self.config.parallel.decomposition == "receiver":
-            return None
-        if int(self.comm.Get_size()) <= 1:
-            return None
-        global_sums = np.zeros_like(local_sums)
-        self.comm.Allreduce(local_sums, global_sums)
-        return global_sums
+        if self.comm is None or int(self.comm.Get_size()) <= 1:
+            return local_sums if layout.local_count == int(global_size) else None
+        # Sum over the ranks if they split the source points, every rank holds all points otherwise
+        sums_and_count = np.append(local_sums, float(layout.local_count))
+        totals = np.zeros_like(sums_and_count)
+        self.comm.Allreduce(sums_and_count, totals)
+        return totals[:-1] if int(totals[-1]) == int(global_size) else local_sums
 
     def _require_engine(self):
         if self.engine is None or self.io is None:
@@ -1198,9 +1167,7 @@ class Adios2StreamSourceReader(SourceReader):
 
     def _inquire_variable(self, name: str):
         var = self.io.InquireVariable(name)
-        if self.permeable and not var:
-            return None
-        return var
+        return var if var else None
 
     def _get_variable_size(self, name: str):
         var = self._inquire_variable(name)

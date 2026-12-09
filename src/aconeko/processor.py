@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from pathlib import Path
 
 import numpy as np
 
@@ -39,11 +38,6 @@ class _SurfacePartition:
     pending: dict[PendingKey, AcousticBlock]
 
 
-def _surface_output_file(output_file, surface_id: int):
-    path = Path(output_file)
-    return path.with_name(f"{path.stem}_surface_{int(surface_id)}{path.suffix}")
-
-
 @dataclass
 class AcousticStreamingProcessor:
     """
@@ -52,7 +46,6 @@ class AcousticStreamingProcessor:
 
     config: AconekoConfig
     source_reader: object
-    source_reader_factory: object | None
     receiver_provider: object
     geometry_model: object
     temporal_scheme: object
@@ -63,14 +56,11 @@ class AcousticStreamingProcessor:
     profiler: object
 
     def __post_init__(self):
-        self.output_files = [Path(self.config.output.output_file)]
         self._last_time_complete = None
 
     def run(self):
         success = False
         try:
-            with self.profiler.section("preprocessing.run_if_needed"):
-                self._apply_preprocessing_if_needed()
             with self.profiler.section("source_reader.open"):
                 self.source_reader.open()
 
@@ -91,46 +81,17 @@ class AcousticStreamingProcessor:
             with self.profiler.section("mpi.allreduce_bounds"):
                 global_bounds = self.mpi_context.allreduce_bounds(local_bounds)
 
-            if self.config.source.mode == "hdf5_batch":
-                with self.profiler.section("processor.run_hdf5_total"):
-                    self._run_hdf5(source_layout, source_geometry, receivers, global_bounds)
-            elif self.config.source.mode == "adios2_stream":
-                with self.profiler.section("processor.run_adios2_total"):
+            with self.profiler.section("processor.run_total"):
+                if self.source_reader.all_steps_known:
+                    self._run_known_steps(source_layout, source_geometry, receivers, global_bounds)
+                else:
                     self._run_steps(source_layout, source_geometry, receivers, global_bounds)
-            else:
-                raise ValueError(f"Unsupported source mode: {self.config.source.mode}")
             success = True
         finally:
             with self.profiler.section("source_reader.close"):
                 self.source_reader.close()
             if success:
                 self.profiler.print_report(self.mpi_context, print_rank=self.config.display.print_rank)
-
-    def _apply_preprocessing_if_needed(self):
-        """
-        Runs the filter and the time interpolation of the HDF5 source data if enabled.
-        """
-
-        if self.config.source.mode != "hdf5_batch" or self.config.source.hdf5 is None:
-            return
-
-        hdf5_cfg = self.config.source.hdf5
-        needs_preprocessing = hdf5_cfg.filter.enabled or hdf5_cfg.time_interpolation.enabled
-        if not needs_preprocessing:
-            return
-
-        from .preprocessing import Hdf5Preprocessor
-
-        effective_config = Hdf5Preprocessor(self.config, self.mpi_context).run_if_needed()
-        if effective_config == self.config:
-            return
-
-        if self.source_reader_factory is None:
-            raise RuntimeError("Cannot rebuild source reader after HDF5 preprocessing.")
-
-        self.config = effective_config
-        self.source_reader = self.source_reader_factory(effective_config)
-
 
     def _uses_receiver_decomposition(self):
         return self.config.parallel.decomposition == "receiver"
@@ -154,8 +115,6 @@ class AcousticStreamingProcessor:
             return [owned]
 
         batch_size = int(batch_size)
-        if batch_size <= 0:
-            raise ValueError("streaming.observer_batch_size must be positive when set.")
         return [slice(start, min(start + batch_size, owned.stop)) for start in range(owned.start, owned.stop, batch_size)]
 
     def _output_observer_slices(self, receivers: ReceiverSet):
@@ -207,36 +166,27 @@ class AcousticStreamingProcessor:
                 max(int(s.stop) - int(s.start) for s in observer_slices),
                 n_source,
                 int(self._source_layout_for_decomposition(n_source).local_count),
+                self.config.streaming.observer_batch_size is not None,
             )
 
 
-    def _run_hdf5(self, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
-        """
-        Reads the HDF5 source steps in pairs and deposits them on the output time grid.
-        """
+    def _run_known_steps(self, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
 
         with self.profiler.section("source_reader.configure_observer_time_window"):
             self.source_reader.configure_observer_time_window(global_bounds)
 
         with self.profiler.section("source_reader.iter_step_handles"):
             handles = list(self.source_reader.iter_step_handles())
-        if len(handles) < 2:
-            raise ValueError("At least two HDF5 source steps are required.")
 
         output_handles = self.source_reader.output_step_handles()
-        output_handles = handles if output_handles is None else list(output_handles)
-        if len(output_handles) < 2:
-            raise ValueError("At least two HDF5 output timesteps are required.")
-
         with self.profiler.section("temporal_scheme.initialize_from_read_and_output_steps"):
             self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
         time_values = self.temporal_scheme.output_times_for_tau()
-        time_complete = self.source_reader.time_complete()
-        if time_complete is None and len(time_values) > 0:
-            time_complete = (float(time_values[0]), float(time_values[-1]))
-        self._last_time_complete = time_complete
+        self._last_time_complete = self.source_reader.time_complete()
 
-        self._run_steps(source_layout, source_geometry, receivers, global_bounds, handles, time_values, time_complete)
+        self._run_steps(
+            source_layout, source_geometry, receivers, global_bounds, handles, time_values, self._last_time_complete
+        )
 
     def _run_steps(
         self,
@@ -374,11 +324,6 @@ class AcousticStreamingProcessor:
                 f"{local_surface_ids.shape}."
             )
 
-        output_file = self.config.output.output_file
-        self.output_files = [
-            _surface_output_file(output_file, surface_id)
-            for surface_id in sorted(surface.surface_id for surface in surface_set.surfaces)
-        ]
         partitions: list[_SurfacePartition] = []
         for surface_index, surface in enumerate(surface_set.surfaces):
             local_mask = local_surface_ids == surface.surface_id
@@ -406,7 +351,7 @@ class AcousticStreamingProcessor:
                     ),
                     local_mask=local_mask,
                     source_slice=surface_slice,
-                    writer=self.writer.for_output_file(_surface_output_file(output_file, surface.surface_id)) if writes else None,
+                    writer=self.writer.for_surface(surface.surface_id) if writes else None,
                     pending={},
                 )
             )
@@ -495,15 +440,12 @@ class AcousticStreamingProcessor:
             stored.p_thickness += np.asarray(block.p_thickness, dtype=float)
 
     def _uses_batched_parallel_flush(self):
-        return self.writer.writes_on_all_ranks and self.config.output.update.reduction_block_size > 1
+        return self.writer.reduction_block_size > 1
 
     def _ready_flush_stop(self, next_flush_index: int, ready_stop: int):
         block_size = int(self.config.streaming.timestep_batch_size)
         if self._uses_batched_parallel_flush():
-            block_size = math.lcm(
-                block_size,
-                int(self.config.output.update.reduction_block_size),
-            )
+            block_size = math.lcm(block_size, self.writer.reduction_block_size)
         ready_count = int(ready_stop) - int(next_flush_index)
         if ready_count < block_size:
             return int(next_flush_index)
@@ -536,7 +478,7 @@ class AcousticStreamingProcessor:
 
     def _flush_deposited_indices_batched(self, partition: _SurfacePartition, receivers: ReceiverSet, time_indices):
         time_indices = list(time_indices)
-        block_size = int(self.config.output.update.reduction_block_size)
+        block_size = self.writer.reduction_block_size
         observer_slices = self._output_observer_slices(receivers)
 
         for start in range(0, len(time_indices), block_size):
@@ -567,6 +509,7 @@ class AcousticStreamingProcessor:
                     else:
                         with self.profiler.section("mpi.allreduce_sum.p_acou"):
                             reduced_values = self.mpi_context.allreduce_sum(local_values)
+                        receiver_slice, reduced_values = self._rank_share(receiver_slice, reduced_values)
 
                 if partition.writer is not None:
                     output_blocks.extend(
@@ -602,16 +545,23 @@ class AcousticStreamingProcessor:
         stop = int(observer_slice.stop)
         return slice(start, stop)
 
+    def _rank_share(self, receiver_slice: slice, values: Array):
+        # Receivers this rank writes of those every rank holds after the sum
+        first, count = self.mpi_context.split_receiver_range(receiver_slice.stop - receiver_slice.start)
+        start = receiver_slice.start + first
+        return slice(start, start + count), values[..., first:first + count]
+
     def _reduce_block(self, block: AcousticBlock):
         if self.writer.writes_on_all_ranks:
             if self._uses_receiver_decomposition():
                 return block
             with self.profiler.section("mpi.allreduce_sum.p_acou"):
                 p_acou = self.mpi_context.allreduce_sum(block.p_acou)
+            observer_slice, p_acou = self._rank_share(block.observer_slice, p_acou)
             return AcousticBlock(
                 time_index=block.time_index,
                 time_value=block.time_value,
-                observer_slice=block.observer_slice,
+                observer_slice=observer_slice,
                 p_acou=p_acou,
             )
 

@@ -166,9 +166,9 @@ def test_permeable_files_carry_velocity_and_an_optional_density_pair(tmp_path):
     np.testing.assert_array_equal(steps[0].u, 0.1)
     np.testing.assert_array_equal(steps[0].rho, 1.3)
 
+    # Without density data the analogy takes acoustic_parameters.density
     _, steps = read_permeable(tmp_path, permeable_file(tmp_path / "without.h5", with_density=False))
-    np.testing.assert_array_equal(steps[0].rho, 1.2)
-    np.testing.assert_array_equal(steps[0].rho_dot, 0.0)
+    assert steps[0].rho is None and steps[0].rho_dot is None
 
 
 @pytest.mark.parametrize(

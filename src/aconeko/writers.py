@@ -13,7 +13,8 @@ import h5py
 import numpy as np
 
 from .data import AcousticBlock, AconekoConfig, ReceiverSet
-from .mpi_utils import MpiContext, split_range
+from .directivity import write_polar_tables
+from .mpi_utils import MpiContext
 from .xdmf import write_mic_array_xdmf
 
 
@@ -45,7 +46,7 @@ class AcousticWriter(ABC):
         time_values: Array | None = None,
         time_complete: tuple[float, float] | Array | None = None,
     ):
-        output_path = Path(self.config.output.output_file)
+        output_path = self.output_file
         output_path.expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         self._output_path = output_path
         self._staging_path = _partial_output_path(output_path)
@@ -104,13 +105,29 @@ class AcousticWriter(ABC):
             self._staging_path.unlink(missing_ok=True)
         self._reset_open_state()
 
-    def for_output_file(self, output_file: Path):
+    @property
+    def output_file(self):
+        return Path(self.config.output.output_file)
+
+    @property
+    def reduction_block_size(self):
+        # Output times per reduction, more than one only for a writer on all ranks
+        return int(self.config.output.update.reduction_block_size) if self.writes_on_all_ranks else 1
+
+    def for_surface(self, surface_id: int):
         """
-        Returns a new writer of this kind and settings for another output file.
+        Returns a new writer of this kind and settings for the output file of one surface, <name>_surface_<id>.
         """
 
+        path = self.output_file
+        output_file = path.with_name(f"{path.stem}_surface_{int(surface_id)}{path.suffix}")
         output = replace(self.config.output, output_file=output_file)
         return type(self)(replace(self.config, output=output), mpi_context=self.mpi_context)
+
+    def _write_after_move(self):
+        """
+        Writes the files derived from the finished output file, none in the base class.
+        """
 
     def _finished_files(self):
         if not self._prepared:
@@ -239,6 +256,16 @@ class NpzSignalWriter(AcousticWriter):
             raise RuntimeError("NpzSignalWriter.open() must be called before writing.")
         if self._prepared:
             raise RuntimeError("NpzSignalWriter is already prepared.")
+
+
+@dataclass
+class DirectivitySignalWriter(NpzSignalWriter):
+    """
+    NPZ writer of directivity receivers that also writes the polar table of the finished signal file.
+    """
+
+    def _write_after_move(self):
+        write_polar_tables(self.config, [self.output_file], self.mpi_context)
 
 
 @dataclass
@@ -447,20 +474,9 @@ class ParallelHdf5MicArrayWriter(Hdf5MicArrayWriter):
             self._write_timestep(by_time[time_index])
 
     def _write_rows(self, dataset, receiver_slice: slice, values: Array):
-        batch_count = receiver_slice.stop - receiver_slice.start
-        if self.config.parallel.decomposition == "receiver":
-            if batch_count > 0:
-                dataset[receiver_slice] = values.astype(
-                    dataset.dtype, copy=False
-                )
-        else:
-            local_start, local_count = split_range(batch_count, self.mpi_context.rank, self.mpi_context.size)
-            if local_count > 0:
-                global_start = receiver_slice.start + local_start
-                global_stop = global_start + local_count
-                dataset[global_start:global_stop] = values[
-                    local_start:local_start + local_count
-                ].astype(dataset.dtype, copy=False)
+        # Each rank writes the receivers the processor gave it, a rank without receivers none
+        if receiver_slice.stop > receiver_slice.start:
+            dataset[receiver_slice] = values.astype(dataset.dtype, copy=False)
 
 
 def _partial_output_path(output_path: Path):
@@ -479,6 +495,8 @@ def move_outputs_into_place(writers) -> None:
     def move():
         for writer in writers:
             writer._move_into_place()
+        for writer in writers:
+            writer._write_after_move()
 
     if writers:
         # Rank 0 moves the files, the other ranks get its error

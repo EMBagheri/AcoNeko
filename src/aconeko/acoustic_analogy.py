@@ -78,17 +78,14 @@ class AcousticAnalogy(ABC):
         # Wall normals point out of the fluid, the analogies take them into the fluid
         return replace(source_geometry, normals=-source_geometry.normals)
 
-    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int, batched: bool):
         """
         Prints the estimated memory of its arrays per rank, no output in the base class.
         """
 
     @property
     def sound_speed(self):
-        value = float(self.config.acoustic_parameters.sound_speed)
-        if value <= 0.0:
-            raise ValueError("sound_speed must be positive.")
-        return value
+        return float(self.config.acoustic_parameters.sound_speed)
 
     @property
     def pressure_scale(self):
@@ -489,7 +486,7 @@ class PermeableFwhAnalogy(StationaryAnalogy):
     def oriented_geometry(self, source_geometry: SourceGeometry):
         return source_geometry
 
-    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int, batched: bool):
         n_entries = int(n_receiver_batch) * int(n_source_local)
         coefficient_bytes = n_entries * 7 * np.dtype(float).itemsize
         print(
@@ -542,16 +539,16 @@ class PermeableFwhAnalogy(StationaryAnalogy):
         """
         if source_step.u is None or source_step.u_dot is None:
             raise ValueError("PermeableFwhAnalogy requires SourceStep.u and SourceStep.u_dot.")
-        if source_step.rho is None or source_step.rho_dot is None:
-            raise ValueError(
-                "PermeableFwhAnalogy requires SourceStep.rho and SourceStep.rho_dot "
-                "after reader defaults are applied."
-            )
 
         u = self._source_vector(source_step.u, n_source)
         u_dot = self._source_vector(source_step.u_dot, n_source)
-        rho = _source_row_from_size(source_step.rho, n_source)[0]
-        rho_dot = _source_row_from_size(source_step.rho_dot, n_source)[0]
+        # Ambient density for a source without rho and rho_dot
+        if source_step.rho is None:
+            rho = np.full(int(n_source), float(self.config.acoustic_parameters.density), dtype=float)
+            rho_dot = np.zeros(int(n_source), dtype=float)
+        else:
+            rho = _source_row_from_size(source_step.rho, n_source)[0]
+            rho_dot = _source_row_from_size(source_step.rho_dot, n_source)[0]
         p = _source_row_from_size(source_step.p, n_source)[0]
         p_dot = _source_row_from_size(source_step.p_dot, n_source)[0]
 
@@ -732,9 +729,6 @@ class FwhAnalogy(AcousticAnalogy):
         Spreads the loading and thickness of one step pair over the grid indices between their advanced times.
         """
 
-        if not isinstance(geometry_model, RotatingReferenceFrameGeometryModel):
-            raise TypeError("FwhAnalogy requires RotatingReferenceFrameGeometryModel.")
-
         phase_key = (
             self._object_key(source_geometry),
             self._object_key(geometry_model),
@@ -786,7 +780,7 @@ class FwhAnalogy(AcousticAnalogy):
                 blocks.append(self._block(int(time_index), temporal_scheme, observer_slice, p_loading, p_thickness))
         return blocks
 
-    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int):
+    def print_memory_estimate(self, n_receiver_batch: int, n_source: int, n_source_local: int, batched: bool):
         bytes_per_array = int(n_receiver_batch) * int(n_source) * np.dtype(float).itemsize
         working_array_count = 12 #Arrays of shape (n_receiver_batch, n_source)
         working_bytes = bytes_per_array * working_array_count
@@ -797,7 +791,7 @@ class FwhAnalogy(AcousticAnalogy):
             f"roughly {_format_bytes(working_bytes)}.",
             flush=True,
         )
-        if working_bytes >= 2 * 1024**3 and self.config.streaming.observer_batch_size is None:
+        if working_bytes >= 2 * 1024**3 and not batched:
             print(
                 "[aconeko] INFO: FWH temporary memory may be too large, "
                 "consider setting streaming.observer_batch_size to smaller values",

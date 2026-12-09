@@ -14,14 +14,7 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 
-from aconeko.data import (
-    AcousticAnalogyConfig,
-    AcousticParameters,
-    Adios2SourceConfig,
-    ParallelConfig,
-    SourceConfig,
-    SourceRegionConfig,
-)
+from aconeko.data import AcousticAnalogyConfig, Adios2SourceConfig, SourceConfig, SourceRegionConfig
 from aconeko.scripts.create_xdmf import generate_xdmf
 from aconeko.source_readers import Adios2StreamSourceReader, write_hdf5_surface_set
 
@@ -79,13 +72,13 @@ def _write_dump(reader, context, staged: Path, requested_steps: int) -> int:
         reader.open()
         stack.callback(reader.close)
         global_size = int(reader.get_global_source_size())
-        contract = reader.detect_stream_contract()
+        reader.take_layout_from_stream()
 
         # Read points, normals and area of the source surface
         layout = context.split_source_range(global_size)
         geometry = reader.read_static_geometry(layout)
         if context.is_root:
-            kind = "permeable FW-H" if contract == "fwh_permeable" else "Curle"
+            kind = "permeable FW-H" if reader.permeable else "Curle"
             print(f"[stream_hdf5_dump] {kind} stream, HDF5 write path: {write_path_text}.", flush=True)
 
         # Static group with points, normals, area and the surface set
@@ -97,6 +90,9 @@ def _write_dump(reader, context, staged: Path, requested_steps: int) -> int:
         elif context.is_root:
             h5 = h5py.File(staged, "w")
         static = None if h5 is None else h5.create_group("static")
+        if h5 is not None:
+            # The streamed pressure has its reference subtracted
+            h5.attrs["pressure_reference"] = np.float64(0.0)
         if static is not None and geometry.surface_set is not None:
             write_hdf5_surface_set(static, geometry.surface_set)
         write_arrays(static, {name: getattr(geometry, name) for name in ("points", "normals", "area")})
@@ -113,9 +109,8 @@ def _write_dump(reader, context, staged: Path, requested_steps: int) -> int:
                 break
             step = reader.read_step(handle, layout)
             # Density fields rho and rho_dot only if the stream sends them
-            fields = ("p", "p_dot")
-            if contract == "fwh_permeable":
-                fields += ("u", "u_dot", "rho", "rho_dot") if reader.permeable_density_is_explicit() else ("u", "u_dot")
+            names = ("p", "p_dot", "u", "u_dot", "rho", "rho_dot")
+            fields = [name for name in names if getattr(step, name) is not None]
             if int(step.step_index) in written:
                 raise ValueError(f"Duplicate stream step index {int(step.step_index)}.")
             # Number the groups by write, as in a Curle source file
@@ -144,8 +139,10 @@ def dump_stream(
     stream_name: str = "PermeableFwhStream",
     output: str | Path = "out.h5",
     steps: int,
-    xdmf: bool = True,
+    write_xdmf: bool = True,
     overwrite: bool = False,
+    open_timeout_secs: float = 5.0,
+    data_transport: str | None = None,
 ) -> None:
     """
     Saves the first steps of the stream, by default in out.h5 and out.xmf.
@@ -154,6 +151,8 @@ def dump_stream(
     requested_steps = int(steps)
     if requested_steps < 1:
         raise ValueError("--steps must be a positive integer.")
+    if not open_timeout_secs > 0.0:
+        raise ValueError("--open-timeout-secs must be positive.")
 
     from aconeko.mpi_utils import MpiContext
 
@@ -173,26 +172,28 @@ def dump_stream(
     staged = output_path.with_name(f".{output_path.name}.partial")
     staged_sidecar = sidecar.with_name(f".{sidecar.name}.partial")
 
-    # Settings of an adios2_stream source with unit sound speed and density
+    # Settings of an adios2_stream source, its layout is taken from the stream
     config = SimpleNamespace(
-        source=SourceConfig(mode="adios2_stream", adios2=Adios2SourceConfig(io_name=io_name, stream_name=stream_name)),
+        source=SourceConfig(mode="adios2_stream", adios2=Adios2SourceConfig(
+            io_name=io_name, stream_name=stream_name, data_transport=data_transport,
+            open_timeout_secs=open_timeout_secs,
+        )),
         source_region=SourceRegionConfig(),
-        acoustic_parameters=AcousticParameters(sound_speed=1.0, density=1.0),
-        acoustic_analogy=AcousticAnalogyConfig(model="auto"),
-        parallel=ParallelConfig(decomposition="source", parallel_io=False),
+        acoustic_analogy=AcousticAnalogyConfig(),
+        config_file=None,
     )
     reader = Adios2StreamSourceReader(config, comm=context.comm)
     try:
         dumped_steps = _write_dump(reader, context, staged, requested_steps)
         # XDMF file pointing to the HDF5 output
         if context.is_root:
-            if xdmf:
+            if write_xdmf:
                 generate_xdmf(
                     staged, kind="source", output=staged_sidecar,
                     hdf5_reference_name=os.path.relpath(output_path, start=sidecar.parent), overwrite=True,
                 )
             os.replace(staged, output_path)
-            if xdmf:
+            if write_xdmf:
                 os.replace(staged_sidecar, sidecar)
             else:
                 # Remove the XDMF file of a replaced output
@@ -204,7 +205,7 @@ def dump_stream(
         raise
 
     if context.is_root:
-        suffix = f" and {sidecar}" if xdmf else ""
+        suffix = f" and {sidecar}" if write_xdmf else ""
         print(
             f"[stream_hdf5_dump] wrote {dumped_steps} step(s) to "
             f"{output_path}{suffix}, reader closed without waiting for a final marker.",
@@ -224,12 +225,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--steps", type=int, required=True, help="Number of dynamic steps to dump before cleanly closing the reader"
     )
     parser.add_argument(
-        "--xdmf",
+        "--write-xdmf",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Write a .xmf point-cloud file (default is true)",
     )
     parser.add_argument("--overwrite", action="store_true", help="Replace an existing HDF5/XMF output pair")
+    parser.add_argument(
+        "--open-timeout-secs", type=float, default=5.0, help="Seconds to wait for the stream writer (default is 5)"
+    )
+    parser.add_argument("--data-transport", default=None, help="Optional SST DataTransport parameter such as WAN")
     return parser
 
 
@@ -241,8 +246,10 @@ def main(argv: list[str] | None = None) -> int:
             stream_name=args.stream_name,
             output=args.output,
             steps=args.steps,
-            xdmf=args.xdmf,
+            write_xdmf=args.write_xdmf,
             overwrite=args.overwrite,
+            open_timeout_secs=args.open_timeout_secs,
+            data_transport=args.data_transport,
         )
         return 0
     except (KeyError, OSError, RuntimeError, ValueError) as exc:

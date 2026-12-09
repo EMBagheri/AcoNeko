@@ -131,9 +131,9 @@ def test_writers_for_other_output_files_keep_their_kind_and_settings(tmp_path, s
     writers = (NpzSignalWriter(config), Hdf5MicArrayWriter(config), ParallelHdf5MicArrayWriter(config, mpi_context=mpi_context))
     assert [(w.writes_on_all_ranks, w.stores_noise_terms) for w in writers] == [(False, True), (False, False), (True, False)]
     for writer in writers:
-        other = writer.for_output_file(tmp_path / "surface.h5")
+        other = writer.for_surface(3)
         assert type(other) is type(writer) and other.mpi_context is writer.mpi_context and writer.config is config
-        assert other.config.output == replace(config.output, output_file=tmp_path / "surface.h5")
+        assert other.config.output == replace(config.output, output_file=tmp_path / "out_surface_3.h5")
         assert other.config.acoustic_parameters is config.acoustic_parameters
 
 

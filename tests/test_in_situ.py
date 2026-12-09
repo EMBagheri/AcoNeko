@@ -167,7 +167,7 @@ def every_third_step(stream):
 def dump(stream, output, steps):
     return python_module(
         "aconeko.scripts.stream_hdf5_dump", "--stream-name", stream, "--io-name", f"{stream}_io",
-        "--output", output, "--steps", steps, "--no-xdmf",
+        "--output", output, "--steps", steps, "--no-write-xdmf",
     )
 
 
@@ -178,6 +178,52 @@ def test_permeable_stream_gives_the_offline_result(tmp_path):
     online_config["output"]["output_file"] = str(tmp_path / "online.npz")
     path = write_config(online_config, tmp_path / "online.yml")
     run_pair(python_module("aconeko.run_aconeko", path), producer(stream), tmp_path)
+    compare(tmp_path / "online.npz", tmp_path / "offline.npz")
+
+
+def test_a_permeable_stream_read_with_model_curle_stops(tmp_path):
+    require_adios2()
+    online_config, stream = online(solver_config(tmp_path / "unused.h5", tmp_path / "online.npz"), "curle_model")
+    path = write_config(online_config, tmp_path / "online.yml")
+    with pytest.raises(AssertionError, match="holds a permeable FW-H source, acoustic_analogy.model is 'curle'"):
+        run_pair(python_module("aconeko.run_aconeko", path), producer(stream), tmp_path, stop_producer=True)
+
+
+# Mock producer with rho 1 under the density policy incompressible_unit
+UNIT_DENSITY = """
+import sys
+import numpy as np
+from aconeko.scripts import permeable_stream_source as mock
+
+stream_attributes, dynamic_values = mock._stream_attributes, mock._dynamic_values
+
+
+def incompressible_unit(surface_set):
+    return dict(stream_attributes(surface_set), density_policy="incompressible_unit")
+
+
+def unit_density(fields):
+    values = dynamic_values(fields)
+    values.update(rho=np.ones_like(values["p"]), rho_dot=np.zeros_like(values["p"]))
+    return values
+
+
+mock._stream_attributes, mock._dynamic_values = incompressible_unit, unit_density
+sys.exit(mock.main(sys.argv[1:]))
+"""
+
+
+def test_an_incompressible_unit_stream_takes_the_density_of_the_configuration(tmp_path):
+    require_adios2()
+    # Offline result without density data and acoustic_parameters.density of 1.2
+    config = permeable_offline(tmp_path)
+    online_config, stream = online(config, "unit_density")
+    online_config["output"]["output_file"] = str(tmp_path / "online.npz")
+    unit = [
+        sys.executable, "-c", UNIT_DENSITY, "--surfaces", json.dumps(SPHERE), "--stream-name", stream,
+        "--io-name", f"{stream}_io", "--steps", STEPS, "--density-mode", "constant",
+    ]
+    run_pair(python_module("aconeko.run_aconeko", write_config(online_config, tmp_path / "online.yml")), unit, tmp_path)
     compare(tmp_path / "online.npz", tmp_path / "offline.npz")
 
 

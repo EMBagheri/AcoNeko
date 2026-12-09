@@ -9,9 +9,7 @@ from scipy.signal import butter, filtfilt
 
 from aconeko.config import ConfigLoader
 from aconeko.data import SurfaceMetadata, SurfaceSet
-from aconeko.mpi_utils import MpiContext
-from aconeko.preprocessing import Hdf5Preprocessor
-from aconeko.source_readers import read_hdf5_surface_set, write_hdf5_surface_set
+from aconeko.source_readers import Hdf5BatchSourceReader, read_hdf5_surface_set, write_hdf5_surface_set
 from helpers import load_signals, run_solver, solver_config, write_config, write_source
 
 N_SOURCE = 4
@@ -37,13 +35,23 @@ def series(times):
     }
 
 
+def processed_file(config, path):
+    """
+    Opens the source with the HDF5 reader, which writes the processed copy, and returns the path of the copy.
+    """
+
+    reader = Hdf5BatchSourceReader(ConfigLoader.load(write_config(config, path)))
+    reader.open()
+    reader.close()
+    return reader.source_file
+
+
 def preprocess(tmp_path, times, model, names, **hdf5):
     fields = {name: values for name, values in series(times).items() if name in names}
     source = write_source(tmp_path / "input.h5", np.zeros((N_SOURCE, 3)), [[0.0, 0.0, 1.0]] * N_SOURCE, np.ones(N_SOURCE), times, fields)
     config = solver_config(source, tmp_path / "out.npz", model=model)
     config["source"]["hdf5"].update(hdf5)
-    loaded = ConfigLoader.load(write_config(config, tmp_path / "case.yml"))
-    processed = Hdf5Preprocessor(loaded, MpiContext(force_serial=True)).run_if_needed().source.hdf5.source_file
+    processed = processed_file(config, tmp_path / "case.yml")
     assert processed == tmp_path / "processed_input.h5"
     with h5py.File(processed, "r") as h5:
         steps = range(1, len(times) + 1)
@@ -96,8 +104,7 @@ def test_the_processed_file_keeps_the_root_and_static_attributes(tmp_path):
         write_hdf5_surface_set(h5["static"], surfaces)
     config = solver_config(source, tmp_path / "out.npz", model="fwh_permeable")
     config["source"]["hdf5"]["time_interpolation"] = {"enabled": True}
-    loaded = ConfigLoader.load(write_config(config, tmp_path / "case.yml"))
-    processed = Hdf5Preprocessor(loaded, MpiContext(force_serial=True)).run_if_needed().source.hdf5.source_file
+    processed = processed_file(config, tmp_path / "case.yml")
     with h5py.File(processed, "r") as h5:
         assert h5.attrs["pressure_reference"] == 101325.0
         assert h5.attrs["DT"] == pytest.approx(0.125)

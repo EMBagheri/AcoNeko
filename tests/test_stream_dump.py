@@ -51,8 +51,8 @@ class StreamStandIn:
     def get_global_source_size(self):
         return 5
 
-    def detect_stream_contract(self):
-        return "fwh_permeable"
+    def take_layout_from_stream(self):
+        self.permeable = True
 
     def read_static_geometry(self, layout):
         return self.geometry
@@ -64,9 +64,6 @@ class StreamStandIn:
     def read_step(self, handle, layout):
         return self.steps[handle.write_step - 1]
 
-    def permeable_density_is_explicit(self):
-        return True
-
 
 def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_path, monkeypatch):
     stand_in = StreamStandIn()
@@ -75,7 +72,7 @@ def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_p
 
     assert stand_in.closed
     with h5py.File(tmp_path / "dump.h5", "r") as h5:
-        assert set(h5) == {"static", "timestep_1", "timestep_2"}
+        assert set(h5) == {"static", "timestep_1", "timestep_2"} and h5.attrs["pressure_reference"] == 0.0
         for name in ("points", "normals", "area"):
             np.testing.assert_array_equal(h5[f"static/{name}"][...], getattr(stand_in.geometry, name))
         for index in (1, 2):
@@ -92,7 +89,7 @@ def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_p
 def test_a_permeable_dump_replays_like_the_same_steps_in_the_offline_layout(tmp_path, monkeypatch):
     stand_in = StreamStandIn()
     monkeypatch.setattr(stream_hdf5_dump, "Adios2StreamSourceReader", lambda config, comm: stand_in)
-    stream_hdf5_dump.dump_stream(output=tmp_path / "dump.h5", steps=3, xdmf=False)
+    stream_hdf5_dump.dump_stream(output=tmp_path / "dump.h5", steps=3, write_xdmf=False)
     geometry, steps = stand_in.geometry, stand_in.steps
     write_source(
         tmp_path / "direct.h5", geometry.points, geometry.normals, geometry.area, [step.time for step in steps],
@@ -109,7 +106,7 @@ def test_a_permeable_dump_replays_like_the_same_steps_in_the_offline_layout(tmp_
 def dump_command(stream, output, steps):
     return python_module(
         "aconeko.scripts.stream_hdf5_dump", "--stream-name", stream, "--io-name", f"{stream}_io",
-        "--output", output, "--steps", steps, "--no-xdmf",
+        "--output", output, "--steps", steps, "--no-write-xdmf",
     )
 
 

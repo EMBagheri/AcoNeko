@@ -557,8 +557,6 @@ def write_polar_tables(config, output_files, mpi_context) -> None:
     Writes the polar table of the directivity receivers for each output file.
     """
 
-    if config.receiver.type != "directivity" or not mpi_context.is_root:
-        return
     for output_file in output_files:
         try:
             npz_path, csv_path, used, total = write_directivity_polar_table(config, output_file)

@@ -100,7 +100,7 @@ class StationaryGeometryModel:
 
         source = _as_points(source_geometry.points, "source_geometry.points")
         observers = _as_points(receivers.points, "receivers.points")
-        c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
+        c = float(self.acoustic_parameters.sound_speed)
 
         receiver_min, receiver_max = _chunked_delay_bounds(
             source=source,
@@ -265,7 +265,7 @@ class RotatingReferenceFrameGeometryModel:
 
         source = _as_points(source_geometry.points, "source_geometry.points")
         observers = _as_points(receivers.points, "receivers.points")
-        c = _positive_sound_speed(self.acoustic_parameters.sound_speed)
+        c = float(self.acoustic_parameters.sound_speed)
 
         if np.linalg.norm(self.omega_vector) <= 0.0:
             receiver_min, receiver_max = _chunked_delay_bounds(
@@ -460,13 +460,6 @@ def _unit_vector(vector: Array, name: str):
     if norm <= 0.0:
         raise ValueError(f"{name} must be non-zero.")
     return arr / norm
-
-
-def _positive_sound_speed(sound_speed: float):
-    c = float(sound_speed)
-    if c <= 0.0:
-        raise ValueError("acoustic_parameters.sound_speed must be positive.")
-    return c
 
 
 def _finalize_receiver_bounds(receiver_min: Array, receiver_max: Array):
