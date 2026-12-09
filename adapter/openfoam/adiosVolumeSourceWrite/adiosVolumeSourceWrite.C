@@ -961,52 +961,6 @@ Foam::functionObjects::adiosVolumeSourceWrite::routeDoubles
 }
 
 
-std::vector<std::uint64_t>
-Foam::functionObjects::adiosVolumeSourceWrite::routeUint64
-(
-    const std::vector<std::uint64_t>& localValues
-) const
-{
-    if (localValues.size() != localCells_.size())
-    {
-        FatalErrorInFunction
-            << "local uint64 routing record has an invalid shape"
-            << exit(FatalError);
-    }
-    std::vector<std::uint64_t> send(sendLocalIndices_.size());
-    for (std::size_t packed = 0; packed < sendLocalIndices_.size(); ++packed)
-    {
-        send[packed] = localValues[sendLocalIndices_[packed]];
-    }
-    std::vector<std::uint64_t> received(slabCount_);
-    std::uint64_t empty = 0;
-    checkMpi
-    (
-        MPI_Alltoallv
-        (
-            mpiBuffer(send, empty),
-            sendCellCounts_.data(),
-            sendCellDisplacements_.data(),
-            MPI_UINT64_T,
-            mpiBuffer(received, empty),
-            receiveCellCounts_.data(),
-            receiveCellDisplacements_.data(),
-            MPI_UINT64_T,
-            MPI_COMM_WORLD
-        ),
-        "MPI_Alltoallv(canonical uint64 records)"
-    );
-    std::vector<std::uint64_t> slab(slabCount_);
-    for (std::size_t receivedIndex = 0;
-         receivedIndex < receiveSlabIndices_.size();
-         ++receivedIndex)
-    {
-        slab[receiveSlabIndices_[receivedIndex]] = received[receivedIndex];
-    }
-    return slab;
-}
-
-
 void Foam::functionObjects::adiosVolumeSourceWrite::buildStaticData
 (
     const dictionary& dict

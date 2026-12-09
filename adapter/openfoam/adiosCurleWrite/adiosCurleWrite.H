@@ -15,6 +15,7 @@
     p_dot is the second-order backward difference over the write step and the
     two timesteps before it. This needs executeControl timeStep and
     executeInterval 1. A kinematic pressure field is multiplied by rhoRef.
+    streamInterval paces the stream, writeControl and writeInterval are unused.
 
     Example controlDict entry:
     \verbatim
@@ -160,7 +161,6 @@ class adiosCurleWrite
         bool haveOldSample_;
         bool haveOlderSample_;
         bool gapWarned_;
-        bool meshWarned_;
 
 
     // Private Member Functions

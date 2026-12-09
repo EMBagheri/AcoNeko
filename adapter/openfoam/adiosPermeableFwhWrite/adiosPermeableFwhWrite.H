@@ -2,6 +2,83 @@
 // Copyright (C) 2026 Eman Bagheri
 /*---------------------------------------------------------------------------*\
     aconeko OpenFOAM permeable FW-H function object
+
+    functionObjects::adiosPermeableFwhWrite
+
+    Streams the flow on permeable surfaces to aconeko through ADIOS2 SST. The
+    surfaces are at most one sphere of nPoints points of equal area and up to
+    three boxes, each face split by nCells with a point at the center of every
+    part. The first step holds the points x, y, z, the outward unit normals
+    nx, ny, nz, the areas area and surface_id. Every writeInterval timesteps
+    a step holds p, u_x, u_y, u_z, rho, their time derivatives p_dot,
+    u_dot_x, u_dot_y, u_dot_z, rho_dot and meta. meta holds time, dt, tstep
+    and the write number of each rank. The last step holds meta with tstep
+    and the write number set to -1.
+
+    The time derivatives are first-order differences over the last timestep,
+    and the writes start once two samples exist. The entry needs
+    executeControl timeStep, executeInterval 1 and writeControl timeStep. A
+    kinematic pressure field is multiplied by rhoRef, then pressureReference
+    is subtracted. densityMode incompressible streams rho as 1 and rho_dot
+    as 0, aconeko then takes acoustic_parameters.density. compressible
+    streams densityField, and auto takes incompressible for a kinematic
+    pressure without that field and compressible for a physical pressure
+    with it.
+
+    Example controlDict entry:
+    \verbatim
+    functions
+    {
+        permeableFwhStream
+        {
+            type                adiosPermeableFwhWrite;
+            libs                (adiosPermeableFwhWrite);
+
+            executeControl      timeStep;
+            executeInterval     1;
+            writeControl        timeStep;
+            writeInterval       4;      // timesteps between two stream steps
+
+            field               p;      // default is p
+            velocityField       U;      // default is U
+            densityField        rho;    // default is rho
+            densityMode         incompressible;     // default is auto
+            rhoRef              1.2;    // kg/m^3, default is 1
+            pressureIsKinematic true;   // default from the dimensions of p
+            pressureReference   0;      // Pa, default is 0
+
+            ioName              permeable_fwh_insitu_io;    // default
+            streamName          PermeableFwhStream;         // default
+            dataTransport       WAN;    // SST data plane, unset by default
+            dryRun              false;  // true opens no stream
+
+            surfaces
+            {
+                sphere
+                {
+                    surfaceId   0;
+                    center      (0 0 0);        // m
+                    radius      0.5;            // m
+                    nPoints     512;            // at least 32
+                }
+                boxes
+                (
+                    {
+                        surfaceId   1;
+                        minCorner   (-1 -1 -0.1);   // m
+                        maxCorner   (1 1 0.1);      // m
+                        nCells      (20 20 2);      // parts along x, y, z
+                        openFaces   (zMin zMax);    // default is none
+                    }
+                );
+            }
+        }
+    }
+    \endverbatim
+
+    SourceFiles
+        adiosPermeableFwhWrite.C
+
 \*---------------------------------------------------------------------------*/
 
 #ifndef functionObjects_adiosPermeableFwhWrite_H

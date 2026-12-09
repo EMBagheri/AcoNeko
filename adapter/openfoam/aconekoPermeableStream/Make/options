@@ -11,6 +11,8 @@ EXE_INC = \
 LIB_LIBS = \
     $(PLIBS) \
     -L$(ADIOS2_ROOT)/lib \
+    -L$(ADIOS2_ROOT)/lib64 \
     -Wl,-rpath,$(ADIOS2_ROOT)/lib \
+    -Wl,-rpath,$(ADIOS2_ROOT)/lib64 \
     -ladios2_cxx_mpi \
     -ladios2_cxx

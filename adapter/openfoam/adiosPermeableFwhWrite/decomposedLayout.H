@@ -72,32 +72,6 @@ inline int localOwnerCandidate
     return localCell >= 0 ? rank : rankCount;
 }
 
-inline int lowestRankOwner(const std::vector<long long>& localCells)
-{
-    if (localCells.empty()
-        || localCells.size()
-            > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-    {
-        throw std::invalid_argument("owner candidate list has invalid size");
-    }
-    const int rankCount = static_cast<int>(localCells.size());
-    int owner = rankCount;
-    for (int rank = 0; rank < rankCount; ++rank)
-    {
-        owner = std::min
-        (
-            owner,
-            localOwnerCandidate
-            (
-                localCells[static_cast<std::size_t>(rank)],
-                rank,
-                rankCount
-            )
-        );
-    }
-    return owner;
-}
-
 inline ExchangePlan buildExchangePlan
 (
     const std::vector<int>& ownerRankByPoint,

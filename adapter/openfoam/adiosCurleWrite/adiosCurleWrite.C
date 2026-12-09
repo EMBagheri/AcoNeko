@@ -16,6 +16,8 @@
 #include "addToRunTimeSelectionTable.H"
 
 #include <cmath>
+#include <set>
+#include <string>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -439,8 +441,7 @@ Foam::functionObjects::adiosCurleWrite::adiosCurleWrite
     olderSampleTimeIndex_(-1),
     haveOldSample_(false),
     haveOlderSample_(false),
-    gapWarned_(false),
-    meshWarned_(false)
+    gapWarned_(false)
 {
     read(dict);
 }
@@ -468,6 +469,26 @@ bool Foam::functionObjects::adiosCurleWrite::read(const dictionary& dict)
 
     fvMeshFunctionObject::read(dict);
 
+    static const std::set<std::string> allowedKeys
+    {
+        "type", "libs", "enabled", "errors", "log", "useNamePrefix",
+        "region", "timeStart", "timeEnd", "executeControl",
+        "executeInterval", "writeControl", "writeInterval", "patches",
+        "field", "streamInterval", "ioName", "streamName", "engine",
+        "dataTransport", "adiosParameters", "rhoRef", "pressureReference",
+        "pressureIsKinematic"
+    };
+    for (const word& keyword : dict.toc())
+    {
+        if (allowedKeys.find(keyword.c_str()) == allowedKeys.end())
+        {
+            FatalIOErrorInFunction(dict)
+                << "adiosCurleWrite dictionary contains unsupported entry '"
+                << keyword << "'"
+                << exit(FatalIOError);
+        }
+    }
+
     dict.readEntry("patches", patchSelection_);
     fieldName_ = dict.getOrDefault<word>("field", "p");
     streamInterval_ = dict.getOrDefault<label>("streamInterval", 1);
@@ -487,6 +508,20 @@ bool Foam::functionObjects::adiosCurleWrite::read(const dictionary& dict)
     else
     {
         pressureIsKinematic_ = -1;
+    }
+
+    // OpenFOAM executes at every timestep for an executeInterval up to 1
+    const word executeControl =
+        dict.getOrDefault<word>("executeControl", "timeStep");
+    const label executeInterval =
+        dict.getOrDefault<label>("executeInterval", 1);
+    if (executeControl != "timeStep" || executeInterval > 1)
+    {
+        FatalIOErrorInFunction(dict)
+            << "time derivatives need executeControl timeStep "
+            << "and executeInterval 1, got executeControl "
+            << executeControl << " and executeInterval " << executeInterval
+            << exit(FatalIOError);
     }
 
     if (streamInterval_ < 1)
@@ -523,6 +558,14 @@ bool Foam::functionObjects::adiosCurleWrite::read(const dictionary& dict)
 
 bool Foam::functionObjects::adiosCurleWrite::execute()
 {
+    if (mesh_.moving() || mesh_.changing())
+    {
+        FatalErrorInFunction
+            << "mesh motion or topology changes are unsupported, "
+            << "the Curle source geometry is written once"
+            << exit(FatalError);
+    }
+
     const label tstep = time_.timeIndex();
 
     const bool isWriteStep = (tstep % streamInterval_) == 0;
@@ -536,14 +579,6 @@ bool Foam::functionObjects::adiosCurleWrite::execute()
     }
 
     initStreamIfNeeded();
-
-    if (mesh_.changing() && !meshWarned_)
-    {
-        WarningInFunction
-            << "Mesh is moving or changing, the Curle source geometry"
-            << " was written once at stream start" << nl;
-        meshWarned_ = true;
-    }
 
     samplePressure(p_);
     const double t = double(time_.timeOutputValue());

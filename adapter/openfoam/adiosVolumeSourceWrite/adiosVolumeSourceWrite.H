@@ -2,6 +2,80 @@
 // Copyright (C) 2026 Eman Bagheri
 /*---------------------------------------------------------------------------*\
     aconeko OpenFOAM Lighthill volume-source function object
+
+    functionObjects::adiosVolumeSourceWrite
+
+    Writes the Lighthill source of the cells whose centers lie in the regions
+    to an ADIOS2 BP5 file for aconeko-interpolate. The first step holds the
+    cell centers x, y, z, the cell volumes w_jacobian, the window values
+    window_value and the regions. Every writeInterval timesteps a step holds
+    source, lighthill_h, their integrals over each cell and, with
+    emitGradients, their gradients. The last step marks the end.
+
+    The Lighthill tensor is rho0 times the difference of U U and the field
+    named by meanVelocityProductField, whose default UPrime2Mean of
+    fieldAverage is the mean of U U minus UMean UMean. This field must exist
+    at the start of the run. lighthill_h is the divergence of the windowed
+    tensor and source the divergence of lighthill_h. A region window is 1 up
+    to windowCore from the center and falls to 0 over windowWidth as a
+    half-Hann. The entry needs executeControl timeStep, executeInterval 1 and
+    writeControl timeStep. The writes must be at timeOrigin plus a multiple
+    of sourceDt, within fixedDtTolerance, and the run must end at the last
+    of the expectedDynamicSteps writes. The gradients use the scheme
+    grad(aconekoVolumeSource) of fvSchemes.
+
+    Example controlDict entry:
+    \verbatim
+    functions
+    {
+        volumeSource
+        {
+            type                     adiosVolumeSourceWrite;
+            libs                     (adiosVolumeSourceWrite);
+
+            executeControl           timeStep;
+            executeInterval          1;
+            writeControl             timeStep;
+            writeInterval            1;             // timesteps between writes
+
+            velocityField            U;             // default is U
+            meanVelocityProductField UPrime2Mean;   // m^2/s^2
+            rho0                     1.2;           // kg/m^3
+            c0                       343;           // m/s, stored in the file
+            expectedDynamicSteps     100;           // number of writes
+            sourceDt                 1e-4;          // s
+            timeOrigin               1e-4;          // s, default is 0
+            fixedDtTolerance         1e-13;         // default is 1e-13
+            emitGradients            true;          // default is true
+            dryRun                   false;         // true writes no file
+            file                     volume_source.bp;  // default
+
+            regions
+            (
+                {
+                    type        box;
+                    regionId    1;
+                    minCorner   (-0.5 -0.5 -0.5);   // m
+                    maxCorner   (0.5 0.5 0.5);      // m
+                    windowCore  (0.25 0.25 0.25);   // m
+                    windowWidth (0.25 0.25 0.25);   // m
+                }
+                {
+                    type        sphere;
+                    regionId    2;
+                    center      (2 0 0);            // m
+                    radius      0.5;                // m
+                    windowCore  0.25;               // m
+                    windowWidth 0.25;               // m
+                }
+            );
+        }
+    }
+    \endverbatim
+
+    SourceFiles
+        adiosVolumeSourceWrite.C
+
 \*---------------------------------------------------------------------------*/
 
 #ifndef functionObjects_adiosVolumeSourceWrite_H
@@ -88,10 +162,6 @@ class adiosVolumeSourceWrite
     (
         const std::vector<double>& localRecords,
         std::size_t componentCount
-    ) const;
-    std::vector<std::uint64_t> routeUint64
-    (
-        const std::vector<std::uint64_t>& localValues
     ) const;
 
 public:
