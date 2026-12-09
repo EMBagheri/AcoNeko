@@ -8,7 +8,7 @@ source:
 
 acoustic_parameters:
   sound_speed: 343.0
-  density: 1.0
+  density: 1.0 # rhoRef of the function object
 
 acoustic_analogy:
   model: fwh_permeable

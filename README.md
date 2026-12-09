@@ -1,10 +1,10 @@
-# aconeko
+# AcoNeko
 
-aconeko is a Python package for aeroacoustic simulations with Neko and OpenFOAM. It computes the acoustic pressure at microphones from the surface data of a CFD run, offline from HDF5 source files or in situ over ADIOS2 while the CFD runs. Curle's analogy is used for stationary walls and the Ffowcs Williams and Hawkings (FW-H) equation for rotating and permeable surfaces. Volume sources of the CFD can also be interpolated onto an acoustic mesh of OpenCFS.
+AcoNeko is a solver-agnostic Python package for hybrid aeroacoustic simulations developed by Eman Bagheri during the EXCELLERAT P2 project. The package has native support for the high-performance spectral element code Neko (https://github.com/ExtremeFLOW/neko) and has an adapter for OpenFOAM. It supports both post-processing and the in-situ approach using ADIOS2 for Curle's and Ffowcs Williams and Hawkings (FW-H) acoustic analogies. AcoNeko can also be used for interpolation of aeroacoustic source terms onto the acoustic mesh for a sound propagation simulation with OpenCFS.
 
 ## Installation
 
-To install aconeko, use pip from the repository root:
+To install AcoNeko, use pip from the repository root:
 
 ```
 pip install .                  # numpy, h5py, PyYAML, scipy, matplotlib and mpi4py (needs an MPI library)
@@ -52,7 +52,7 @@ The script examples/create_artificial_source.py writes a first source file for t
 ```yaml
 # Setup for point microphones with Curle's analogy
 # only source, acoustic_parameters, receiver and output are required,
-# keys that are left out take their defaults
+# keys with a default can be left out
 source:
   mode: hdf5_batch # or adios2_stream for an in situ run
   hdf5:
@@ -67,10 +67,10 @@ source:
       cutoff_frequency: 400.0 # Hz for times in seconds, else 1/(time unit of the source), below half the sampling rate
       order: 5 # default is 5
   adios2: # used with adios2_stream
-    io_name: curle_insitu_io
-    stream_name: CurleStream
+    io_name: curle_insitu_io # default for curle and fwh, permeable_fwh_insitu_io for fwh_permeable
+    stream_name: CurleStream # default for curle and fwh, PermeableFwhStream for fwh_permeable
     data_transport: null # SST data plane, default is chosen by ADIOS2
-    open_timeout_secs: 60.0 # default is 5
+    open_timeout_secs: 60.0 # default is 5, shorter than the start of an OpenFOAM case
 
 source_region: # default is the whole surface
   min_corner: [-10.0, -10.0, -10.0]
@@ -78,7 +78,7 @@ source_region: # default is the whole surface
 
 acoustic_parameters:
   sound_speed: 343.0 # dimensional or nondimensional
-  density: 1.2 # ambient density, default is 1
+  density: 1.2 # ambient density for a source without rho, default is 1
   length_scale: 1.0 # reference lengthscale, default is 1
   velocity_scale: 1.0 # reference velocity, default is 1
   density_scale: 1.0 # reference density, default is 1
@@ -170,7 +170,7 @@ The polar table of a directivity receiver and aconeko-spectral-report use only t
 ## Tools
 
 ```
-# every command answers --help
+# every command answers --help and is also an operation of run_aconeko
 create_xdmf synthetic_source.h5 --kind source             # XDMF file of a source file or a mic_array output
 convert_to_wav point_microphone_signal.npz 500            # WAV file of the first microphone, amplitude factor 500
 run_aconeko wav point_microphone_signal.npz 500           # convert_to_wav as an operation of run_aconeko
@@ -183,11 +183,14 @@ aconeko-stream-hdf5-dump --io-name curle_insitu_io --stream-name CurleStream --s
 aconeko-permeable-stream-source --surfaces examples/fwh_permeable_stream/surfaces.json &  # mock CFD for permeable FW-H
 aconeko-stream-hdf5-dump --steps 10 --output permeable.h5 # first steps of the permeable stream as a source file permeable.h5
 aconeko-volume-source mock_source.bp                      # small mock volume-source file
+aconeko-volume-source mock_cells.bp --one-point --gradients   # finite-volume cells with gradients, by default spectral elements without gradients
 ```
+
+Options of the tools have the names of the YAML keys they stand for.
 
 ## In situ runs
 
-For an in situ run, the CFD streams the data over ADIOS2 SST. They are read by aconeko with source.mode adios2_stream. In the same folder, aconeko is started first and the CFD second.
+For an in situ run, the CFD streams the data over ADIOS2 SST. They are read by AcoNeko with source.mode adios2_stream. In the same folder, AcoNeko is started first and the CFD second. A permeable stream needs the model fwh_permeable and a wall stream curle or fwh. Any other model stops the run.
 
 ```
 # examples/cylinder_aeolian_incompressible/run_coupled.sh, its streaming phase in the folder run after the warm-up
@@ -200,6 +203,8 @@ wait "$aconeko"
 OpenFOAM streams the data with the function objects adiosCurleWrite and adiosPermeableFwhWrite. A stream needs a fixed time between its samples. Therefore, OpenFOAM runs with adjustTimeStep set to no.
 
 In a compressible run, both function objects subtract the ambient pressure, given as pressureReference in Pa, from the streamed pressure. The mock CFD aconeko-stream-source also subtracts the pressure_reference of the source file.
+
+In an incompressible run, AcoNeko takes acoustic_parameters.density for the density on a permeable surface, and it must equal rhoRef of adiosPermeableFwhWrite.
 
 ## Volume sources for OpenCFS
 
@@ -216,6 +221,7 @@ cfs -p acoustics.xml acoustics               # OpenCFS reads the mesh and the lo
 # Setup for a mock volume source on a generated box mesh
 source: source.bp
 output: acoustic_sources.cfs # an existing file is kept unless --overwrite
+fade_in_s: 0.0 # half-Hann fade-in of the loads, default is 0
 
 acoustic_mesh: # file for a CFS HDF5 mesh, or structured for a generated one
   structured:
@@ -228,16 +234,25 @@ acoustic_mesh: # file for a CFS HDF5 mesh, or structured for a generated one
     minimum_sound_speed_m_s: 343.0
     points_per_wavelength: 10.0
     grading_cap: 1.25 # largest ratio of neighboring cell widths
+    grading_growth: 1.25 # growth of the cell width outside the source box, default is grading_cap
 
 interpolation:
   quadrature_orders: [2, 4] # default is [2, 3, 4]
   correction_quality_limit: 100.0 # default is 4
+  source_integral_floor: 1.0e-24 # smallest scale of the source integral checks, default is 1e-24
+  h_integral_floor: 1.0e-24 # smallest scale of the lighthill_h checks, Lighthill only, default is 1e-24
+  svd_relative_cutoff: 1.0e-12 # relative cutoff of the singular values, default is 1e-12
+  correction_reference_floor: 1.0e-30 # smallest reference norm of the correction, default is 1e-30
+  moment_floor: 1.0e-30 # smallest moment scale of the checks, default is 1e-30
 
 resampling: # without it, every source step gives one acoustic step
   acoustic_dt_s: 0.0625
   highest_frequency_of_interest_hz: 2.0
+  acoustic_mesh_band_hz: 10.0 # band of the acoustic mesh, unset by default
+  producer_resolved_band_hz: 5.0 # band resolved by the CFD, unset by default
   transition_hz: 4.0
   attenuation_db: 40.0 # default is 80
+  max_rational_denominator: 4096 # largest upsampling factor of the time step ratio, default is 4096
 ```
 
 In the OpenCFS case, snapToCFSTimeStep="true" makes OpenCFS step n read step n of the file. The loads are given for one region only, source_support in the generated mesh. OpenCFS adds the loads of all listed regions.
@@ -246,9 +261,11 @@ In the OpenCFS case, snapToCFSTimeStep="true" makes OpenCFS step n read step n o
 
 ```
 source /path/to/OpenFOAM/etc/bashrc      # tested with OpenFOAM v2606
-export ADIOS2_ROOT=/path/to/adios2       # ADIOS2 built with MPI, the build of the Python bindings of aconeko
+export ADIOS2_ROOT=/path/to/adios2       # ADIOS2 built with MPI, the build of the Python bindings of AcoNeko
 cd adapter/openfoam && ./Allwmake        # four libraries in FOAM_USER_LIBBIN, none in the OpenFOAM installation
 ```
+
+Each function object is described in its header file in adapter/openfoam, with an example controlDict entry.
 
 ## Examples
 
@@ -284,4 +301,4 @@ python -m pytest tests -rs     # -rs gives the reason of each skip
 
 ## License
 
-aconeko is distributed under the MIT License, given in LICENSE. The OpenFOAM function objects in adapter/openfoam link against OpenFOAM and are distributed under the GNU General Public License, version 3 or any later version.
+AcoNeko is distributed under the MIT License, given in LICENSE. The OpenFOAM function objects in adapter/openfoam link against OpenFOAM and are distributed under the GNU General Public License, version 3 or any later version.
