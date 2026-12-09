@@ -33,13 +33,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if MPI is not None and MPI.COMM_WORLD.Get_size() > 1:
         print("aconeko-interpolate: error: runs on one process, start it without mpirun", file=sys.stderr)
-        return 2
+        return 1
     try:
         case = CaseLoader.load(args.case)
         InterpolationPipelineFactory(case, overwrite=args.overwrite).create_processor().run()
     except (ValueError, FileNotFoundError, FileExistsError, RuntimeError) as exc:
         print(f"aconeko-interpolate: error: {exc}", file=sys.stderr)
-        return 2
+        return 1
     return 0
 
 

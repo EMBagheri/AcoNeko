@@ -186,3 +186,12 @@ def test_permeable_files_need_the_step_size(tmp_path):
         del h5["timestep_3"].attrs["DT"]
     with pytest.raises((KeyError, ValueError), match="DT"):
         read_permeable(tmp_path, source)
+
+
+def test_a_file_of_the_other_kind_of_source_stops_the_run(tmp_path):
+    for model, source, kinds in (
+        ("curle", permeable_file(tmp_path / "permeable.h5"), "permeable source, acoustic_analogy.model needs a wall"),
+        ("fwh_permeable", curle_file(tmp_path / "curle.h5"), "wall source, acoustic_analogy.model needs a permeable"),
+    ):
+        with pytest.raises(ValueError, match=f"holds a {kinds} source"):
+            run_solver(solver_config(source, tmp_path / "out.npz", model=model), tmp_path, model)

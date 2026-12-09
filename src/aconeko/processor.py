@@ -173,16 +173,19 @@ class AcousticStreamingProcessor:
     def _run_known_steps(self, source_layout, source_geometry, receivers: ReceiverSet, global_bounds):
 
         with self.profiler.section("source_reader.configure_observer_time_window"):
-            self.source_reader.configure_observer_time_window(global_bounds)
+            output_start, output_end = self.source_reader.configure_observer_time_window(global_bounds)
 
         with self.profiler.section("source_reader.iter_step_handles"):
             handles = list(self.source_reader.iter_step_handles())
+        self._last_time_complete = _complete_time_range(
+            output_start, output_end, handles[0].time, handles[-1].time, global_bounds
+        )
+        self._print_time_complete(output_start, output_end, global_bounds)
 
         output_handles = self.source_reader.output_step_handles()
         with self.profiler.section("temporal_scheme.initialize_from_read_and_output_steps"):
             self.temporal_scheme.initialize_from_read_and_output_steps(handles, output_handles, global_bounds)
         time_values = self.temporal_scheme.output_times_for_tau()
-        self._last_time_complete = self.source_reader.time_complete()
 
         self._run_steps(
             source_layout, source_geometry, receivers, global_bounds, handles, time_values, self._last_time_complete
@@ -609,26 +612,35 @@ class AcousticStreamingProcessor:
         else:
             first_output_time = self.temporal_scheme.output_time_for_index(0)
             last_output_time = self.temporal_scheme.output_time_for_index(int(last_output_index))
-            if global_bounds.receiver_min_delay is not None and global_bounds.receiver_max_delay is not None:
-                receiver_min = np.asarray(global_bounds.receiver_min_delay, dtype=float)
-                receiver_max = np.asarray(global_bounds.receiver_max_delay, dtype=float)
-                complete_start = np.maximum(float(first_output_time), float(first_source_time) + receiver_max)
-                complete_end = np.minimum(float(last_output_time), float(last_source_time) + receiver_min)
-                time_complete = np.column_stack((complete_start, complete_end))
-                invalid = time_complete[:, 0] > time_complete[:, 1]
-                time_complete[invalid, :] = np.nan
-            else:
-                complete_start = max(float(first_output_time), float(first_source_time) + float(global_bounds.t_max_delay))
-                complete_end = min(float(last_output_time), float(last_source_time) + float(global_bounds.t_min_delay))
-                if complete_start <= complete_end:
-                    time_complete = (float(complete_start), float(complete_end))
-                else:
-                    time_complete = (float("nan"), float("nan"))
+            time_complete = _complete_time_range(
+                first_output_time, last_output_time, first_source_time, last_source_time, global_bounds
+            )
 
         self._last_time_complete = time_complete
         for writer in writers:
             with self.profiler.section("writer.set_time_complete"):
                 writer.set_time_complete(time_complete)
+
+    def _print_time_complete(self, output_start: float, output_end: float, bounds: PropagationBounds):
+
+        if not self.mpi_context.should_print():
+            return
+        ranges = np.asarray(self._last_time_complete, dtype=float).reshape(-1, 2)
+        has_complete_range = bool(np.any(np.isfinite(ranges).all(axis=1)))
+        if has_complete_range:
+            common_start = float(np.nanmax(ranges[:, 0]))
+            common_end = float(np.nanmin(ranges[:, 1]))
+            complete_text = f"[{common_start:.6e}, {common_end:.6e}]"
+        else:
+            complete_text = "[nan, nan]"
+        print(
+            "[aconeko] complete observer-time range "
+            f"time_complete={complete_text} "
+            f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
+        )
+        if not has_complete_range or common_start > common_end:
+            spread = float(bounds.t_max_delay) - float(bounds.t_min_delay)
+            print(f"[aconeko] warning: time_complete is empty, the source record must be longer than {spread:.3e} s.")
 
     def _with_time_complete(self, message: str):
         if self._last_time_complete is None:
@@ -672,3 +684,25 @@ class AcousticStreamingProcessor:
                 current=current,
                 total=0,
             )
+
+
+def _complete_time_range(output_start, output_end, source_start, source_end, bounds: PropagationBounds):
+    """
+    Returns the observer-time range in which the signal of each receiver has the contributions of all source points.
+    """
+
+    # Complete range of each receiver, nan where it has none
+    if bounds.receiver_min_delay is not None and bounds.receiver_max_delay is not None:
+        receiver_min = np.asarray(bounds.receiver_min_delay, dtype=float)
+        receiver_max = np.asarray(bounds.receiver_max_delay, dtype=float)
+        complete_start = np.maximum(float(output_start), float(source_start) + receiver_max)
+        complete_end = np.minimum(float(output_end), float(source_end) + receiver_min)
+        time_complete = np.column_stack((complete_start, complete_end))
+        invalid = time_complete[:, 0] > time_complete[:, 1]
+        time_complete[invalid, :] = np.nan
+        return time_complete
+    complete_start = max(float(output_start), float(source_start) + float(bounds.t_max_delay))
+    complete_end = min(float(output_end), float(source_end) + float(bounds.t_min_delay))
+    if complete_start <= complete_end:
+        return (float(complete_start), float(complete_end))
+    return (float("nan"), float("nan"))

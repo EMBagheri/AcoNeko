@@ -125,6 +125,14 @@ def test_reruns_replace_npz_and_archive_hdf5_and_a_failed_run_publishes_nothing(
         np.testing.assert_array_equal(ours, theirs)
 
 
+def test_a_print_rank_outside_the_ranks_stops_the_run_before_any_output(tmp_path, source):
+    config = solver_config(source, tmp_path / "out.npz")
+    config["display"]["print_rank"] = 1
+    with pytest.raises(ValueError, match="display.print_rank must be between 0 and 0, got 1"):
+        run_solver(config, tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["case.yml", "input.h5"]
+
+
 def test_writers_for_other_output_files_keep_their_kind_and_settings(tmp_path, source):
     config = ConfigLoader.load(write_config(mic_array(source, tmp_path / "out.h5", hdf5_dtype="float64"), tmp_path / "case.yml"))
     mpi_context = MpiContext(force_serial=True)

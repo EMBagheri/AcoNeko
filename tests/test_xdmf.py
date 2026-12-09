@@ -86,7 +86,7 @@ def test_files_are_never_overwritten_by_accident_and_paths_stay_relative(tmp_pat
     assert "../data/source.h5:/static/points" in sidecar.read_text()
     with pytest.raises(XdmfOutputCollisionError):
         generate_xdmf(source, kind="source", output=sidecar)
-    assert create_xdmf([str(source), "--kind", "source", "--output", str(sidecar)]) == 2
+    assert create_xdmf([str(source), "--kind", "source", "--output", str(sidecar)]) == 1
     assert "XDMF output already exists" in capsys.readouterr().err
     assert create_xdmf([str(source), "--output", str(sidecar), "--overwrite"]) == 0
     assert create_xdmf([str(tmp_path / "missing.h5")]) == 1

@@ -57,6 +57,15 @@ def test_a_yaml_file_is_solved_and_an_unknown_word_is_refused(monkeypatch, capsy
     assert all(operation in error for operation in run_aconeko.OPERATIONS)
 
 
+@pytest.mark.parametrize(
+    "operation, name", [("wav", "missing.npz"), ("spectral-report", "missing.npz"), ("stream-source", "missing.h5")]
+)
+def test_a_missing_input_file_stops_a_tool_with_one_line(tmp_path, operation, name):
+    with pytest.raises(SystemExit, match=name) as stop:
+        run_aconeko.main([operation, str(tmp_path / name)])
+    assert "\n" not in str(stop.value.code)
+
+
 def test_the_help_of_run_aconeko_lists_its_operations(capsys):
     with pytest.raises(SystemExit):
         run_aconeko.main(["--help"])

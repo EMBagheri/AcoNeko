@@ -54,13 +54,17 @@ class AcousticPipelineFactory:
         if context.comm is not None and self.config.source.mode == "adios2_stream":
             # Own communicator for an online run with an ADIOS2 stream
             world = context.comm
-            return MpiContext(comm=world.Split(1, world.Get_rank()), print_rank=print_rank)
+            context = MpiContext(comm=world.Split(1, world.Get_rank()), print_rank=print_rank)
+        if not 0 <= print_rank < context.size:
+            raise ValueError(f"display.print_rank must be between 0 and {context.size - 1}, got {print_rank}.")
         return context
 
     def create_source_reader(self, mpi_context: MpiContext):
+        # Layout of the source data that the model reads
+        permeable = self.config.acoustic_analogy.model == "fwh_permeable"
         if self.config.source.mode == "hdf5_batch":
-            return Hdf5BatchSourceReader(self.config, comm=mpi_context.comm)
-        return Adios2StreamSourceReader(self.config, comm=mpi_context.comm)
+            return Hdf5BatchSourceReader(self.config, comm=mpi_context.comm, permeable=permeable)
+        return Adios2StreamSourceReader(self.config, comm=mpi_context.comm, permeable=permeable)
 
     def create_geometry_model(self):
         if self.config.acoustic_analogy.model == "fwh":

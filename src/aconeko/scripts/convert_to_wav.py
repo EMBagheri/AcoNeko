@@ -46,6 +46,8 @@ def main(argv: list[str] | None = None):
     args = parser.parse_args(argv)
 
     path = Path(args.file)
+    if not path.is_file():
+        raise SystemExit(f"Input file not found: {path}")
     ext = path.suffix.lower()
     # load the data based on file extension
     if ext == ".mat":

@@ -186,10 +186,11 @@ class SourceReader(ABC):
     # A file has all its steps before the run, a stream sends them one by one
     all_steps_known = False
 
-    def __init__(self, config: AconekoConfig, comm=None):
+    def __init__(self, config: AconekoConfig, comm=None, permeable: bool | None = None):
         self.config = config
         self.comm = comm
-        self.permeable = config.acoustic_analogy.model == "fwh_permeable"
+        # Permeable or wall layout, taken from the data if None
+        self.permeable = permeable
         self._local_region_mask: Array | None = None
 
     @abstractmethod
@@ -222,6 +223,30 @@ class SourceReader(ABC):
         The permeable FW-H model also needs u, u_dot, rho and rho_dot.
         """
         raise NotImplementedError
+
+    def configure_observer_time_window(self, bounds):
+        """
+        Selects the source steps of the requested output times, only in a reader with all_steps_known.
+        """
+        raise NotImplementedError
+
+    def output_step_handles(self):
+        """
+        Returns the handles of the requested steps, only in a reader with all_steps_known.
+        """
+        raise NotImplementedError
+
+    def _match_layout(self, data_permeable: bool, label: str):
+        """
+        Takes the layout of the data if the reader has none, otherwise stops on the other kind of source.
+        """
+
+        if self.permeable is None:
+            self.permeable = data_permeable
+        if data_permeable != self.permeable:
+            kinds = {True: "permeable", False: "wall"}
+            held, needed = kinds[data_permeable], kinds[self.permeable]
+            raise ValueError(f"{label} holds a {held} source, acoustic_analogy.model needs a {needed} source.")
 
     def _apply_source_region(self, points: Array):
         region = self.config.source_region
@@ -293,8 +318,8 @@ class Hdf5BatchSourceReader(SourceReader):
 
     all_steps_known = True
 
-    def __init__(self, config: AconekoConfig, comm=None):
-        super().__init__(config, comm=comm)
+    def __init__(self, config: AconekoConfig, comm=None, permeable: bool | None = None):
+        super().__init__(config, comm=comm, permeable=permeable)
         self.hdf5_config = config.source.hdf5
         self.source_file = Path(self.hdf5_config.source_file)
         self.file: h5py.File | None = None
@@ -302,7 +327,6 @@ class Hdf5BatchSourceReader(SourceReader):
         self._step_indices: list[int] | None = None
         self._requested_step_indices: list[int] | None = None
         self._output_step_indices: list[int] | None = None
-        self._time_complete: tuple[float, float] | None = None
         self._pressure_reference: float = 0.0
 
     def open(self):
@@ -311,9 +335,12 @@ class Hdf5BatchSourceReader(SourceReader):
         self.file = h5py.File(self.source_file, "r")
         validate_static_layout(self.file, self.source_file)
         self._pressure_reference = self._resolve_pressure_reference()
+        self._available_step_indices = available_steps(self.file, self.source_file)
+        # Source kind of the file against the layout of the reader
+        first_step = self.file[f"timestep_{self._available_step_indices[0]}"]
+        self._match_layout("u" in first_step or "u_dot" in first_step, f"Source file '{self.source_file}'")
         if self.permeable:
             validate_permeable_static_values(self.file)
-        self._available_step_indices = available_steps(self.file, self.source_file)
         self._requested_step_indices = self._select_requested_step_indices()
         # Read the requested steps from a processed copy if filter or time_interpolation is enabled
         if self.hdf5_config.filter.enabled or self.hdf5_config.time_interpolation.enabled:
@@ -326,7 +353,6 @@ class Hdf5BatchSourceReader(SourceReader):
             self._available_step_indices = list(self._requested_step_indices)
         self._output_step_indices = list(self._requested_step_indices)
         self._step_indices = list(self._requested_step_indices)
-        self._time_complete = None
 
     def close(self):
         if self.file is not None:
@@ -393,13 +419,18 @@ class Hdf5BatchSourceReader(SourceReader):
 
     def configure_observer_time_window(self, bounds):
         """
-        Selects the source steps that the requested output times need and sets the complete observer-time range.
+        Selects the source steps that the requested output times need and returns the first and the last output time.
         The output times are the requested source times, from the second on, shifted by the middle of the delay range minus half a timestep.
 
         Parameters
         ----------
         bounds : PropagationBounds
             Minimum and maximum delay between the source points and the receivers.
+
+        Returns
+        -------
+        tuple of float
+            First and last output time.
         """
 
         file = self._require_file()
@@ -440,60 +471,9 @@ class Hdf5BatchSourceReader(SourceReader):
             end_pos = min(len(aligned) - 1, start_pos + 1)
 
         self._step_indices = list(aligned[start_pos:end_pos + 1])
-        self._output_step_indices = list(requested)
         if self.permeable:
             validate_permeable_steps(file, self._step_indices)
-
-        read_start_time = float(aligned_times[start_pos])
-        read_end_time = float(aligned_times[end_pos])
-        receiver_min = bounds.receiver_min_delay
-        receiver_max = bounds.receiver_max_delay
-        # Complete range of each receiver, nan where it has none
-        if receiver_min is not None and receiver_max is not None:
-            receiver_min = np.asarray(receiver_min, dtype=float)
-            receiver_max = np.asarray(receiver_max, dtype=float)
-            complete_start = np.maximum(float(output_start), read_start_time + receiver_max)
-            complete_end = np.minimum(float(output_end), read_end_time + receiver_min)
-            self._time_complete = np.column_stack((complete_start, complete_end))
-            invalid = self._time_complete[:, 0] > self._time_complete[:, 1]
-            self._time_complete[invalid, :] = np.nan
-            finite_rows = np.isfinite(self._time_complete).all(axis=1)
-            has_complete_range = bool(np.any(finite_rows))
-            if has_complete_range:
-                common_start = float(np.nanmax(self._time_complete[:, 0]))
-                common_end = float(np.nanmin(self._time_complete[:, 1]))
-            else:
-                common_start = float("nan")
-                common_end = float("nan")
-        else:
-            complete_start = read_start_time + float(bounds.t_max_delay)
-            complete_end = read_end_time + float(bounds.t_min_delay)
-            output_complete_start = max(output_start, complete_start)
-            output_complete_end = min(output_end, complete_end)
-            has_complete_range = output_complete_start <= output_complete_end
-            if has_complete_range:
-                self._time_complete = (float(output_complete_start), float(output_complete_end))
-                common_start = float(output_complete_start)
-                common_end = float(output_complete_end)
-            else:
-                self._time_complete = (float("nan"), float("nan"))
-                common_start = float("nan")
-                common_end = float("nan")
-
-        if self._should_print():
-            if has_complete_range:
-                complete_text = f"[{common_start:.6e}, {common_end:.6e}]"
-            else:
-                complete_text = "[nan, nan]"
-            print(
-                "[aconeko] complete observer-time range "
-                f"time_complete={complete_text} "
-                f"for requested output range [{output_start:.6e}, {output_end:.6e}]."
-            )
-            # Warn if no output time is complete at all receivers
-            if not has_complete_range or common_start > common_end:
-                spread = float(bounds.t_max_delay) - float(bounds.t_min_delay)
-                print(f"[aconeko] warning: time_complete is empty, the source record must be longer than {spread:.3e} s.")
+        return output_start, output_end
 
     def output_step_handles(self):
         """
@@ -502,13 +482,6 @@ class Hdf5BatchSourceReader(SourceReader):
 
         steps = self._output_step_indices if self._output_step_indices is not None else self._require_step_indices()
         return self._handles_for_steps(steps)
-
-    def time_complete(self):
-        """
-        Returns the observer-time range in which the signal of each receiver has the contributions of all source points.
-        """
-
-        return self._time_complete
 
     def _resolve_pressure_reference(self) -> float:
         """
@@ -607,8 +580,8 @@ class Adios2StreamSourceReader(SourceReader):
     Permeable FW-H steps also hold the velocity in u_x, u_y, u_z and u_dot_x, u_dot_y, u_dot_z.
     """
 
-    def __init__(self, config: AconekoConfig, comm=None):
-        super().__init__(config, comm=comm)
+    def __init__(self, config: AconekoConfig, comm=None, permeable: bool | None = None):
+        super().__init__(config, comm=comm, permeable=permeable)
         self.adios_config = config.source.adios2
         self.ad = None
         self.io = None
@@ -637,8 +610,7 @@ class Adios2StreamSourceReader(SourceReader):
 
         if self.adios_config.data_transport:
             self.io.SetParameter("DataTransport", str(self.adios_config.data_transport))
-        if self.adios_config.open_timeout_secs is not None:
-            self.io.SetParameter("OpenTimeoutSecs", str(self.adios_config.open_timeout_secs))
+        self.io.SetParameter("OpenTimeoutSecs", str(self.adios_config.open_timeout_secs))
 
         mode_read = adios2.Mode.Read
         try:
@@ -669,11 +641,6 @@ class Adios2StreamSourceReader(SourceReader):
         self._density_step_presence = None
         self._permeable_variables_validated = False
 
-    def take_layout_from_stream(self):
-
-        self._require_engine()
-        self.permeable = "contract_name" in self.io.AvailableAttributes()
-
     def get_global_source_size(self):
 
         self._require_engine()
@@ -699,11 +666,7 @@ class Adios2StreamSourceReader(SourceReader):
         source_slice = layout.local_slice
         try:
             # Source kind of the stream against the layout of the reader
-            stream_permeable = "contract_name" in self.io.AvailableAttributes()
-            if stream_permeable != self.permeable:
-                kind = "permeable FW-H" if stream_permeable else "Curle"
-                model = self.config.acoustic_analogy.model
-                raise ValueError(f"ADIOS2 stream holds a {kind} source, acoustic_analogy.model is '{model}'.")
+            self._match_layout("contract_name" in self.io.AvailableAttributes(), "ADIOS2 stream")
             surface_set = None
             if self.permeable:
                 for name in ("x", "y", "z", "nx", "ny", "nz", "area"):

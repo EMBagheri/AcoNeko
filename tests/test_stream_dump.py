@@ -26,6 +26,8 @@ class StreamStandIn:
     Stand-in for the ADIOS2 reader with three permeable steps at every second CFD step.
     """
 
+    permeable = True
+
     def __init__(self):
         row = np.arange(5.0)
         self.geometry = SourceGeometry(
@@ -50,9 +52,6 @@ class StreamStandIn:
 
     def get_global_source_size(self):
         return 5
-
-    def take_layout_from_stream(self):
-        self.permeable = True
 
     def read_static_geometry(self, layout):
         return self.geometry
@@ -81,7 +80,7 @@ def test_a_permeable_stream_is_written_in_the_offline_layout_with_its_xdmf(tmp_p
             assert group.attrs["time"] == step.time and group.attrs["DT"] == stand_in.steps[1].time - stand_in.steps[0].time
             for name in PERMEABLE_FIELDS:
                 np.testing.assert_array_equal(group[name][...], getattr(step, name))
-    grids = ElementTree.parse(tmp_path / "dump.xmf").getroot().findall("./Domain/Grid/Grid")
+    grids = ElementTree.parse(tmp_path / "dump.xdmf").getroot().findall("./Domain/Grid/Grid")
     assert [g.attrib["Name"] for g in grids] == ["timestep_1", "timestep_2"]
     assert {a.attrib["Name"] for a in grids[0].findall("./Attribute")} == {"normals", "area", *PERMEABLE_FIELDS}
 

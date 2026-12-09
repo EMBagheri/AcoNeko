@@ -3,6 +3,7 @@ Checks the defaults, the receiver types and the refused input of the YAML config
 """
 
 import copy
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -134,6 +135,26 @@ def test_unknown_keys_are_refused_with_their_path(tmp_path, changes, message):
 )
 def test_wrong_values_are_refused(tmp_path, changes, message):
     with pytest.raises(ConfigError, match=message):
+        load(tmp_path, config_with(**changes))
+
+
+@pytest.mark.parametrize(
+    "changes, key",
+    [
+        ({"acoustic_parameters__length_scale": None}, "acoustic_parameters.length_scale"),
+        ({"acoustic_parameters__density": [1]}, "acoustic_parameters.density"),
+        ({"acoustic_parameters__sound_speed": "abc"}, "acoustic_parameters.sound_speed"),
+        ({"acoustic_analogy__model": "fwh", "rotating_frame__omega": True}, "rotating_frame.omega"),
+        ({"display__refresh_interval": "fast"}, "display.refresh_interval"),
+        ({"source__hdf5__filter": {"enabled": True, "cutoff_frequency": [400.0]}}, "filter.cutoff_frequency"),
+        ({"source_region__min_corner": [None, 0.0, 0.0]}, "source_region.min_corner[0]"),
+        ({"source_region__max_corner": [1.0, 1.0, "far"]}, "source_region.max_corner[2]"),
+        ({"acoustic_analogy__model": "fwh", "rotating_frame__rotation_axis": [0.0, True, 1.0]}, "rotation_axis[1]"),
+        ({"source": {"mode": "adios2_stream", "adios2": {"open_timeout_secs": True}}}, "adios2.open_timeout_secs"),
+    ],
+)
+def test_values_that_are_not_numbers_are_refused_with_their_key(tmp_path, changes, key):
+    with pytest.raises(ConfigError, match=re.escape(f"{key} must be a number")):
         load(tmp_path, config_with(**changes))
 
 

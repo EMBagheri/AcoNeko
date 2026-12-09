@@ -172,7 +172,7 @@ def test_command_writes_conservative_loads_for_a_spectral_source(tmp_path):
             assert np.all(np.abs(h_load.sum(axis=0)) <= 1.0e-13 * np.abs(h_load).sum(axis=0))
         assert len(nodes) == len(load)
     result = _interpolate(tmp_path)
-    assert result.returncode == 2 and "refusing to overwrite" in result.stderr
+    assert result.returncode == 1 and "refusing to overwrite" in result.stderr and not result.stdout
     assert _interpolate(tmp_path, "--overwrite").returncode == 0
 
 
@@ -185,7 +185,7 @@ def test_command_rejects_a_source_outside_source_support(tmp_path, capsys):
     del document["resampling"]
     document["acoustic_mesh"]["structured"]["source_min_m"] = [-4.0, -1.0, -1.0]
     case.write_text(yaml.safe_dump(document))
-    assert main([str(case)]) == 2
+    assert main([str(case)]) == 1
     assert "enlarge source_min_m" in capsys.readouterr().err
     assert not (tmp_path / "sources.cfs").exists()
 
@@ -202,7 +202,7 @@ def test_command_reports_case_errors(tmp_path, capsys, changes, message):
     require_adios2()
     setup, records, end = build_mock_source(PCWE_NONCONVECTIVE, expected_dynamic_steps=3, one_point=True)
     write_source_file(tmp_path / "source.bp", setup, records, end)
-    assert main([str(_case(tmp_path, **changes))]) == 2
+    assert main([str(_case(tmp_path, **changes))]) == 1
     assert message in capsys.readouterr().err
 
 

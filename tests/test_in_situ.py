@@ -185,7 +185,7 @@ def test_a_permeable_stream_read_with_model_curle_stops(tmp_path):
     require_adios2()
     online_config, stream = online(solver_config(tmp_path / "unused.h5", tmp_path / "online.npz"), "curle_model")
     path = write_config(online_config, tmp_path / "online.yml")
-    with pytest.raises(AssertionError, match="holds a permeable FW-H source, acoustic_analogy.model is 'curle'"):
+    with pytest.raises(AssertionError, match="holds a permeable source, acoustic_analogy.model needs a wall source"):
         run_pair(python_module("aconeko.run_aconeko", path), producer(stream), tmp_path, stop_producer=True)
 
 

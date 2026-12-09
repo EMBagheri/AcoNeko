@@ -86,16 +86,6 @@ class AcousticWriter(ABC):
     def prepare(self):
         raise NotImplementedError
 
-    def close(self):
-        if self.n_receivers <= 0:
-            return
-        try:
-            self.prepare()
-            move_outputs_into_place([self])
-        except BaseException:
-            self.abort()
-            raise
-
     def abort(self):
         """
         Removes the partial output of a failed run.

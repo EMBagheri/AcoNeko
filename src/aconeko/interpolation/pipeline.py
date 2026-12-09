@@ -4,9 +4,9 @@ Pipeline of an aconeko-interpolate run, built from its case file.
 
 from __future__ import annotations
 
-from .data import LIGHTHILL, InterpolationCase
+from .data import InterpolationCase
 from .engine import InterpolationProcessor, Interpolator
-from .mesh import GENERATED_REGIONS, AcousticMesh, generate_structured_mesh, read_cfs_mesh
+from .mesh import AcousticMesh, generate_structured_mesh, read_cfs_mesh
 from .source_reader import VolumeSourceReader
 from .writer import UNITS, CfsSourceWriter
 
@@ -32,6 +32,9 @@ class InterpolationPipelineFactory:
         Builds the components one after another and prints a line on each.
         """
 
+        # Refuse an existing output file unless overwrite is set
+        if self.case.output.exists() and not self.overwrite:
+            raise FileExistsError(f"refusing to overwrite an existing CFS file: {self.case.output}")
         mesh = self.create_mesh()
         print(f"acoustic mesh: {mesh.n_nodes} nodes, {mesh.n_cells} cells, regions {[name for name, _, _ in mesh.regions]}")
         source_reader = VolumeSourceReader(self.case.source)
@@ -70,18 +73,10 @@ class InterpolationPipelineFactory:
 
     def create_interpolator(self, source_reader: VolumeSourceReader, mesh: AcousticMesh) -> Interpolator:
         attributes, static = source_reader.read_setup()
-        if attributes.source_kind != LIGHTHILL and self.case.interpolation.h_integral_floor is not None:
-            raise ValueError("interpolation.h_integral_floor applies to Lighthill sources only.")
-        interpolator = Interpolator(
-            attributes, static, mesh, self.case.interpolation, self.case.resampling, self.case.fade_in_s
+        return Interpolator(
+            attributes, static, mesh, self.case.interpolation, self.case.resampling, self.case.fade_in_s,
+            generated_mesh=self.case.acoustic_mesh.file is None,
         )
-        loaded = interpolator.loaded_regions
-        if self.case.acoustic_mesh.file is None and loaded != [GENERATED_REGIONS[0]]:
-            raise ValueError(
-                f"the windowed source reaches {loaded}, enlarge source_min_m and "
-                f"source_max_m to fit it in {GENERATED_REGIONS[0]}."
-            )
-        return interpolator
 
     def create_writer(self, mesh: AcousticMesh, source_kind: str) -> CfsSourceWriter:
         return CfsSourceWriter(

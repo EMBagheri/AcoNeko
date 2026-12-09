@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             total = values.shape[0]
             values = complete_samples(times, values, time_complete)
             print(f"[aconeko] {values.shape[0]} complete samples of {total} used per receiver.", file=sys.stderr)
-    except (KeyError, ValueError) as error:
+    except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"'{args.input}': {error}") from error
     # Welch PSD with the mean timestep of the signals
     dt = float(np.mean(np.diff(times)))

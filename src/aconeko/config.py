@@ -166,11 +166,11 @@ class ConfigLoader:
 
     def _parse_acoustic_parameters(self, raw: dict[str, Any]):
         return AcousticParameters(**read_keys(raw, "acoustic_parameters", {
-            "sound_speed": (float, REQUIRED),
-            "length_scale": (float, 1.0),
-            "velocity_scale": (float, 1.0),
-            "density_scale": (float, 1.0),
-            "density": (float, 1.0),
+            "sound_speed": (_finite_number, REQUIRED),
+            "length_scale": (_finite_number, 1.0),
+            "velocity_scale": (_finite_number, 1.0),
+            "density_scale": (_finite_number, 1.0),
+            "density": (_finite_number, 1.0),
         }))
 
     def _parse_acoustic_analogy(self, raw: dict[str, Any]):
@@ -180,7 +180,7 @@ class ConfigLoader:
 
     def _parse_rotating_frame(self, raw: dict[str, Any]):
         return RotatingFrameConfig(**read_keys(raw, "rotating_frame", {
-            "omega": (float, 0.0),
+            "omega": (_finite_number, 0.0),
             "rotation_axis": (_vector3_or_null, (0.0, 0.0, 1.0)),
             "rotation_center": (_vector3_or_null, (0.0, 0.0, 0.0)),
             "thickness_noise": (_boolean, False),
@@ -317,7 +317,7 @@ class ConfigLoader:
     def _parse_display(self, raw: dict[str, Any]):
         return DisplayConfig(**read_keys(raw, "display", {
             "show_progress": (_boolean, True),
-            "refresh_interval": (float, 1.0),
+            "refresh_interval": (_finite_number, 1.0),
             "print_rank": (_integer, 0),
         }))
 
@@ -325,13 +325,11 @@ class ConfigLoader:
         return ProfilingConfig(**read_keys(raw, "profiling", {"enabled": (_boolean, False)}))
 
     def _validate_cross_section_rules(self, config: AconekoConfig):
-        # Sound speed, scales and density must be positive and finite
+        # Sound speed, scales and density must be positive
         for name in ("sound_speed", "length_scale", "velocity_scale", "density_scale", "density"):
             value = getattr(config.acoustic_parameters, name)
             if value <= 0.0:
                 raise ConfigError(f"acoustic_parameters.{name} must be positive.")
-            if not np.isfinite(value):
-                raise ConfigError(f"acoustic_parameters.{name} must be finite.")
 
         # Receiver decomposition writes parallel HDF5
         if config.parallel.decomposition == "receiver":
@@ -462,30 +460,31 @@ def _integer_or_null(value: Any, name: str):
 
 
 def _number_or_null(value: Any, name: str):
-    return None if value is None else float(value)
+    return None if value is None else _finite_number(value, name)
 
 
 def _text_or_null(value: Any, name: str):
     return None if value is None else str(value).strip() or None
 
 
-def _finite_number(value: Any, name: str) -> float:
+def _number(value: Any, name: str) -> float:
     if isinstance(value, (bool, np.bool_)):
-        raise ConfigError(f"{name} must be a finite number, got {value!r}.")
+        raise ConfigError(f"{name} must be a number, got {value!r}.")
     try:
-        parsed = float(value)
+        return float(value)
     except (TypeError, ValueError, OverflowError) as error:
-        raise ConfigError(f"{name} must be a finite number, got {value!r}.") from error
+        raise ConfigError(f"{name} must be a number, got {value!r}.") from error
+
+
+def _finite_number(value: Any, name: str) -> float:
+    parsed = _number(value, name)
     if not np.isfinite(parsed):
         raise ConfigError(f"{name} must be finite, got {value!r}.")
     return parsed
 
 
 def _positive_number(value: Any, name: str) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ConfigError(f"{name} must be positive and finite.") from error
+    parsed = _number(value, name)
     if not np.isfinite(parsed) or parsed <= 0.0:
         raise ConfigError(f"{name} must be positive and finite.")
     return parsed
@@ -502,7 +501,7 @@ def _vector3(value: Any, name: str) -> tuple[float, float, float]:
         raise ConfigError(f"{name} is required.")
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ConfigError(f"{name} must be a list of three numbers.")
-    return (float(value[0]), float(value[1]), float(value[2]))
+    return tuple(_number(item, f"{name}[{index}]") for index, item in enumerate(value))
 
 
 def _vector3_or_null(value: Any, name: str):

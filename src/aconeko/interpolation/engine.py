@@ -30,7 +30,7 @@ from .data import (
     VolumeSourceAttributes,
     VolumeStaticData,
 )
-from .mesh import AcousticMesh, AcousticQuadrature, build_acoustic_quadrature, donor_to_cell_ownership
+from .mesh import GENERATED_REGIONS, AcousticMesh, AcousticQuadrature, build_acoustic_quadrature, donor_to_cell_ownership
 from .projection import (
     GalerkinResult,
     ProjectionResult,
@@ -102,7 +102,10 @@ class Interpolator:
         config: InterpolationConfig,
         resampling: ResamplingConfig | None,
         fade_in_s: float,
+        generated_mesh: bool = False,
     ):
+        if attributes.source_kind != LIGHTHILL and config.h_integral_floor is not None:
+            raise ValueError("interpolation.h_integral_floor applies to Lighthill sources only.")
         self.mesh = mesh
         self.config = config
         # Floor of the lighthill_h integrals, 1e-24 if the case file does not give it
@@ -182,6 +185,11 @@ class Interpolator:
             self.source_cells[resource.quadrature.cell_ids[resource.active_mask]] = True
         # Regions with loaded cells
         self.loaded_regions = [name for name, cells, _ in mesh.regions if np.any(self.source_cells[cells - 1])]
+        if generated_mesh and self.loaded_regions != [GENERATED_REGIONS[0]]:
+            raise ValueError(
+                f"the windowed source reaches {self.loaded_regions}, enlarge source_min_m and "
+                f"source_max_m to fit it in {GENERATED_REGIONS[0]}."
+            )
         self._selected_index = 0
         self.crighton = (
             CrightonChecks(

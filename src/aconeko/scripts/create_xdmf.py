@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         xdmf_file = generate_xdmf(args.hdf5_file, args.kind, args.output, overwrite=args.overwrite)
     except XdmfOutputCollisionError as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        return 2
+        return 1
     except (OSError, KeyError, ValueError) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"create_xdmf: error: {message}", file=sys.stderr)

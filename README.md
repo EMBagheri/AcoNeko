@@ -25,7 +25,7 @@ mpirun -np 4 run_aconeko config.yml           # source points split over four ra
 run_aconeko config.yml --check-config         # only reads and checks the file
 ```
 
-If the decomposition is set to receiver, the ranks share out the microphones instead. This decomposition needs a mic_array. The HDF5 output is then written in parallel.
+If the decomposition is set to receiver, the ranks share out the microphones instead. This decomposition needs a mic_array and parallel_io enabled. The HDF5 output is then written in parallel.
 
 ## The source file
 
@@ -45,7 +45,7 @@ If the decomposition is set to receiver, the ranks share out the microphones ins
 /static                  # attribute aconeko_surface_schema, the permeable surfaces, then one output file per surface
 ```
 
-The script examples/create_artificial_source.py writes a first source file for the wall of a cylinder with an oscillating pressure. Wall normals point out of the fluid, into the body, as OpenFOAM writes them. The normals of a permeable surface point out of the enclosed volume.
+The script examples/create_artificial_source.py writes a first source file for the wall of a cylinder with an oscillating pressure. Wall normals point out of the fluid, into the body, as OpenFOAM writes them. The normals of a permeable surface point out of the enclosed volume. A permeable source file needs the model fwh_permeable and a wall source file curle or fwh, otherwise the run stops.
 
 ## The configuration file
 

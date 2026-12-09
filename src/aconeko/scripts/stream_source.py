@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import re
 import time as time_module
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -30,6 +31,8 @@ def main(argv=None):
     parser.add_argument("--end-step", type=int, default=None)
     args = parser.parse_args(argv)
 
+    if not Path(args.source_file).is_file():
+        raise SystemExit(f"source file not found: {args.source_file}")
     if adios2 is None:
         raise SystemExit("adios2 Python bindings are not available. Install 'adios2' to stream.")
 
@@ -55,7 +58,7 @@ def main(argv=None):
         # Timesteps between start-step and end-step
         indices = sorted(int(match.group(1)) for match in map(re.compile(r"^timestep_(\d+)$").match, h5) if match)
         if not indices:
-            raise ValueError("source file contains no timestep_<i> groups.")
+            raise SystemExit("source file contains no timestep_<i> groups.")
         if args.start_step is not None:
             indices = [i for i in indices if i >= args.start_step]
         if args.end_step is not None:

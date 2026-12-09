@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 
-from aconeko.data import AcousticAnalogyConfig, Adios2SourceConfig, SourceConfig, SourceRegionConfig
+from aconeko.data import Adios2SourceConfig, SourceConfig, SourceRegionConfig
 from aconeko.scripts.create_xdmf import generate_xdmf
 from aconeko.source_readers import Adios2StreamSourceReader, write_hdf5_surface_set
 
@@ -72,7 +72,6 @@ def _write_dump(reader, context, staged: Path, requested_steps: int) -> int:
         reader.open()
         stack.callback(reader.close)
         global_size = int(reader.get_global_source_size())
-        reader.take_layout_from_stream()
 
         # Read points, normals and area of the source surface
         layout = context.split_source_range(global_size)
@@ -145,7 +144,7 @@ def dump_stream(
     data_transport: str | None = None,
 ) -> None:
     """
-    Saves the first steps of the stream, by default in out.h5 and out.xmf.
+    Saves the first steps of the stream, by default in out.h5 and out.xdmf.
     """
 
     requested_steps = int(steps)
@@ -158,7 +157,7 @@ def dump_stream(
 
     context = MpiContext()
     output_path = Path(output)
-    sidecar = output_path.with_suffix(".xmf")
+    sidecar = output_path.with_suffix(".xdmf")
     existing = []
     for path in (output_path, sidecar):
         try:
@@ -179,7 +178,6 @@ def dump_stream(
             open_timeout_secs=open_timeout_secs,
         )),
         source_region=SourceRegionConfig(),
-        acoustic_analogy=AcousticAnalogyConfig(),
         config_file=None,
     )
     reader = Adios2StreamSourceReader(config, comm=context.comm)
@@ -228,9 +226,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--write-xdmf",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Write a .xmf point-cloud file (default is true)",
+        help="Write a .xdmf point-cloud file (default is true)",
     )
-    parser.add_argument("--overwrite", action="store_true", help="Replace an existing HDF5/XMF output pair")
+    parser.add_argument("--overwrite", action="store_true", help="Replace an existing HDF5/XDMF output pair")
     parser.add_argument(
         "--open-timeout-secs", type=float, default=5.0, help="Seconds to wait for the stream writer (default is 5)"
     )

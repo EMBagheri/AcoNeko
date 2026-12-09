@@ -92,11 +92,11 @@ def _row_mesh():
     )
 
 
-def _config(quality=1.0e6):
+def _config(kind, quality=1.0e6):
     return InterpolationConfig(
         quadrature_orders=(2,),
         source_integral_floor=1.0e-20,
-        h_integral_floor=1.0e-20,
+        h_integral_floor=1.0e-20 if kind == LIGHTHILL else None,
         svd_relative_cutoff=1.0e-12,
         correction_quality_limit=quality,
         correction_reference_floor=1.0e-30,
@@ -108,7 +108,7 @@ def _run(kind, steps, *, gradients=False, resampling=None, mesh=None, quality=1.
     setup, records, end = build_mock_source(
         kind, expected_dynamic_steps=steps, one_point=True, gradients=gradients
     )
-    engine = Interpolator(setup.attributes, setup.static, mesh or _cell_mesh(), _config(quality), resampling, 0.0)
+    engine = Interpolator(setup.attributes, setup.static, mesh or _cell_mesh(), _config(kind, quality), resampling, 0.0)
     loads = np.stack([step.nodal_load for step in engine.run([*records, end])])
     return setup, records, engine, loads
 
@@ -213,7 +213,7 @@ def test_a_correction_that_misses_its_moment_fails(monkeypatch):
 
 def test_records_without_end_are_rejected():
     setup, records, _ = build_mock_source(PCWE_NONCONVECTIVE, expected_dynamic_steps=2, one_point=True)
-    engine = Interpolator(setup.attributes, setup.static, _cell_mesh(), _config(), None, 0.0)
+    engine = Interpolator(setup.attributes, setup.static, _cell_mesh(), _config(PCWE_NONCONVECTIVE), None, 0.0)
     with pytest.raises(ValueError, match="without the END step"):
         list(engine.run(records))
 
@@ -465,7 +465,7 @@ def test_points_on_element_faces_take_one_value(tmp_path):
         return values * np.where(static.element_gid == 22, 2.0, 1.0)[:, None, None, None], None
 
     result, _ = _interpolate(tmp_path, _cube_source(PCWE_NONCONVECTIVE, (CUBE_REGION,), jump), 1.0, orders=(3,))
-    assert result.returncode == 2 and "[sampling-discontinuous]" in result.stderr
+    assert result.returncode == 1 and "[sampling-discontinuous]" in result.stderr
 
 
 def _laplacian(static, step):
